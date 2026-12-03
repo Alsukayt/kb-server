@@ -1,0 +1,16 @@
+[package]
+name = "kb-core"
+description = "Platform independent core of the knowledge base template"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+# Used only by scripts/guards.txt entries. A guard feature removes one guard.
+# Never enable a feature from this list in a release build.
+
+[dependencies]
+
+[lints]
+workspace = true

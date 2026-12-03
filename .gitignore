@@ -3,3 +3,5 @@ CLAUDE.local.md
 trial/
 CLAUDE.md
 .claude/
+target/
+logs/

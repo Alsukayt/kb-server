@@ -1,0 +1,13 @@
+[package]
+name = "kb-storage-github"
+description = "GitHub storage adapter for the knowledge base template"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+kb-core.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,24 @@
+[workspace]
+resolver = "3"
+members = [
+    "src/core",
+    "src/adapters/storage/github",
+    "src/adapters/platform/cloudflare",
+]
+# trial/ is a git ignored folder with its own Cargo project.
+exclude = ["trial"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+rust-version = "1.100"
+
+[workspace.dependencies]
+kb-core = { path = "src/core" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
