@@ -22,6 +22,14 @@ compile_error!(
 #[cfg(all(feature = "live-github", not(test)))]
 compile_error!("live-github is for cargo test --lib only.");
 
+// The live suite never runs with a guard removed: cargo test --all-features
+// with the live settings in the environment would otherwise run it against
+// a real repository with every guard off.
+#[cfg(all(feature = "live-github", feature = "guard-removal"))]
+compile_error!(
+    "live-github and guard-removal are never on together: the live suite must not run against a real repository with a guard removed."
+);
+
 mod base64;
 pub mod store;
 pub mod transport;

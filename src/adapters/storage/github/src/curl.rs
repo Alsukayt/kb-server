@@ -7,9 +7,10 @@
 //!
 //! The headers, the token among them, reach curl on its standard input,
 //! never on its command line. A request body goes through a file in the
-//! transport's own temporary folder. After each write the transport
-//! pauses one second, to stay under GitHub's limit on content creating
-//! requests.
+//! transport's own temporary folder. The files of a request are removed
+//! when it ends, whichever way it ends, and the folder when the transport
+//! is dropped. After each write the transport pauses one second, to stay
+//! under GitHub's limit on content creating requests.
 
 use crate::transport::{Method, Request, Response, Transport, TransportError};
 use std::io::Write as _;
@@ -51,12 +52,33 @@ impl Curl {
     }
 }
 
+impl Drop for Curl {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// The files of one request. They are removed when it goes out of scope,
+/// so no early return leaves a request body behind.
+struct Scratch([PathBuf; 3]);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        for f in &self.0 {
+            let _ = std::fs::remove_file(f);
+        }
+    }
+}
+
 impl Transport for Curl {
     async fn send(&self, request: Request) -> Result<Response, TransportError> {
         let n = CALLS.fetch_add(1, Ordering::Relaxed);
-        let headers_file = self.dir.join(format!("h{n}"));
-        let out_file = self.dir.join(format!("o{n}"));
-        let in_file = self.dir.join(format!("i{n}"));
+        let scratch = Scratch([
+            self.dir.join(format!("h{n}")),
+            self.dir.join(format!("o{n}")),
+            self.dir.join(format!("i{n}")),
+        ]);
+        let [headers_file, out_file, in_file] = &scratch.0;
         let mut config = String::new();
         for (name, value) in &request.headers {
             config.push_str(&format!("header = \"{}: {}\"\n", quote(name), quote(value)));
@@ -72,14 +94,14 @@ impl Transport for Curl {
         ])
         .args(["--request", request.method.as_str()])
         .arg("--dump-header")
-        .arg(&headers_file)
+        .arg(headers_file)
         .arg("--output")
-        .arg(&out_file)
+        .arg(out_file)
         .args(["--write-out", "%{http_code}"]);
         if let Some(body) = &request.body {
-            std::fs::write(&in_file, body).map_err(|_| TransportError)?;
+            std::fs::write(in_file, body).map_err(|_| TransportError)?;
             let mut arg = std::ffi::OsString::from("@");
-            arg.push(&in_file);
+            arg.push(in_file);
             cmd.arg("--data-binary").arg(arg);
         }
         cmd.arg(request.url())
@@ -98,11 +120,9 @@ impl Transport for Curl {
             .trim()
             .parse()
             .map_err(|_| TransportError)?;
-        let raw_headers = std::fs::read_to_string(&headers_file).unwrap_or_default();
-        let body = std::fs::read_to_string(&out_file).unwrap_or_default();
-        for f in [&headers_file, &out_file, &in_file] {
-            let _ = std::fs::remove_file(f);
-        }
+        let raw_headers = std::fs::read_to_string(headers_file).unwrap_or_default();
+        let body = std::fs::read_to_string(out_file).unwrap_or_default();
+        drop(scratch);
         if status == 0 {
             return Err(TransportError);
         }

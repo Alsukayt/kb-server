@@ -517,29 +517,6 @@ fn links_and_submodules_are_not_read() {
     }
 }
 
-/// A change never replaces or deletes a link or a submodule.
-#[test]
-fn writes_over_links_and_submodules_are_refused() {
-    let (sim, s, h) = with_links();
-    for path in ["notes/link.md", "vendor/lib"] {
-        for change in [
-            put(path, "x\n"),
-            Change::Delete {
-                path: path.to_owned(),
-            },
-        ] {
-            sim.clear_log();
-            let got = block_on(s.commit(&h, &[change], "m"));
-            assert!(
-                matches!(got, Err(StorageError::Adapter { .. })),
-                "{path}: {got:?}"
-            );
-            assert!(!sim.wrote(), "{path}");
-        }
-    }
-    assert_eq!(sim.head(), h.as_str());
-}
-
 /// A Put never replaces a link or a submodule.
 #[test]
 fn puts_over_links_and_submodules_are_refused() {

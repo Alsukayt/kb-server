@@ -28,17 +28,22 @@
 //! 3. `GET git/commits/<parent>`: the parent's tree.
 //! 4. `GET git/trees/<tree>?recursive=1`: every path of the parent. Check
 //!    every change against it: a Delete names a regular file, no change
-//!    touches a link or a submodule, and no path ends up both a file and a
-//!    folder. A truncated answer is refused.
+//!    touches a link or a submodule, no path is a file in the parent or the
+//!    result and a folder in either (so no path changes kind in one
+//!    commit), and no new path equals another path of the parent ignoring
+//!    ASCII case. A truncated answer is refused.
 //! 5. `POST git/trees` with `base_tree` and the content inline.
 //! 6. `POST git/commits` with the message and the one parent. The answer
 //!    must name the tree and the parent that were sent.
 //! 7. `GET git/ref/heads/<branch>` again: refuse with `BranchMoved` unless
 //!    the branch still points at the parent.
-//! 8. `PATCH git/refs/heads/<branch>` with `force: false`. A 422 is
-//!    `BranchMoved`. When the answer is unclear (no answer, or a 5xx), the
-//!    branch is read once more: if it points at the new commit, the commit
-//!    landed.
+//! 8. `PATCH git/refs/heads/<branch>` with `force: false`. On a 422 the
+//!    branch is read once more: if it moved, `BranchMoved`; if it is still
+//!    at the parent, GitHub refused the move (a branch rule, for example),
+//!    an adapter error a retry would only meet again. When the answer is
+//!    unclear (no answer, a 5xx, or a 2xx the adapter cannot read or that
+//!    names another commit), the branch is read once more: if it points at
+//!    the new commit, the commit landed.
 //!
 //! Known limit, as `Storage::commit` asks each adapter to state: steps 7
 //! and 8 are two requests. A reset of the branch to an ancestor of the
@@ -57,7 +62,7 @@ use kb_core::{
 };
 use serde_json::{Value, json};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
 
@@ -243,9 +248,7 @@ fn status_error(step: Step, r: &Response) -> StorageError {
             "GitHub reported a conflict, for example an empty repository",
             Some(s),
         ),
-        422 if step == Step::UpdateRef && !cfg!(feature = "break_github_patch_422") => {
-            StorageError::BranchMoved
-        }
+        422 if step == Step::UpdateRef => adapter("GitHub refused to move the branch", Some(s)),
         422 if reading => StorageError::NotFound,
         422 if step == Step::CreateTree => adapter("GitHub refused the new tree", Some(s)),
         422 if step == Step::CreateCommit => adapter("GitHub refused the new commit", Some(s)),
@@ -277,12 +280,32 @@ fn valid_change_path(p: &str) -> bool {
         })
 }
 
-/// True when a path lies under another path that is a file.
-fn file_and_folder(files: &BTreeMap<String, TreeEntry>) -> bool {
-    files.keys().any(|path| {
-        path.match_indices('/')
-            .any(|(i, _)| files.contains_key(&path[..i]))
-    })
+/// The folders a path lies in, outermost first: `a/b/c.md` gives `a` and
+/// `a/b`.
+fn folders_of(path: &str) -> impl Iterator<Item = &str> {
+    path.match_indices('/').map(move |(i, _)| &path[..i])
+}
+
+/// True when a path is a file in the parent or in the result, and a folder
+/// in the parent or in the result. This covers a file under a file in the
+/// result, and a path that changes kind in one commit (a file deleted and
+/// a folder put at its path, or the reverse).
+fn kind_clash(parent: &[TreeEntry], result: &BTreeMap<String, TreeEntry>) -> bool {
+    let mut folders: HashSet<&str> = parent
+        .iter()
+        .filter(|e| e.kind == Kind::Tree)
+        .map(|e| e.path.as_str())
+        .collect();
+    let files: Vec<&str> = parent
+        .iter()
+        .filter(|e| e.kind != Kind::Tree)
+        .map(|e| e.path.as_str())
+        .chain(result.keys().map(String::as_str))
+        .collect();
+    for f in &files {
+        folders.extend(folders_of(f));
+    }
+    files.iter().any(|f| folders.contains(f))
 }
 
 /// The kb-core storage adapter for one branch of one GitHub repository.
@@ -482,6 +505,7 @@ impl<T: Transport> GitHubStore<T> {
         }
         let path = self.repo_path(&format!("git/trees/{sha}"));
         let (status, v) = self.call(Step::ReadTree, Method::Get, path, None).await?;
+        Self::check_tree_sha(&v, sha, status)?;
         let entries = Rc::new(Self::entries(&v, status)?);
         let mut cache = self.trees.borrow_mut();
         if cache.len() >= CACHE_LIMIT {
@@ -495,7 +519,16 @@ impl<T: Transport> GitHubStore<T> {
     async fn recursive_tree(&self, sha: &str) -> Result<Vec<TreeEntry>, StorageError> {
         let path = self.repo_path(&format!("git/trees/{sha}?recursive=1"));
         let (status, v) = self.call(Step::ReadTree, Method::Get, path, None).await?;
+        Self::check_tree_sha(&v, sha, status)?;
         Self::entries(&v, status)
+    }
+
+    /// A tree answer must name the tree asked for, as a commit answer must.
+    fn check_tree_sha(v: &Value, sha: &str, status: u16) -> Result<(), StorageError> {
+        if v["sha"] != sha && !cfg!(feature = "break_github_tree_sha") {
+            return Err(unreadable(status));
+        }
+        Ok(())
     }
 
     /// The tree of a folder at a commit, or `None` when there is no folder
@@ -526,7 +559,7 @@ impl<T: Transport> GitHubStore<T> {
     }
 
     async fn blob(&self, entry: &TreeEntry) -> Result<FileAtCommit, StorageError> {
-        let cap = !cfg!(feature = "break_github_size_cap");
+        let cap = !cfg!(feature = "break_github_size_cap_tree");
         if cap && entry.size.is_some_and(|s| s > MAX_FILE_BYTES) {
             return Err(adapter("the file is larger than the adapter reads", None));
         }
@@ -537,6 +570,7 @@ impl<T: Transport> GitHubStore<T> {
         }
         let text = v["content"].as_str().ok_or(unreadable(status))?;
         let bytes = base64::decode(text).ok_or(unreadable(status))?;
+        let cap = !cfg!(feature = "break_github_size_cap_blob");
         if cap && bytes.len() as u64 > MAX_FILE_BYTES {
             return Err(adapter("the file is larger than the adapter reads", None));
         }
@@ -562,6 +596,10 @@ impl<T: Transport> GitHubStore<T> {
             .collect();
         let mut files = before.clone();
         let mut last: BTreeMap<&str, Option<&str>> = BTreeMap::new();
+        // Every path of the parent, files and folders, exactly and without
+        // ASCII case. A new path is added once it passed.
+        let mut exact: HashSet<String> = parent.iter().map(|e| e.path.clone()).collect();
+        let mut folded: HashSet<String> = exact.iter().map(|p| p.to_ascii_lowercase()).collect();
         for change in changes {
             if !valid_change_path(change.path()) {
                 return Err(adapter(
@@ -579,11 +617,26 @@ impl<T: Transport> GitHubStore<T> {
                     None,
                 ));
             }
-            let overwrite = !cfg!(feature = "break_github_link_overwrite");
             match change {
                 Change::Put { path, content } => {
+                    let creates = !files.contains_key(path);
+                    let case = !cfg!(feature = "break_github_case_check");
+                    if creates && case {
+                        for p in folders_of(path).chain([path.as_str()]) {
+                            if !exact.contains(p) && folded.contains(&p.to_ascii_lowercase()) {
+                                return Err(adapter(
+                                    "a new path differs only in case from a path in the repository",
+                                    None,
+                                ));
+                            }
+                        }
+                        for p in folders_of(path).chain([path.as_str()]) {
+                            exact.insert(p.to_owned());
+                            folded.insert(p.to_ascii_lowercase());
+                        }
+                    }
                     let mode = match files.get(path) {
-                        Some(e) if !e.regular() && overwrite => {
+                        Some(e) if !e.regular() && !cfg!(feature = "break_github_link_put") => {
                             return Err(adapter(
                                 "a change would replace a link or a submodule",
                                 None,
@@ -609,7 +662,7 @@ impl<T: Transport> GitHubStore<T> {
                         None if !cfg!(feature = "break_github_delete_check") => {
                             return Err(StorageError::NotFound);
                         }
-                        Some(e) if !e.regular() && overwrite => {
+                        Some(e) if !e.regular() && !cfg!(feature = "break_github_link_delete") => {
                             return Err(adapter("a deleted path is not a regular file", None));
                         }
                         _ => {}
@@ -619,7 +672,7 @@ impl<T: Transport> GitHubStore<T> {
                 }
             }
         }
-        if file_and_folder(&files) && !cfg!(feature = "break_github_file_folder") {
+        if kind_clash(parent, &files) && !cfg!(feature = "break_github_file_folder") {
             return Err(adapter("a path would be both a file and a folder", None));
         }
         let mut entries = Vec::new();
@@ -641,12 +694,25 @@ impl<T: Transport> GitHubStore<T> {
         Ok(entries)
     }
 
-    /// True when an error leaves open whether the request took effect.
+    /// True when a PATCH error leaves open whether the branch moved: no
+    /// answer, a 5xx, or a 2xx the adapter could not read or that named
+    /// another commit.
     fn unclear(e: &StorageError) -> bool {
         matches!(
             e,
             StorageError::Adapter {
-                status: None | Some(500..=599),
+                status: None | Some(200..=299 | 500..=599),
+                ..
+            }
+        )
+    }
+
+    /// True when GitHub refused the PATCH with a 422.
+    fn refused(e: &StorageError) -> bool {
+        matches!(
+            e,
+            StorageError::Adapter {
+                status: Some(422),
                 ..
             }
         )
@@ -763,26 +829,42 @@ impl<T: Transport> Storage for GitHubStore<T> {
         let force = cfg!(feature = "break_github_patch_force");
         let body = json!({"sha": new_commit, "force": force});
         let path = self.repo_path(&format!("git/refs/heads/{}", self.branch));
-        match self
+        let e = match self
             .call(Step::UpdateRef, Method::Patch, path, Some(body))
             .await
         {
-            Ok((status, v)) => {
-                if v["object"]["sha"] != new_commit.as_str() {
-                    return Err(adapter(
-                        "the branch did not move to the new commit",
-                        Some(status),
-                    ));
-                }
+            Ok((_, v)) if v["object"]["sha"] == new_commit.as_str() => {
+                return Ok(CommitId::new(new_commit));
+            }
+            Ok((status, _)) => adapter("the branch did not move to the new commit", Some(status)),
+            Err(e) => e,
+        };
+        if Self::refused(&e) {
+            if cfg!(feature = "break_github_patch_refused") {
+                return Err(StorageError::BranchMoved);
+            }
+            if cfg!(feature = "break_github_patch_422") {
+                return Err(e);
+            }
+            // A branch that moved is BranchMoved, so the caller rereads
+            // and tries again. A branch still at the parent was refused
+            // for another reason, and a retry would only meet it again.
+            let now = self.read_ref().await?;
+            return if now == new_commit {
                 Ok(CommitId::new(new_commit))
-            }
-            Err(e) if Self::unclear(&e) && !cfg!(feature = "break_github_patch_confirm") => {
-                match self.read_ref().await {
-                    Ok(now) if now == new_commit => Ok(CommitId::new(new_commit)),
-                    _ => Err(e),
-                }
-            }
-            Err(e) => Err(e),
+            } else if now == parent {
+                Err(e)
+            } else {
+                Err(StorageError::BranchMoved)
+            };
         }
+        if Self::unclear(&e)
+            && !cfg!(feature = "break_github_patch_confirm")
+            && let Ok(now) = self.read_ref().await
+            && now == new_commit
+        {
+            return Ok(CommitId::new(new_commit));
+        }
+        Err(e)
     }
 }
