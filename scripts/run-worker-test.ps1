@@ -47,7 +47,9 @@ function Start-Wrangler([int]$port, [int]$inspector, [string]$name, [string]$env
     $state = Join-Path $LogDir "state-$name"
     if (Test-Path $state) { Remove-Item -Recurse -Force $state }
     $log = Join-Path $LogDir "wrangler-$name.log"
-    $all = @('--port', "$port", '--inspector-port', "$inspector", '--persist-to', "`"$state`"", '--env-file', "`"$envFile`"")
+    # --test-scheduled opens /__scheduled under wrangler dev only, so the
+    # client test can run the cron sweep once.
+    $all = @('--port', "$port", '--inspector-port', "$inspector", '--persist-to', "`"$state`"", '--env-file', "`"$envFile`"", '--test-scheduled')
     foreach ($v in $vars) { $all += @('--var', "`"$v`"") }
     $wargs = "/c npx wrangler dev --show-interactive-dev-session=false $($all -join ' ') > `"$log`" 2>&1"
     $p = Start-Process -FilePath 'cmd.exe' -ArgumentList $wargs -WorkingDirectory $worker -PassThru -WindowStyle Hidden

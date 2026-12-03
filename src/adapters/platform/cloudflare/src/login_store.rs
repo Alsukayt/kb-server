@@ -1366,6 +1366,73 @@ mod tests {
         );
     }
 
+    /// The sweep removes pending sign ins that expired before its time and
+    /// failure records older than it, and keeps what is still in use.
+    #[tokio::test]
+    async fn sweep_removes_expired_sign_ins_and_old_fetch_failures() {
+        let t = MemoryTables::default();
+        let now = Utc::now();
+        let before = now - Duration::hours(1);
+        let mut old = pending(now);
+        old.expires_at = now - Duration::hours(2);
+        apply(
+            &t,
+            Op::PutPending {
+                id: "old".into(),
+                pending: old,
+            },
+        )
+        .unwrap();
+        apply(
+            &t,
+            Op::PutPending {
+                id: "live".into(),
+                pending: pending(now),
+            },
+        )
+        .unwrap();
+        let (stale, fresh) = (
+            "https://a.example.test/c.json",
+            "https://b.example.test/c.json",
+        );
+        apply(
+            &t,
+            Op::CimdFailed {
+                url: stale.into(),
+                at: now - Duration::hours(2),
+            },
+        )
+        .unwrap();
+        apply(
+            &t,
+            Op::CimdFailed {
+                url: fresh.into(),
+                at: now,
+            },
+        )
+        .unwrap();
+        apply(&t, Op::Sweep { before }).unwrap();
+        assert!(
+            t.get("p/old").unwrap().is_none(),
+            "an expired sign in was kept"
+        );
+        assert!(
+            t.get("p/live").unwrap().is_some(),
+            "a live sign in was swept"
+        );
+        let recent = |url: &str| Op::CimdRecentFailure {
+            url: url.into(),
+            at: now,
+            within_seconds: 300,
+        };
+        assert_eq!(apply(&t, recent(fresh)).unwrap(), Reply::Flag { yes: true });
+        assert_eq!(
+            t.list("x/").unwrap().len(),
+            1,
+            "the old failure record was kept"
+        );
+    }
+
     #[tokio::test]
     async fn store_refuses_unreadable_ops() {
         let t = MemoryTables::default();

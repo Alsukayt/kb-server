@@ -185,6 +185,22 @@ check "release gate: a release build with debug assertions on fails" failed_with
 run "$root" cargo test -p kb-storage-github --lib --no-run --features live-github,guard-removal
 check "live gate: live-github with guard-removal fails to build" failed_with "live-github and guard-removal are never on together"
 
+# The revoke script sends the key over https only, or over http to a
+# loopback host. An invalid account stops it before it sends anything, so
+# these runs send nothing and show only which check refused first.
+revoke_run() { out=$(KB_REVOKE_KEY= bash "$root/scripts/revoke-grant.sh" list "$1" bad 2>&1); code=$?; }
+revoke_run "http://kb.example.invalid"
+check "revoke-grant.sh: http to a non loopback host is refused" failed_with "must use https"
+revoke_run "http://kb.example.invalid:443"
+check "revoke-grant.sh: http with a port to a non loopback host is refused" failed_with "must use https"
+revoke_run "http://127.0.0.1:8787"
+loopback_ok() { failed_with "account must be" && ! printf '%s' "$out" | grep -Fq "must use https"; }
+check "revoke-grant.sh: http to a loopback host passes the base check" loopback_ok
+revoke_run "https://kb.example.invalid"
+check "revoke-grant.sh: https passes the base check" failed_with "account must be"
+no_fixed_tmp() { ! grep -Fq "/tmp/" "$root/scripts/revoke-grant.sh" && grep -Fq "mktemp" "$root/scripts/revoke-grant.sh"; }
+check "revoke-grant.sh: the answer goes to a mktemp file, not a fixed /tmp path" no_fixed_tmp
+
 # Repository settings read from the real files.
 check ".gitattributes pins guards.txt to LF" grep -Fqx "scripts/guards.txt text eol=lf" "$root/.gitattributes"
 check "ci: checkout does not persist credentials" grep -Fq "persist-credentials: false" "$root/.github/workflows/ci.yml"

@@ -21,6 +21,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   startSims, sim, cimdHits, cimdId, REDIRECT, CLIENT_NAME, DOC_CAP, CIMD_ORIGIN,
+  GITHUB_PORT, CLIENT_ID_VALUE,
 } from "./sim.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -75,13 +76,14 @@ async function form(url, fields, headers = {}) {
   return { status: r.status, body, headers: r.headers };
 }
 
-async function startConsent({ base = BASE, clientId = CLIENT_ID, resource = `${base}/mcp`, method = "S256", redirect = REDIRECT, verifier = newVerifier() } = {}) {
+async function startConsent({ base = BASE, clientId = CLIENT_ID, resource = `${base}/mcp`, method = "S256", redirect = REDIRECT, verifier = newVerifier(), noChallenge = false } = {}) {
   const state = b64url(crypto.randomBytes(12));
   const q = new URLSearchParams({
     response_type: "code", client_id: clientId, redirect_uri: redirect, state,
     code_challenge: method === "S256" ? s256(verifier) : verifier,
     code_challenge_method: method, resource, scope: "mcp",
   });
+  if (noChallenge) { q.delete("code_challenge"); q.delete("code_challenge_method"); }
   const r = await fetch(`${base}/authorize?${q}`, { redirect: "manual" });
   const text = await r.text();
   const setCookies = r.headers.getSetCookie?.() ?? [];
@@ -123,6 +125,20 @@ async function authorize(opts = {}) {
   return backAtClient(r.headers.get("location"), c);
 }
 
+// Consent answered with the cookie, the simulated GitHub passed: the
+// callback URL the browser is sent to, not yet opened.
+async function callbackUrl(opts = {}) {
+  sim.nextUser = opts.user ?? ALLOWED;
+  const c = await startConsent(opts);
+  check(c.status === 200 && c.pending && c.cookie, `consent answered ${c.status}`);
+  const d = await decide(c, { scope: opts.scope ?? "write" });
+  check(d.status === 302, `decide answered ${d.status}`);
+  const gh = await fetch(d.headers.get("location"), { redirect: "manual" });
+  const cb = gh.headers.get("location") ?? "";
+  check(cb.startsWith(`${BASE}/callback?`), `GitHub sent the browser to ${cb.slice(0, 80)}`);
+  return { c, cb };
+}
+
 const showRefusal = (a) => (a.code ? `a code was issued` : `${a.stage ?? ""} ${a.status} ${String(a.text ?? a.error ?? "").replace(/\s+/g, " ").slice(0, 120)}`);
 
 async function exchange(code, verifier, resource) {
@@ -133,8 +149,8 @@ async function exchange(code, verifier, resource) {
   return r;
 }
 
-async function refresh(token) {
-  const r = await form(`${BASE}/oauth/token`, { grant_type: "refresh_token", refresh_token: token, client_id: CLIENT_ID });
+async function refresh(token, extra = {}) {
+  const r = await form(`${BASE}/oauth/token`, { grant_type: "refresh_token", refresh_token: token, client_id: CLIENT_ID, ...extra });
   if (r.body?.access_token) { seen.add(r.body.access_token); seen.add(r.body.refresh_token); }
   return r;
 }
@@ -342,14 +358,54 @@ item(4, "Consent page and the browser binding", async (sub) => {
     check(noCookie.status === 400, `no cookie: ${noCookie.status}`);
     const wrong = await decide(c2, { cookie: `${c2.cookie.split("=")[0]}=wrongvalue` });
     check(wrong.status === 400, `wrong cookie: ${wrong.status}`);
+    return "the consent answer without the cookie or with a wrong one is refused";
+  });
+  await sub("4.decide_other_origin_refused", async () => {
+    const c2 = await startConsent();
     const other = await decide(c2, { origin: "https://evil.example" });
     check(other.status === 403, `another origin: ${other.status}`);
-    return "the consent answer without the cookie, with a wrong one, or from another site is refused";
+    const after = await decide(c2);
+    check(after.status === 302, `the same sign in from its own page answered ${after.status}`);
+    return "the consent answer from another site, with the right cookie, is refused (403)";
   });
   await sub("4.state_cookie_mismatch_callback", async () => {
     const a = await authorize({ noCookieAtCallback: true });
     check(a.refused && a.stage === "callback" && a.status === 400 && !a.code, showRefusal(a));
     return "a callback without the cookie: 400, no code";
+  });
+  await sub("4.callback_without_cookie_keeps_sign_in", async () => {
+    const { c, cb } = await callbackUrl();
+    const bare = await fetch(cb, { redirect: "manual" });
+    check(bare.status === 400, `without the cookie: ${bare.status}`);
+    const real = await fetch(cb, { redirect: "manual", headers: { Cookie: c.cookie } });
+    check(real.status === 302, `the browser after it: ${real.status}`);
+    const back = backAtClient(real.headers.get("location"), c);
+    check(back.code && back.state === c.sentState, "no code for the real browser");
+    return "a request without the cookie (a prefetch, a preview) leaves the sign in to the real browser";
+  });
+  await sub("4.head_callback_does_nothing", async () => {
+    const { c, cb } = await callbackUrl();
+    const head = await fetch(cb, { method: "HEAD", redirect: "manual", headers: { Cookie: c.cookie } });
+    check(head.status === 405, `HEAD answered ${head.status}`);
+    const real = await fetch(cb, { redirect: "manual", headers: { Cookie: c.cookie } });
+    check(real.status === 302 && backAtClient(real.headers.get("location"), c).code, `GET after HEAD answered ${real.status}`);
+    const headAuth = await fetch(`${BASE}/authorize`, { method: "HEAD", redirect: "manual" });
+    check(headAuth.status === 405, `HEAD /authorize answered ${headAuth.status}`);
+    return "HEAD /callback and HEAD /authorize: 405, the sign in still works with GET";
+  });
+  await sub("4.callback_before_consent_refused", async () => {
+    sim.nextUser = ALLOWED;
+    const c = await startConsent();
+    check(c.status === 200 && c.pending, `consent answered ${c.status}`);
+    const gh = new URL(`http://127.0.0.1:${GITHUB_PORT}/login/oauth/authorize`);
+    gh.search = new URLSearchParams({ client_id: CLIENT_ID_VALUE, redirect_uri: `${BASE}/callback`, state: c.pending, allow_signup: "false" }).toString();
+    const g = await fetch(gh, { redirect: "manual" });
+    const cb = g.headers.get("location") ?? "";
+    check(cb.startsWith(`${BASE}/callback?`), `GitHub answered ${g.status}`);
+    const r = await fetch(cb, { redirect: "manual", headers: { Cookie: c.cookie } });
+    const loc = r.headers.get("location") ?? "";
+    check(r.status === 400 && !loc.includes("code="), `a callback with no consent answered ${r.status} ${loc.slice(0, 60)}`);
+    return "a callback for a sign in whose consent form was never answered: 400, no code";
   });
   await sub("4.cancel_returns_access_denied", async () => {
     const c3 = await startConsent();
@@ -371,6 +427,11 @@ item(5, "PKCE: S256 only", async (sub) => {
     const c = await startConsent({ method: "plain" });
     check(c.status === 400 && !c.pending, `answered ${c.status}`);
     return "plain refused at /authorize";
+  });
+  await sub("5.no_challenge_refused", async () => {
+    const c = await startConsent({ noChallenge: true });
+    check(c.status === 400 && !c.pending, `answered ${c.status}`);
+    return "no code_challenge at all: 400 at /authorize, no consent";
   });
   const a = await authorize();
   await sub("5.wrong_verifier_refused", async () => {
@@ -533,6 +594,26 @@ item(9, "Refresh rotation and reuse revocation", async (sub) => {
     check(after.status === 401, `answered ${after.status}`);
     return "after the replay, the first token 401";
   });
+  await sub("9.refresh_scope_not_widened", async () => {
+    const r = await grant("read");
+    const n = await refresh(r.refresh_token, { scope: "write" });
+    if (n.status !== 200) {
+      check(n.status === 400, `answered ${n.status}`);
+      return "scope=write on a read grant's refresh: refused";
+    }
+    check(n.body.scope === "read", `scope ${n.body.scope}`);
+    const sid = await session(n.body.access_token);
+    const l = await mcp(n.body.access_token, "tools/list", {}, { session: sid });
+    const names = (l.body?.result?.tools ?? []).map((t) => t.name).sort();
+    check(JSON.stringify(names) === JSON.stringify(["kb_read", "kb_router", "kb_status"]), names.join(","));
+    return "scope=write on a read grant's refresh: still read, read tools only";
+  });
+  await sub("9.refresh_foreign_resource_refused", async () => {
+    const r = await grant("write");
+    const n = await refresh(r.refresh_token, { resource: "https://evil.example/mcp" });
+    check(n.status === 400 && n.body?.error === "invalid_target", `${n.status} ${JSON.stringify(n.body)}`);
+    return "a refresh for another resource: invalid_target";
+  });
 });
 
 item(10, "401 with WWW-Authenticate pointing at the resource metadata", async (sub) => {
@@ -655,6 +736,21 @@ item(14, "Logs: one line per request, no query string, no token or code", async 
     check(leaked.length === 0, `${leaked.length} code or token value(s) in the log`);
     check(!workerText.includes("local-test-notes-token") && !workerText.includes("local-test-client-secret"), "a secret in the log");
     return `${ours.length} lines, none with a query, code, token or secret`;
+  });
+});
+
+item(15, "The login store sweep runs on its schedule", async (sub) => {
+  await sub("15.sweep_runs", async () => {
+    check(WORKER_LOG && fs.existsSync(WORKER_LOG), "no Worker log to read");
+    const done = () => fs.readFileSync(WORKER_LOG, "utf8").split(/\r?\n/).filter((l) => l.startsWith("CRON /sweep ")).length;
+    const before = done();
+    const r = await fetch(`${BASE}/__scheduled?cron=${encodeURIComponent("17 * * * *")}`);
+    check(r.status === 200, `the scheduled event answered ${r.status}`);
+    let lines = done();
+    for (let i = 0; i < 50 && lines === before; i++) { await new Promise((ok) => setTimeout(ok, 100)); lines = done(); }
+    const last = fs.readFileSync(WORKER_LOG, "utf8").split(/\r?\n/).filter((l) => l.startsWith("CRON /sweep ")).pop() ?? "";
+    check(lines > before && last.startsWith("CRON /sweep 200 "), `no sweep line in the Worker log (${last})`);
+    return last;
   });
 });
 

@@ -11,9 +11,10 @@
 //!   [`crate::grant`]).
 //! - Token prefixes of this template, so a secret scanner can match them.
 
+use crate::grant::Grant;
 use crate::settings::Settings;
 use oauth_provider::token::Prefixes;
-use oauth_provider::{Config, ConfigError, Documents, Provider, Refusal, Storage};
+use oauth_provider::{Config, ConfigError, Documents, Provider, Refusal, Storage, bearer};
 
 /// The server's name on the consent page and in the metadata. Invented.
 pub const SERVICE_NAME: &str = "kb-template";
@@ -76,4 +77,25 @@ pub fn unauthorized<S: Storage>(
         return (status, None);
     }
     (status, Some(p.challenge(resource, r)))
+}
+
+/// The grant behind a request's `Authorization` header at the MCP endpoint
+/// for `resource`, or why it is refused.
+pub async fn bearer_grant<S: Storage>(
+    p: &Provider<S>,
+    authorization: Option<&str>,
+    resource: &str,
+) -> Result<Grant, Refusal> {
+    let Some(t) = bearer(authorization) else {
+        return Err(Refusal::Missing);
+    };
+    let invalid = || {
+        Refusal::Invalid(
+            "The access token is unknown, expired, revoked or for another server.".into(),
+        )
+    };
+    match p.verify(t, resource).await {
+        Ok(Ok(v)) => Grant::from_token(&v.subject, &v.scopes).ok_or_else(invalid),
+        Ok(Err(_)) | Err(_) => Err(invalid()),
+    }
 }

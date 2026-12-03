@@ -64,7 +64,8 @@ pub fn read<'a>(header: Option<&'a str>, name: &str) -> Option<&'a str> {
 
 /// True when the request's `Cookie` header carries the binding whose
 /// digest was stored with the pending sign in.
-pub fn bound(header: Option<&str>, pending_id: &str, stored_digest: &str) -> bool {
+pub fn bound(header: Option<&str>, pending_id: &str, stored_digest: &str, loopback: bool) -> bool {
+    let _ = loopback;
     if cfg!(feature = "break_cookie_binding") {
         return true;
     }
@@ -81,7 +82,10 @@ mod tests {
     #[test]
     fn cookie_header_has_flags() {
         let c = set("Pend1ngId0123456789abcdef", "v4lue", false);
-        assert!(c.starts_with("kb_bind_Pend1ngId0123456=v4lue; "), "{c}");
+        assert!(
+            c.starts_with("__Host-kb_bind_Pend1ngId0123456=v4lue; "),
+            "{c}"
+        );
         for flag in [
             "HttpOnly",
             "SameSite=Lax",
@@ -91,27 +95,59 @@ mod tests {
         ] {
             assert!(c.split("; ").any(|p| p == flag), "{flag} missing in {c}");
         }
+        assert!(!c.contains("Domain"), "{c}");
         let local = set("p", "v", true);
+        assert!(local.starts_with("kb_bind_p=v; "), "{local}");
         assert!(
             local.contains("HttpOnly") && local.contains("SameSite=Lax"),
             "{local}"
         );
         assert!(!local.contains("Secure"), "{local}");
-        assert!(clear("p", false).contains("Max-Age=0"));
+        let gone = clear("p", false);
+        assert!(gone.starts_with("__Host-kb_bind_p=; "), "{gone}");
+        assert!(
+            gone.contains("Max-Age=0") && gone.contains("Secure"),
+            "{gone}"
+        );
+        assert!(clear("p", true).starts_with("kb_bind_p=; "));
     }
 
     #[test]
     fn binding_must_match() {
         let id = "abcdefghijklmnopqrstuvwxyz012345";
         let digest = token::digest("the-browser-value");
-        let n = name(id);
+        let n = "kb_bind_abcdefghijklmnop";
         let good = format!("other=1; {n}=the-browser-value");
-        assert!(bound(Some(&good), id, &digest));
-        assert!(!bound(Some(&format!("{n}=another-value")), id, &digest));
-        assert!(!bound(Some("other=1"), id, &digest));
-        assert!(!bound(None, id, &digest));
-        assert!(!bound(Some(&format!("{n}=")), id, &digest));
-        let other_flow = format!("{}=the-browser-value", name("zzzzzzzzzzzzzzzzzzzz"));
-        assert!(!bound(Some(&other_flow), id, &digest));
+        assert!(bound(Some(&good), id, &digest, true));
+        assert!(!bound(
+            Some(&format!("{n}=another-value")),
+            id,
+            &digest,
+            true
+        ));
+        assert!(!bound(Some("other=1"), id, &digest, true));
+        assert!(!bound(None, id, &digest, true));
+        assert!(!bound(Some(&format!("{n}=")), id, &digest, true));
+        let other_flow = "kb_bind_zzzzzzzzzzzzzzzz=the-browser-value";
+        assert!(!bound(Some(other_flow), id, &digest, true));
+    }
+
+    /// Off loopback the binding counts only under the __Host- name, which a
+    /// sibling host on the same registrable domain cannot set.
+    #[test]
+    fn cookie_without_host_prefix_is_refused_off_loopback() {
+        let id = "abcdefghijklmnopqrstuvwxyz012345";
+        let digest = token::digest("the-browser-value");
+        let plain = "kb_bind_abcdefghijklmnop=the-browser-value";
+        let prefixed = "__Host-kb_bind_abcdefghijklmnop=the-browser-value";
+        assert!(
+            !bound(Some(plain), id, &digest, false),
+            "planted plain name"
+        );
+        assert!(bound(Some(prefixed), id, &digest, false));
+        assert!(!bound(Some(prefixed), id, &digest, true));
+        assert!(bound(Some(plain), id, &digest, true));
+        let both = format!("{plain}; __Host-kb_bind_abcdefghijklmnop=other");
+        assert!(!bound(Some(&both), id, &digest, false));
     }
 }

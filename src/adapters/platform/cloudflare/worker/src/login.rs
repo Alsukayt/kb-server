@@ -219,7 +219,12 @@ pub async fn decide(mut req: Request, env: &Env, s: &Settings) -> Result<Respons
     else {
         return expired();
     };
-    let bound = cookie::bound(cookies.as_deref(), &d.pending_id, &pending.bind_digest);
+    let bound = cookie::bound(
+        cookies.as_deref(),
+        &d.pending_id,
+        &pending.bind_digest,
+        s.loopback,
+    );
     if !bound && !cfg!(feature = "break_state_cookie") {
         return not_this_browser();
     }
@@ -362,7 +367,7 @@ pub async fn callback(req: Request, env: &Env, s: &Settings) -> Result<Response>
     else {
         return expired();
     };
-    if !cookie::bound(cookies.as_deref(), &id, &pending.bind_digest)
+    if !cookie::bound(cookies.as_deref(), &id, &pending.bind_digest, s.loopback)
         && !cfg!(feature = "break_state_cookie")
     {
         return not_this_browser();

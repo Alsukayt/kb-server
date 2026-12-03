@@ -22,7 +22,11 @@
 //! Under `wrangler dev`, a local only switch maps one https origin to a
 //! local http server, since there is no TLS locally.
 
+use crate::limits::CIMD_FAILURE_TTL_SECONDS;
+use crate::login_store::{Op, OpCaller, Reply};
+use chrono::{DateTime, Utc};
 use oauth_provider::clients::MAX_DOCUMENT_BYTES;
+use std::future::Future;
 use url::{Host, Url};
 
 /// Why a document URL is not fetched.
@@ -83,6 +87,45 @@ pub fn target(url: &str, local_map: Option<&(String, String)>) -> Result<String,
         }
     }
     Ok(url.to_owned())
+}
+
+/// Gets a document within the limits above and remembers a failed fetch
+/// in the login store, so the same URL is not fetched again within
+/// [`CIMD_FAILURE_TTL_SECONDS`]. `fetch` gets the URL to fetch (after the
+/// local map) and does the request itself.
+pub async fn fetch_remembered<C, F, Fut>(
+    store: &C,
+    url: &str,
+    local_map: Option<&(String, String)>,
+    at: DateTime<Utc>,
+    fetch: F,
+) -> Result<Vec<u8>, String>
+where
+    C: OpCaller,
+    F: FnOnce(String) -> Fut + Send,
+    Fut: Future<Output = Result<Vec<u8>, String>> + Send,
+{
+    let recent = Op::CimdRecentFailure {
+        url: url.to_owned(),
+        at,
+        within_seconds: CIMD_FAILURE_TTL_SECONDS,
+    };
+    if let Reply::Flag { yes: true } = store.call(recent).await? {
+        return Err("the document failed a few minutes ago".to_owned());
+    }
+    let result = match target(url, local_map) {
+        Ok(t) => fetch(t).await,
+        Err(_) => Err("the document URL is refused".to_owned()),
+    };
+    if result.is_err() {
+        store
+            .call(Op::CimdFailed {
+                url: url.to_owned(),
+                at,
+            })
+            .await?;
+    }
+    result
 }
 
 /// True when a response's content type is JSON.
@@ -166,6 +209,11 @@ mod tests {
             "https://router.home.arpa/c.json",
             "https://intranet/c.json",
             "https://client.example.test:8443/c.json",
+            "https://localhost./c.json",
+            "https://printer.local./c.json",
+            "https://intranet./c.json",
+            "https://x.localhost./c.json",
+            "https://localhost../c.json",
         ] {
             assert_eq!(target(u, None), Err(Refused::PrivateHost), "{u}");
         }
@@ -203,6 +251,68 @@ mod tests {
         ] {
             assert!(!content_type_ok(bad), "{bad:?}");
         }
+    }
+
+    use crate::login_store::LocalCaller;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    async fn recently_failed(store: &LocalCaller, url: &str, at: DateTime<Utc>) -> bool {
+        let op = Op::CimdRecentFailure {
+            url: url.to_owned(),
+            at,
+            within_seconds: CIMD_FAILURE_TTL_SECONDS,
+        };
+        store.call(op).await.unwrap() == Reply::Flag { yes: true }
+    }
+
+    /// A URL the target check refuses is never fetched and leaves nothing
+    /// in the login store: an anonymous loop of refused URLs writes nothing.
+    #[tokio::test]
+    async fn refused_document_url_leaves_no_failure_record() {
+        let store = LocalCaller::default();
+        let now = Utc::now();
+        let fetched = AtomicU32::new(0);
+        for url in [
+            "https://intranet/c.json",
+            "http://client.example.test/c.json",
+            "https://127.0.0.1/c.json",
+        ] {
+            let got = fetch_remembered(&store, url, None, now, |_| async {
+                fetched.fetch_add(1, Ordering::SeqCst);
+                Ok(vec![])
+            })
+            .await;
+            assert!(got.is_err(), "{url}");
+            assert!(!recently_failed(&store, url, now).await, "{url} recorded");
+        }
+        assert_eq!(fetched.load(Ordering::SeqCst), 0);
+    }
+
+    /// A failed fetch of an allowed URL is remembered and not repeated
+    /// within the retry window.
+    #[tokio::test]
+    async fn failed_document_fetch_is_remembered() {
+        let store = LocalCaller::default();
+        let now = Utc::now();
+        let url = "https://client.example.test/c.json";
+        let fetched = AtomicU32::new(0);
+        let fail = |_t: String| async {
+            fetched.fetch_add(1, Ordering::SeqCst);
+            Err::<Vec<u8>, String>("down".to_owned())
+        };
+        assert!(
+            fetch_remembered(&store, url, None, now, fail)
+                .await
+                .is_err()
+        );
+        assert!(recently_failed(&store, url, now).await);
+        let again = fetch_remembered(&store, url, None, now, |_t: String| async {
+            fetched.fetch_add(1, Ordering::SeqCst);
+            Ok(vec![])
+        })
+        .await;
+        assert!(again.is_err());
+        assert_eq!(fetched.load(Ordering::SeqCst), 1);
     }
 
     #[test]

@@ -136,4 +136,21 @@ mod tests {
         assert_eq!(route("GET", "/oauth/token", o), Route::MethodNotAllowed);
         assert_eq!(route("DELETE", "/mcp", o), Route::Mcp);
     }
+
+    /// The sign in routes change state (a pending sign in is written, or
+    /// spent), so a HEAD from a link preview or a prefetch must not reach
+    /// them. Discovery still answers HEAD.
+    #[test]
+    fn callback_and_authorize_take_get_only() {
+        let o = Open::default();
+        assert_eq!(route("GET", "/callback", o), Route::Callback);
+        assert_eq!(route("HEAD", "/callback", o), Route::MethodNotAllowed);
+        assert_eq!(route("POST", "/callback", o), Route::MethodNotAllowed);
+        assert_eq!(route("GET", "/authorize", o), Route::Authorize);
+        assert_eq!(route("HEAD", "/authorize", o), Route::MethodNotAllowed);
+        assert_eq!(
+            route("HEAD", "/.well-known/oauth-authorization-server", o),
+            Route::ServerMetadata
+        );
+    }
 }

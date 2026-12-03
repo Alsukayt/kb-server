@@ -2,7 +2,7 @@
 //! settings and login store, the way the Worker drives it.
 
 use crate::grant::Grant;
-use crate::login_store::{LocalCaller, OpsStorage};
+use crate::login_store::{LocalCaller, Op, OpCaller, OpsStorage, Reply};
 use crate::provider::{self, prefixes};
 use crate::settings::Settings;
 use crate::settings::tests::{load, local};
@@ -244,4 +244,135 @@ async fn unauthorized_points_at_resource_metadata() {
 #[test]
 fn token_digest_is_what_the_cookie_stores() {
     assert_eq!(token::digest("x").len(), 64);
+}
+
+/// A login store that is down: every op fails, as a Durable Object can for
+/// a moment.
+struct DownCaller;
+
+#[async_trait]
+impl OpCaller for DownCaller {
+    async fn call(&self, _op: Op) -> Result<Reply, String> {
+        Err("the login store is unavailable".into())
+    }
+}
+
+async fn issued(p: &Provider<OpsStorage<LocalCaller>>, scope: Scope) -> oauth_provider::Issued {
+    let grant = Grant {
+        account: "github:1000001".into(),
+        folder: "sample-user".into(),
+        scope,
+    };
+    let code = code_for(p, &grant).await;
+    let body = form(&[
+        ("grant_type", "authorization_code"),
+        ("code", &code),
+        ("code_verifier", VERIFIER),
+        ("client_id", CLIENT_ID),
+        ("redirect_uri", REDIRECT),
+    ]);
+    p.token(&body, FORM, None).await.unwrap()
+}
+
+/// A storage failure while checking a token is a 503, so the client keeps
+/// its token and tries again; only a token found bad is a 401.
+#[tokio::test]
+async fn storage_failure_at_the_token_check_is_503() {
+    let s = settings();
+    let mcp = s.mcp_resource();
+    let down = provider::provider(&s, OpsStorage::new(DownCaller), Docs).unwrap();
+    let header = format!("Bearer {}{}", prefixes().access, "x".repeat(40));
+    let r = provider::bearer_grant(&down, Some(&header), &mcp)
+        .await
+        .unwrap_err();
+    assert!(matches!(r, Refusal::Unavailable(_)), "{r:?}");
+    assert_eq!(provider::unauthorized(&down, &mcp, &r).0, 503);
+
+    let p = make();
+    let missing = provider::bearer_grant(&p, None, &mcp).await.unwrap_err();
+    assert!(matches!(missing, Refusal::Missing), "{missing:?}");
+    let unknown = provider::bearer_grant(&p, Some(&header), &mcp)
+        .await
+        .unwrap_err();
+    assert!(matches!(unknown, Refusal::Invalid(_)), "{unknown:?}");
+    assert_eq!(provider::unauthorized(&p, &mcp, &unknown).0, 401);
+    let t = issued(&p, Scope::Read).await;
+    let good = format!("Bearer {}", t.access_token);
+    let g = provider::bearer_grant(&p, Some(&good), &mcp).await.unwrap();
+    assert_eq!(g.scope, Scope::Read);
+}
+
+/// A refresh never widens a grant: scope=write on a read grant is refused
+/// or keeps read. Rests on oauth-provider, which ignores the scope of a
+/// refresh request.
+#[tokio::test]
+async fn refresh_cannot_widen_a_read_grant() {
+    let p = make();
+    let s = settings();
+    let first = issued(&p, Scope::Read).await;
+    let body = form(&[
+        ("grant_type", "refresh_token"),
+        ("refresh_token", &first.refresh_token),
+        ("client_id", CLIENT_ID),
+        ("scope", "write"),
+    ]);
+    if let Ok(next) = p.token(&body, FORM, None).await {
+        assert_eq!(next.scope, "read");
+        let v = p
+            .verify(&next.access_token, &s.mcp_resource())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(v.scopes, vec!["read".to_owned()]);
+    }
+}
+
+/// A refresh for another resource is refused (RFC 8707), and the refresh
+/// token stays usable for its own resource.
+#[tokio::test]
+async fn refresh_for_a_foreign_resource_is_refused() {
+    let p = make();
+    let first = issued(&p, Scope::Write).await;
+    let with = |resource: &str| {
+        form(&[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", &first.refresh_token),
+            ("client_id", CLIENT_ID),
+            ("resource", resource),
+        ])
+    };
+    let foreign = p.token(&with("https://evil.example/mcp"), FORM, None).await;
+    assert_eq!(foreign.unwrap_err().error, "invalid_target");
+    let own = settings().mcp_resource();
+    assert!(p.token(&with(&own), FORM, None).await.is_ok());
+}
+
+/// An authorization request without a PKCE challenge is refused, with or
+/// without the method.
+#[tokio::test]
+async fn authorize_without_code_challenge_is_refused() {
+    let p = make();
+    let strip = |names: &[&str]| -> String {
+        let q = query(&[]);
+        url::form_urlencoded::parse(q.as_bytes())
+            .filter(|(k, _)| !names.contains(&k.as_ref()))
+            .fold(
+                url::form_urlencoded::Serializer::new(String::new()),
+                |mut ser, (k, v)| {
+                    ser.append_pair(&k, &v);
+                    ser
+                },
+            )
+            .finish()
+    };
+    for names in [
+        &["code_challenge", "code_challenge_method"][..],
+        &["code_challenge"][..],
+    ] {
+        let q = strip(names);
+        assert!(
+            p.authorization(&parse_params(&q).unwrap()).await.is_err(),
+            "{names:?}"
+        );
+    }
 }

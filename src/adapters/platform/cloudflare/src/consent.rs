@@ -149,8 +149,25 @@ mod tests {
         assert!(p.contains(PENDING), "{p}");
         let local = render(&view("x", "http://127.0.0.1:8791/callback"));
         assert!(local.contains("<strong>127.0.0.1:8791</strong>"), "{local}");
-        assert_eq!(redirect_host("cursor://anysphere/cb"), "anysphere");
+        assert_eq!(redirect_host("cursor://anysphere/cb"), "cursor://anysphere");
         assert_eq!(redirect_host("com.example.app:/oauth"), "com.example.app:");
+    }
+
+    /// A redirect URI of an app's own scheme names no web host: the page
+    /// shows the scheme with the authority and says it is an app on this
+    /// device, never the authority alone as if it were a site.
+    #[test]
+    fn consent_page_shows_app_scheme_for_custom_redirect() {
+        let p = render(&view("Example Client", "evilapp://claude.ai/cb"));
+        assert!(p.contains("<strong>evilapp://claude.ai</strong>"), "{p}");
+        assert!(p.contains("an app on this device"), "{p}");
+        assert!(!p.contains("<strong>claude.ai</strong>"), "{p}");
+        assert!(!p.contains("the host"), "{p}");
+        let web = render(&view("Example Client", "https://client.example.test/cb"));
+        assert!(!web.contains("an app on this device"), "{web}");
+        let bare = render(&view("x", "com.example.app:/oauth"));
+        assert!(bare.contains("<strong>com.example.app:</strong>"), "{bare}");
+        assert!(bare.contains("an app on this device"), "{bare}");
     }
 
     #[test]
