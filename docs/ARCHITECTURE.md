@@ -1,0 +1,354 @@
+# Knowledge Base Template: Architecture
+
+22 November 2026
+
+## Overview
+
+The template gives an AI assistant one private, lasting memory of a person or a team. The memory is plain markdown in a git repository. A small server with a login sits in front of it, tells the assistant which file to read, attaches the owner's rules to every answer, and writes changes back as commits.
+
+The problem it solves: every new chat starts by explaining the same context again, and separate assistant projects cannot see each other. One repository, read from any device and any client that supports remote MCP connectors, removes that.
+
+Version 1 is built for one person. Every interface is designed so it can carry a team or an organization later (see Extending to organizations).
+
+Design principles:
+
+- **Git is the source of truth.** The server is a cache that can be rebuilt. If it is abandoned, the notes and their full history survive.
+- **Structure before search.** A hand written index file sends each question to a path. Version 1 has no embeddings and no ranking.
+- **Rules travel with every answer.** The owner's standing rules are attached to every tool response, rather than left in a file the assistant may skip.
+- **Every write is guarded.** A write that could land in the wrong place fails and says why.
+- **Measure before building.** Each part was kept only after a test whose failure would have changed what got built.
+- **Replaceable parts.** The hosting platform and the storage provider sit behind adapters.
+
+## How it works
+
+```
+Assistant (any client with remote MCP support)
+    |
+    |  MCP call
+    v
+Server
+    Login check            <---->  GitHub login (confirms who signs in)
+    Router and standing rules
+    Seven tools, write guards
+    Storage adapter
+    |
+    |  reads, commits
+    v
+Notes repository (private git, markdown, the only lasting copy)
+    ^
+    |  git push
+    |
+Editors (local editor or the web)
+```
+
+The assistant signs in once, then every call passes the login check, gets the router and the rules, and reaches the notes only through the storage adapter. People edit the same repository directly with any editor; the server does not care how a change arrived.
+
+## Components
+
+Seven parts. Only the notes repository holds anything that cannot be rebuilt.
+
+| Component | What it does | Where it lives |
+| --- | --- | --- |
+| Notes repository | Markdown notes and their history. The only lasting layer. | A private git repository |
+| Router, README.md | Trigger phrases pointing at file paths. Holds no facts. One at the root and one in each top level folder. | Root of the notes repository |
+| Standing rules, users/<login>/preferences.md and rules/ | Each person's rules for every output (format, language, tone, what to ask first), plus an organization's rules when there is one. | Each person's folder, and rules/ for the organization |
+| Server | Remote MCP server: login, routing, rules injection, guarded writes. | A serverless platform. Cloudflare Workers first. |
+| Storage adapter | Reads files and commits changes. | Inside the server. GitHub first. |
+| Checks | Integrity and safety checks on every push. | CI in the notes repository |
+| Client | Any assistant that supports remote MCP connectors. | The user's side |
+
+The server keeps no copy of the notes. Every response is read from the repository at request time.
+
+## Note structure
+
+The folder a note sits in is its metadata. A project lookup becomes a few path reads, and listing every open item becomes a file pattern, with no tags to maintain.
+
+```
+README.md               root router: shared notes, lists the areas
+glossary.md             shared terms a new assistant would need explained
+rules/                  organization rules, empty for one person
+skills/                 skills for everyone, one folder per skill, reviewed before release
+projects/<slug>/        overview.md, decisions.md, open-threads.md
+users/<login>/          one folder per person, even when there is only one
+    README.md           the person's router
+    profile.md          name, role, team: readable by everyone in the base
+    preferences.md      the person's own rules: writing style, language, answer shape
+    about-me.md         who the person is, beyond the profile
+    stack.md            the person's tools, machines, versions
+    personal/           private notes
+archive/                raw source documents, opened only when named
+docs/                   how the system itself works
+```
+
+Conventions:
+
+- **Two frontmatter fields only:** title and updated. Every extra field is one more thing to keep true by hand, and it decays into false data.
+- **Three files per project:** overview.md, decisions.md and open-threads.md. Extra files such as architecture.md are optional.
+- **Decisions keep their reason and their date.** Closed threads stay in the file, marked closed, so a question answered is not asked again.
+- **Archive quarantine.** Raw documents go into archive/ and the router says never to open them unless the user names them. The write tools refuse archive/, except for renames.
+- **Plain path names.** Lowercase ASCII with hyphens between words. Names in other scripts go inside notes, never in a path.
+- **Two dates, kept apart.** A note records the date a fact was stated. It records the date it happened only if someone gave that date.
+
+**Retiring a note.** A note that is no longer true is moved into archive/ and its router line is removed. Its history stays in git. The first check warns when a router line still points into archive/.
+
+**One router per area.** Each area, such as projects/ and each person's folder under users/, keeps its own router file, README.md inside that folder. The root README.md covers the root notes and lists the areas. kb_router assembles all of them into one response, so the assistant still reads one router in one call, as it did in every measurement. When an area is moved to another knowledge base, its router goes with it and nothing has to be picked out line by line.
+
+**Two layers of rules.** users/<login>/preferences.md holds the person's own rules. In an organization a second file, rules/org.md, holds the organization's rules. The server attaches both, the organization's first, and a personal rule never overrides an organization rule. Version 1 ships only the personal file, but the server already reads a list of rule files.
+
+**A folder per person from the start.** Even with one owner, personal files live under users/<login>/ rather than at the root. A second person then means a second folder, not a migration of the first person's files.
+
+## Retrieval
+
+The assistant reads the router, matches what the user typed against its trigger phrases, and reads the file the matching line names, by path. There is no index, no ranking and no embedding model anywhere in the loop.
+
+Why no search index: on the reference build, the router found the right file in every measured run, six of six at 11 notes and twelve of twelve at 30 notes. The storage provider's code search returned nothing for the private repository throughout, and it never changed an answer. A search stack was planned, then cut, because nothing measured justified it.
+
+The matching happens in the model. The server only returns the router and the file; it has no matcher of its own.
+
+Rules for writing a router that keeps working:
+
+1. **One destination per phrase.** Overlapping rules are the most frequent defect: three collisions appeared in three days at 11 notes. When a phrase fits two files, split by what the question is about.
+2. **Add a new term the day it appears.** A missing trigger makes every later lookup for that term worse.
+3. **Name the default for an ambiguous word.** For example, a bare "the connector" goes to one named folder.
+4. **Facts never go in the router.** It points; the notes hold.
+
+Where this stops working: one author writes the router in their own words. Many authors break that. See Extending to organizations.
+
+## Tools and write guards
+
+Seven tools. Three read, four write, and all four writes go through one commit function, so there is exactly one write path to test.
+
+| Tool | What it does | What it refuses |
+| --- | --- | --- |
+| kb_status | Diagnostics only: build marker, whether the repository credential is set and its length (never its value), head commit. | Returns no note content. |
+| kb_router | Returns the standing rules and the router whole, both at one commit, and names that commit. | Nothing. Everything in one answer comes from one version of the repository. |
+| kb_read | Returns one file at a given commit, its blob sha, and the rules. | Nothing. |
+| kb_append | Adds text at the end of a named section. | A heading that does not exist (it lists the ones that do). A heading that appears twice. |
+| kb_edit | Replaces one exact passage. | A passage found zero times or more than once. A stale expect_sha. A file with Windows line endings, rather than rewriting every line. |
+| kb_write | Creates or replaces a whole file. | Replacing an existing file without its sha. A replacement under half the old length, unless allow_shrink is set. |
+| kb_move | Renames a file in one commit. | A destination that exists. A source that reads back empty. |
+
+Every write commits with a check that the branch has not moved, so a change made elsewhere at the same moment makes the write fail rather than overwrite it.
+
+Every commit message records which client wrote it, in which session, and why. Git history becomes the record of who changed what, without adding a frontmatter field.
+
+The standing rules ride on every response. On error responses the template sends only the short absolute rules: on the reference build, a long rules block attached to an error was once refused by the model as untrusted text.
+
+## Security model
+
+The server is closed by default. Identity comes from the storage provider's login, and the server's own credential can reach the notes repository and nothing else.
+
+**Two separate login relationships.** To the assistant, the server is an OAuth server, and the assistant identifies itself with a Client ID Metadata Document, which the MCP specification of 28 July 2026 prefers. Dynamic client registration stays only as a fallback, because that revision deprecates it. To GitHub, the server is an OAuth client, registered by hand. The callback reads the GitHub login and compares it against an allowed list. Only a match gets a grant.
+
+What the template enforces:
+
+- **No mode without login.** The server refuses to start without its login settings. A test server with no login must never point at real notes.
+- **Read or write, per grant.** Each grant carries one scope. A grant with read scope is never shown the write tools at all.
+- **A narrow repository credential.** A fine grained token scoped to the notes repository alone, with an expiry date. The server cannot edit its own code.
+- **Secrets declared as required.** A deploy fails when a required secret is missing, instead of deploying a server that fails at run time.
+- **S256 only for PKCE.** The plain method is not advertised.
+- **Unknown paths return 404.** Never a catch all success page.
+- **A revoke command.** The allowed list is checked when a grant is issued, not on every request, so removing a name does not cut a token already issued. Revoking means deleting the grant, and the template ships a command for it.
+
+What the owner must do, and the setup guide checks:
+
+- Turn on two factor authentication for the storage account, with a security key or an authenticator app rather than SMS. Whoever holds that account can sign in to the server and read every note.
+- Accept that the notes pass through three providers: the storage provider, the hosting platform and the assistant's provider.
+
+What version 1 does not do: inside the boundary, a rule such as "keep personal notes out of work answers" is a request to the model, not a permission. Real permissions per folder arrive with organizations.
+
+## Optional encryption
+
+Off by default, chosen per folder. Files in a folder marked sensitive are stored encrypted in the repository. The server decrypts them at read time with a key held as a platform secret, and encrypts before every commit.
+
+| Threat | Protected? | Why |
+| --- | --- | --- |
+| The repository leaks from the storage provider | Yes | The files hold ciphertext only. |
+| A local clone is copied from a lost or shared laptop | Yes | Same reason. |
+| The owner's storage login is taken | No | The thief signs in to the server, and the server decrypts for them. |
+| The hosting platform account is taken | No | The key lives there. |
+
+What it costs: encrypted files cannot be read by local editors, by a direct repository connector, or by the checks, and their history shows no readable changes.
+
+Guidance in the template: encrypt little, and do not store what the assistant never needs, such as identity numbers or bank account numbers. The best protection for those is to leave them out.
+
+Open for the build: which encryption library to use, and how the key is rotated.
+
+## Checks in version 1
+
+Eight mechanical checks run in CI on every push to the notes repository, and on demand. Each writes one line per finding into a report for that run.
+
+| Check | Fails the push? | Catches |
+| --- | --- | --- |
+| Every path named in a router exists, and none points into archive/ | Yes for a missing path, warns for archive/ | A broken route, or a route to a retired note |
+| Every note under projects/ and users/ is named in a router | No, warns | A note nobody can find |
+| The updated field is not older than the file's last commit | No, warns | A stale date |
+| Frontmatter holds only title and updated | No, warns | Schema creep |
+| No shared note links into a person's private notes under users/<login>/personal/ | No, warns | A shared note that would break, or leak private context, when the base is split or shared |
+| No secrets in notes (tokens, keys, passwords) | Yes | A credential pasted into a note |
+| No personal data in folders not marked sensitive (phone numbers, identity numbers, bank account numbers) | No, warns | Private data in the wrong place |
+| No text aimed at instructing the assistant inside notes | No, warns | A prompt injection planted in a note |
+
+The last three follow the first tier of NVIDIA SkillEvaluator, an open source framework whose static checks look for schema problems, secrets, personal data and prompt injection before any agent runs ([documentation](https://docs.nvidia.com/skills/skillevaluator/)). Every skill in skills/, and the skill that ships with the template, is run through SkillEvaluator in CI before it is released.
+
+Not in version 1: the live comparison of the same questions answered with and without a change. That needs an agent that runs without a person, a definition of a pass when the right answer is a refusal, and a cost per run low enough to gate a one line edit. All three are unresolved.
+
+## Adapters
+
+The core holds routing, rules injection, the tools, the write guards and the login logic. It never imports a platform or provider library directly. Everything outside it goes through two small interfaces.
+
+| Interface | What it must provide | Version 1 | Later |
+| --- | --- | --- | --- |
+| Storage | Resolve the head commit. Read a file at a commit with its blob sha. List a folder. Commit several file changes at once, refusing if the branch moved. | GitHub, through the Git Data API | GitLab, a self hosted git server, Cloudflare Artifacts |
+| Platform | Receive HTTP requests. Read secrets. A key value store for login grants. A deploy step that fails when a required secret is missing. | Cloudflare Workers | Any serverless or container host |
+
+On GitHub, one commit costs five API requests however many files it carries: read the branch, read the parent commit, create a tree, create the commit, move the branch. That is what lets a rename be one commit.
+
+A new adapter is accepted only when the same test suite that proves the guards on the first adapter passes on it unchanged.
+
+Cloudflare Artifacts is git compatible storage that Cloudflare runs, with short lived read or write tokens per repository ([product page](https://www.cloudflare.com/product/artifacts/)). It is in closed beta ([documentation](https://developers.cloudflare.com/artifacts/index.md)), so it waits until it is generally available. It would let the whole template run on one platform.
+
+## Extending to organizations
+
+Designed now, built after version 1. Each item below has a place reserved in the interfaces so it can be added without rewriting the core.
+
+The sign in path for organizations is now a standard. The MCP Enterprise-Managed Authorization extension, stable since June 2026, lets an organization's identity provider decide who may use an MCP server, with one sign in for every connected server ([MCP blog](https://blog.modelcontextprotocol.io/posts/enterprise-managed-auth/)). Anthropic made it generally available for Claude Team and Enterprise connectors on 24 August 2026 ([WorkOS](https://workos.com/blog/enterprise-managed-auth-ga-mcp-server-builders)). The template supports that extension rather than building its own single sign on.
+
+Three layers, from widest to narrowest: what the whole organization shares (rules, policies, glossary, common projects), what one team shares, and what belongs to one person. On every call the server knows who signed in, and builds that person's view from the three. For example, the organization may require formal documents in English while a person asks to be answered in Arabic: the person is answered in Arabic, and the formal document is written in English.
+
+**Rules and skills for everyone are different things.** A rule applies to every answer, such as formal documents being in English, so the server attaches the organization's rules to every response. A skill is a procedure used only when the task calls for it, such as how to write a price quote for a client. For skills the template does not build its own delivery. Claude already lets Team and Enterprise owners provision skills for the whole organization, and Enterprise can limit a skill to a group ([Claude help](https://support.claude.com/en/articles/13119606)). A skill delivered that way is loaded as an instruction, while text returned by a server tool may be treated as content and set aside, which the reference build saw happen. So skills live in skills/ in the repository as the source of truth, every change goes through review, SkillEvaluator checks them in CI, and an owner publishes them through Claude's organization settings. Whether that publishing step can be automated was not checked.
+
+**Agents are members of the base, not part of the template.** A department may run a whole team of agents, for example one for development and one for marketing. Those teams are built and released as separate projects, usually as a Claude plugin per department that bundles the agents and their skills. The template's part is the memory they share, and the rules for how they use it:
+
+- Each agent team has its own identity, listed in the identity file like a person, with its own grant.
+- It signs in through the same server and passes the same permissions. A development agent team reads and writes only the development team's folder, and never reaches anyone's folder under users/.
+- Every write by an agent lands on a branch as a pull request, and a person on that team approves it before it reaches the main branch. A team that comes to trust one agent can let it write straight to named files.
+- Every commit names the agent, the session and the reason, as for any writer.
+- A team can revoke its agents' grant at any time without touching anyone else's access.
+
+The approval step is there because an agent can be wrong, and because a planted instruction in a note can steer an agent into writing something false. Agents never get access to the template's code, only to the notes.
+
+| Need | Version 1, one person | Organization |
+| --- | --- | --- |
+| Who may connect | One allowed login | Each person signs in through the organization's identity provider, using the MCP Enterprise-Managed Authorization extension |
+| What a reader may see | Everything, with a request to the model to keep personal notes apart | A permissions file maps folders to groups, for reading and for writing. The server enforces it on every read and write. |
+| The person's own layer | One folder under users/ | One folder per person. Its profile is readable by everyone. Its rules and private notes are readable only by that person. |
+| The router a reader gets | The whole router | Only the lines that point at paths the reader may open, plus the reader's own folder |
+| The rules a reader gets | The person's rules | The organization's rules first, then the reader's own. A personal rule never overrides an organization rule. |
+| Skills for everyone | The person's own skills in skills/ | Kept in skills/, reviewed and checked, then published by an owner through Claude's organization settings, to everyone or to one group |
+| How a change lands | Straight on the main branch | A write by anyone other than the folder's owner lands on a branch as a pull request and waits for approval |
+| Who changed what | Git history, one author | Every commit carries the real person. A log records who read which file and when. |
+| Keeping notes current | The owner | An owner per folder and a review date, flagged by the checks |
+| Router quality | One vocabulary | A check that refuses two triggers pointing at different files |
+
+What the reference build cannot answer, because it has one author:
+
+- **Whether a router survives many authors.** One vocabulary and one memory of what exists made it work. Both go with the second author. The plan is to log what a server side matcher would have chosen, without acting on it, and add a matcher only if that log shows it would help.
+- **Whether the archive rule holds at volume.** It works at about 200 KB of source documents. It is untested where most of the value sits inside the archive.
+- **What owns freshness.** A stale note looks the same as a current one.
+
+## Moving knowledge in and out
+
+A knowledge base will not stay in one place for life. People arrive with notes kept elsewhere, and a person who changes jobs, or brings work notes into an organization, needs to move one part out while the rest stays.
+
+| Case | Example | Version 1 | Version 2 |
+| --- | --- | --- | --- |
+| Moving in | Notes from Obsidian, or any folder of markdown files | Possible by hand, following the note conventions | A command that brings the folder in, proposes paths and router lines, and leaves the owner to approve them |
+| Moving out | The work part of a personal base moves into an organization's base | The structure keeps it possible: one router per area, a folder per person, and a check against links from shared notes into private ones | A command that takes one area with its router and its full git history into a new repository |
+| Joining | A person keeps a personal base and reads the organization's base too | Not covered | Planned with organizations: two bases behind one sign in, each with its own permissions |
+
+The structural part costs little and is in version 1, because adding it after a base has grown means taking one router apart line by line. The commands are new tools and wait for version 2.
+
+**Ownership comes before moving.** Notes about an employer's projects may belong to the employer. The setup guide tells the owner to settle what is theirs and what is the organization's before moving or publishing any of it. This is a question for the people involved, not something the template can decide.
+
+## Running it over time
+
+A base outlives the version of the template it started on, and in an organization it outlives the people who wrote it. These are the items that decide whether it can be kept running. The first six are cheap now and expensive later, so they are in version 1.
+
+| Item | When | Why |
+| --- | --- | --- |
+| A stable identity: a file maps each account's permanent id to its folder under users/ | Version 1 | A changed username must not break the link between a person and their notes |
+| A schema version file in every base, and migration scripts with each release | Version 1 | A later template can upgrade every base without anyone editing files by hand |
+| A backup of the encryption key, required before the first encrypted write | Version 1 | A lost key loses the encrypted notes for good |
+| Logs never hold note content, tokens or query strings | Version 1 | Logs are kept longer and read by more people than the notes |
+| Numbered releases with a changelog, a security policy for reporting flaws, and contribution rules with a sign off on every commit | Version 1 | People who adopt the template need to know what changed and where to report a problem |
+| Two writes at the same moment | Version 1, already covered | The branch check refuses a write when someone else committed first |
+| A person leaving | Version 2 | A written rule decides whether their private folder is deleted, handed to them or archived, and their grants are revoked the same day |
+| Real deletion | Version 2 | Git keeps history, so deleting a file does not erase it. Real deletion needs a history rewrite, or encrypting the file and destroying its key. |
+| A GitHub App instead of one shared token | Version 2 | One token shared by everyone hits the request limit and hides who acted. An app gives its own limits and acts for each person. |
+| The prompt injection check blocks the push in organizations | Version 2 | In a shared base, one person's note reaches everyone's assistant |
+| Where the data is stored | Version 2 | Some organizations require their data to stay in their country, which decides the platform and the storage. Not checked against Saudi rules. |
+
+## Evidence from the reference build
+
+The template is drawn from a personal knowledge base built and measured between August and November 2026. Pass criteria for each test were written down before it ran.
+
+| Date | Test | Result |
+| --- | --- | --- |
+| 30 Aug 2026 | A whole editing session through the tools alone | Passed. Nine commits across six files, no local editing. |
+| 30 Aug 2026 | Six write failures forced on purpose | All six refused correctly, plus a seventh found along the way. |
+| 27 Aug 2026 | Rules injected into every tool response | The formatting question that had failed three times passed all four criteria. One run, not a suite. |
+| 27 Aug 2026 | Login, both branches | The allowed login got a grant. A different login was refused with no grant written. |
+| 21 Aug 2026 | Six questions at 30 notes, with and without a skill carrying the rules | 4 of 6 in both arms. Retrieval correct in 12 of 12 runs. The skill made no difference. |
+| 19 Aug 2026 | Six questions at 11 notes | 4 of 6. Retrieval correct in 6 of 6. Code search returned nothing and changed no answer. |
+
+What the numbers say: finding the right file was never the problem. The failures came from a router rule that contradicted itself, a scoring criterion written too strictly, and formatting rules the model was shown and still broke.
+
+## Related work
+
+Git backed markdown served over MCP is a crowded idea in 2026. This template does not claim to be first. It differs in three ways: nothing to host, a router instead of a search index, and measured evidence for that choice.
+
+| Project | Storage | Runs where | Finding notes | Teams | Licence |
+| --- | --- | --- | --- | --- | --- |
+| [Basic Memory](https://github.com/basicmachines-co/basic-memory) | Markdown plus a local SQLite index | Local, or a paid hosted plan | Index and knowledge graph | Through the hosted plan | AGPL v3 |
+| [Engram](https://mcpservers.org/servers/rwnalds/engram) | Markdown in git, no database | One container on a host with a disk | Full text index in memory | Read or write token per agent, git attribution | MIT |
+| [Memex](https://glama.ai/mcp/servers/ronmasuary/Memex) | Markdown in git | Local only | Keyword index | Not yet | MIT |
+| [Krimto](https://mcpservers.org/servers/krimto-labs/krimto) | Markdown in git, scoped by user, team and org | Node server or container | Keyword and vector | Scopes enforced by the server | Apache 2.0 |
+| [AKB](https://github.com/dnotitia/akb/wiki) | PostgreSQL. Git is a legacy backend. | Docker Compose or Kubernetes | Keyword and vector | Grants per vault, audit log, single sign on | BSL 1.1, paid from 100 seats |
+| [GBrain](https://github.com/garrytan/gbrain) | Markdown, moved to Postgres at scale | Own machine or host | Search and a knowledge graph | Scoped by login | Not checked |
+| This template | Markdown in git | Serverless, nothing to host | A hand written router | Designed, built after version 1 | Apache 2.0 |
+
+What this template takes from them:
+
+- **Read or write scope per grant,** with write tools hidden from read grants. From Engram.
+- **Retiring a note instead of leaving it to look current.** Engram withholds superseded notes from search. Here a retired note moves to archive/.
+- **Who wrote it, from where, and why, on every write.** Memex records the agent, session, time and reason for each write. Here it goes in the commit message.
+- **Approval before a team edit lands.** Krimto plans a pull request approval flow for version 0.3.
+
+One standard to note for later: Claude's memory tool on the API is client side, so an application decides where memory lives, including encrypted files ([Claude docs](https://platform.claude.com/en/docs/agents-and-tools/tool-use/memory-tool)). The same notes repository could back it.
+
+## Known limits
+
+- **Answer shape cannot be enforced.** In a chat client nothing sits between the model and the screen, so the server never sees the final answer. Rules can be delivered and influence it; they cannot be guaranteed.
+- **One call changes one file.** A change across several files is several commits, with inconsistent states in between. Renames are the exception.
+- **The router does not scale on its own.** It is written by hand in one author's vocabulary.
+- **The rules arrive twice.** Calling the router and then reading a file returns the rules both times. A server that keeps no state cannot know the first call happened.
+- **Pinned reads go stale for writers.** Reads are pinned to one commit so an answer stays consistent. A session that intends to write must read at head first.
+- **A local clone does not see server commits.** Pull before editing locally, or the local edit works against an old file.
+
+**Git at volume.** GBrain's author moved off plain git after his notes reached about 7,500 markdown files and 2.3 GB, writing that git does not scale past about 5,000 files ([his notes](https://gist.github.com/garrytan/49c88e83cf8d7ae95e087426368809cb)). A personal knowledge base is far below that. An organization may not be.
+
+## Roadmap
+
+Four phases, each closed by a test that a broken result would fail. No dates are set.
+
+1. **This document.** Done when every section is agreed.
+2. **Version 1 of the template.** A new public repository built from nothing: the core, the seven tools, login that follows the MCP specification of 28 July 2026, read and write scopes, one router per area, two layers of rules, the GitHub and Cloudflare adapters, the eight checks, a skills/ folder checked by SkillEvaluator, optional encryption with a required key backup, stable identities, a schema version with migrations, logs that hold no note content, numbered releases with a changelog and a security policy, an example notes repository with invented content, and a setup guide in English with a short Arabic guide. Done when a stranger's account can go from clone to a working connector by following the guide alone.
+3. **The reference build moves onto it.** The author's own knowledge base switches to the template. Done when every earlier measurement passes again and a scan of the public repository finds none of the author's data or settings.
+4. **Version 2 and organizations.** The live comparison of answers with and without a change, run in CI. A tool that commits changes to several files at once. Commands to move an area out with its history and to bring notes in. A rule for a person leaving, real deletion, a GitHub App in place of one shared token, skills published to the organization from skills/, agent identities with grants limited to one team's folder and writes that wait for approval, the prompt injection check blocking the push, and a stated place where the data is stored. Sign in through the Enterprise-Managed Authorization extension, permissions per folder, approval before a team edit lands, the access log, and a personal base read alongside the organization's. More storage adapters, Cloudflare Artifacts first once it leaves beta.
+
+Licence: Apache 2.0, chosen for its explicit patent grant.
+
+## ملخص بالعربي
+
+هذا القالب يعطي المساعد الذكي ذاكرة خاصة ودائمة لشخص أو فريق.
+
+الملاحظات ملفات نصية في مستودع خاص، وكل تعديل محفوظ بتاريخه.
+
+قدام المستودع خادم صغير يطلب تسجيل الدخول، ويدل المساعد على الملف المناسب، ويرفق قواعد صاحب القاعدة مع كل جواب، ويحفظ التعديلات.
+
+ما فيه محرك بحث. فيه ملف فهرس يكتبه صاحب القاعدة بيده، وكل عبارة فيه تشير لملف واحد. وفي التجارب وصل المساعد للملف الصحيح في كل مرة.
+
+الأمان: الدخول إلزامي، ومفتاح الخادم يوصل لمستودع الملاحظات فقط، والتشفير خيار للمجلدات الحساسة.
+
+النسخة الأولى لشخص واحد، والتصميم جاهز يتوسع للمنظمات: مستخدم لكل شخص، وصلاحيات لكل مجلد، وسجل لمن قرأ ومن عدّل.
