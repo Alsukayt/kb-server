@@ -19,7 +19,12 @@ $repo = Split-Path -Parent $PSScriptRoot
 $root = Join-Path $repo 'logs\worker-guards'
 New-Item -ItemType Directory -Force $root | Out-Null
 $table = Join-Path $root 'table.txt'
-"remove-worker-guards $(Get-Date -Format o)" | Out-File -Encoding utf8 $table
+# The header names the commit under test, and "dirty" when the working
+# tree has changes, so a table can be matched to a commit.
+$commit = (& git -C $repo rev-parse --short HEAD 2>$null)
+if (-not $commit) { $commit = 'unknown' }
+if (& git -C $repo status --porcelain --untracked-files=no 2>$null) { $commit = "$commit dirty" }
+"remove-worker-guards $(Get-Date -Format o) commit $commit" | Out-File -Encoding utf8 $table
 function Log([string]$s) { $s | Out-File -Append -Encoding utf8 $table; Write-Output $s }
 
 # feature, expected failed sub checks (comma separated). The budget line

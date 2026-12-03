@@ -875,10 +875,26 @@ fn sweep(t: &impl Tables, before: DateTime<Utc>) -> Result<Reply, String> {
             families.insert(c.family_id.clone());
         }
     }
+    // A client that a pending sign in still kept by this sweep names stays,
+    // so a slow sign in does not lose its client before the callback.
+    let mut waiting: HashSet<String> = HashSet::new();
+    for key in t.list("p/")? {
+        if let Some(p) = get_json::<Pending>(t, &key)?
+            && p.expires_at >= before
+            && let Some((_, id)) =
+                url::form_urlencoded::parse(p.params.as_bytes()).find(|(k, _)| k == "client_id")
+        {
+            waiting.insert(format!("c/{}", hex_sha256(&id)));
+        }
+    }
+    if cfg!(feature = "break_store_sweep_client") {
+        waiting.clear();
+    }
     for key in t.list("c/")? {
         if let Some(c) = get_json::<WClient>(t, &key)?
             && c.last_connected_at.is_none()
             && c.created_at < before
+            && !waiting.contains(&key)
         {
             t.delete(&key)?;
             clients += 1;

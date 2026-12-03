@@ -59,6 +59,17 @@ async fn held<C: OpCaller>(
     at: DateTime<Utc>,
 ) -> Result<Pending, Stop> {
     let pending = read(store, id, at).await?;
+    let wired;
+    let s = if cfg!(feature = "break_cookie_wiring") {
+        // Breakage: the call site reads the unprefixed name off loopback.
+        wired = Settings {
+            loopback: true,
+            ..s.clone()
+        };
+        &wired
+    } else {
+        s
+    };
     if cookie::bound(cookies, id, &pending.bind_digest, s) {
         Ok(pending)
     } else {

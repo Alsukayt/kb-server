@@ -59,6 +59,8 @@ break_store_scope_once = ["guard-removal"]
 break_cimd_refused_record = ["guard-removal"]
 break_cimd_trailing_dot = ["guard-removal"]
 break_bearer_unavailable = ["guard-removal"]
+break_cookie_wiring = ["guard-removal"]
+break_store_sweep_client = ["guard-removal"]
 
 [dependencies]
 kb-core.workspace = true

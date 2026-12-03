@@ -21,6 +21,7 @@ use kb_platform_cloudflare::mcp::CappedBody;
 use kb_platform_cloudflare::provider::{self, SERVICE_NAME};
 use kb_platform_cloudflare::revoke;
 use kb_platform_cloudflare::settings::Settings;
+use kb_platform_cloudflare::signin::{self, Stop};
 use kb_storage_github::GitHubStore;
 use oauth_provider::{AuthorizationRequest, Provider, parse_params, token};
 use serde_json::json;
@@ -209,23 +210,18 @@ pub async fn decide(mut req: Request, env: &Env, s: &Settings) -> Result<Respons
     };
     let p = make(env, s)?;
     let now = Utc::now();
-    let got = p
-        .storage()
-        .call(Op::GetPending {
-            id: d.pending_id.clone(),
-            at: now,
-        })
-        .await;
-    let Ok(Reply::Pending {
-        pending: Some(pending),
-    }) = got
-    else {
-        return expired();
+    let got = if cfg!(feature = "break_decide_cookie") {
+        // Breakage: the consent answer is taken without the cookie check.
+        signin::read(p.storage(), &d.pending_id, now).await
+    } else {
+        signin::answer_pending(p.storage(), s, cookies.as_deref(), &d.pending_id, now).await
     };
-    let bound = cookie::bound(cookies.as_deref(), &d.pending_id, &pending.bind_digest, s);
-    if !bound && !cfg!(feature = "break_decide_cookie") {
-        return not_this_browser();
-    }
+    let pending = match got {
+        Ok(pending) => pending,
+        Err(Stop::NotThisBrowser) => return not_this_browser(),
+        // A store failure answers as expired here (a known limit, NOTES.md).
+        Err(Stop::Expired | Stop::Unavailable) => return expired(),
+    };
     if !d.approve {
         let _ = p
             .storage()
@@ -373,23 +369,27 @@ pub async fn callback(req: Request, env: &Env, s: &Settings) -> Result<Response>
     let cookies = req.headers().get("Cookie")?;
     let p = make(env, s)?;
     let now = Utc::now();
-    if cfg!(feature = "break_callback_take_first") {
-        // Breakage: the sign in is spent before the cookie is checked.
-        let _ = take_pending(&p, &id, now).await;
-    }
-    let read = p
-        .storage()
-        .call(Op::GetPending {
-            id: id.clone(),
-            at: now,
-        })
-        .await;
-    let pending = match read {
-        Ok(Reply::Pending {
-            pending: Some(pending),
-        }) => pending,
-        Ok(_) => return expired(),
-        Err(_) => {
+    let got = if cfg!(feature = "break_callback_take_first") {
+        // Breakage: the sign in is taken (deleted) before the cookie
+        // check, which stays, so a request without the cookie spends it.
+        match take_pending(&p, &id, now).await {
+            Some(pending) if cookie::bound(cookies.as_deref(), &id, &pending.bind_digest, s) => {
+                Ok(pending)
+            }
+            Some(_) => Err(Stop::NotThisBrowser),
+            None => Err(Stop::Expired),
+        }
+    } else if cfg!(feature = "break_callback_cookie") {
+        // Breakage: the callback reads the sign in without the cookie check.
+        signin::read(p.storage(), &id, now).await
+    } else {
+        signin::callback_pending(p.storage(), s, cookies.as_deref(), &id, now).await
+    };
+    let pending = match got {
+        Ok(pending) => pending,
+        Err(Stop::Expired) => return expired(),
+        Err(Stop::NotThisBrowser) => return not_this_browser(),
+        Err(Stop::Unavailable) => {
             return page(
                 503,
                 "Cannot connect",
@@ -397,11 +397,6 @@ pub async fn callback(req: Request, env: &Env, s: &Settings) -> Result<Response>
             );
         }
     };
-    if !cookie::bound(cookies.as_deref(), &id, &pending.bind_digest, s)
-        && !cfg!(feature = "break_callback_cookie")
-    {
-        return not_this_browser();
-    }
     let scope = match pending.scope.clone() {
         Some(scope) => scope,
         None if cfg!(feature = "break_callback_needs_consent") => "write".to_owned(),

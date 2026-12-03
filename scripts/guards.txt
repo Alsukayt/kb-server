@@ -277,6 +277,9 @@ kb-platform-cloudflare break_store_scope_once pending_sign_in_expires_and_scope_
 kb-platform-cloudflare break_cimd_refused_record refused_document_url_leaves_no_failure_record
 kb-platform-cloudflare break_cimd_trailing_dot cimd_url_refuses_private_hosts
 kb-platform-cloudflare break_bearer_unavailable storage_failure_at_the_token_check_is_503
+kb-platform-cloudflare break_cookie_wiring decide_refuses_a_plain_cookie_off_loopback
+kb-platform-cloudflare break_cookie_wiring callback_refuses_a_plain_cookie_off_loopback
+kb-platform-cloudflare break_store_sweep_client sweep_keeps_a_client_a_live_sign_in_names
 # slice 3b
 # Reads: the read rule, wider than the write rule.
 kb-core break_read_rule_length read_rule_refuses_too_long
