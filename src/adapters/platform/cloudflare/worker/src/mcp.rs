@@ -85,7 +85,12 @@ fn server(ctx: Rc<ToolCtx>, scope: Scope) -> McpServer {
 }
 
 fn config() -> EndpointConfig {
-    EndpointConfig::default().max_body_size(MAX_BODY_BYTES)
+    let cap = if cfg!(feature = "break_body_cap") {
+        usize::MAX / 2
+    } else {
+        MAX_BODY_BYTES
+    };
+    EndpointConfig::default().max_body_size(cap)
 }
 
 /// POST /mcp.

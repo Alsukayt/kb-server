@@ -1230,6 +1230,24 @@ mod tests {
         OpsStorage::new(LocalCaller::default())
     }
 
+    /// The same suite on the real Durable Object of a running `wrangler dev`,
+    /// through its local only route. Runs only when KB_LOGIN_STORE_URL is
+    /// set (scripts/run-worker-test.ps1 sets it); each store is a fresh
+    /// object.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn login_store_conforms_on_local_durable_object() {
+        let Ok(url) = std::env::var("KB_LOGIN_STORE_URL") else {
+            eprintln!("SKIPPED: KB_LOGIN_STORE_URL is not set, no local Durable Object to test");
+            return;
+        };
+        oauth_provider_storage_tests::run(|| {
+            let url = url.clone();
+            async move { OpsStorage::new(http::HttpCaller::new(&url)) }
+        })
+        .await;
+        eprintln!("RAN: conformance on the local Durable Object at {url}");
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn login_store_conforms() {
         oauth_provider_storage_tests::run(|| async { store() }).await;
@@ -1353,5 +1371,85 @@ mod tests {
         let t = MemoryTables::default();
         assert!(apply_json(&t, b"{\"op\":\"drop_everything\"}").is_err());
         assert!(apply_json(&t, b"not json").is_err());
+    }
+
+    /// A plain HTTP client for the local only route, with no dependency.
+    mod http {
+        use super::super::{Op, OpCaller, Reply, reply_from_json};
+        use async_trait::async_trait;
+        use std::io::{Read, Write};
+        use std::net::TcpStream;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static N: AtomicU64 = AtomicU64::new(0);
+        const CRLF: &str = "\r\n";
+
+        pub struct HttpCaller {
+            addr: String,
+            path: String,
+        }
+
+        impl HttpCaller {
+            pub fn new(url: &str) -> Self {
+                let rest = url.strip_prefix("http://").expect("an http url");
+                let (addr, path) = rest.split_once('/').unwrap_or((rest, ""));
+                let object = format!(
+                    "ct{}x{}",
+                    std::process::id(),
+                    N.fetch_add(1, Ordering::SeqCst)
+                );
+                Self {
+                    addr: addr.to_owned(),
+                    path: format!("/{path}?object={object}"),
+                }
+            }
+        }
+
+        fn post(addr: &str, path: &str, body: &str) -> Result<String, String> {
+            let mut s = TcpStream::connect(addr).map_err(|e| e.to_string())?;
+            let req = format!(
+                "POST {path} HTTP/1.1{CRLF}Host: {addr}{CRLF}Content-Type: application/json{CRLF}Content-Length: {}{CRLF}Connection: close{CRLF}{CRLF}{body}",
+                body.len()
+            );
+            s.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
+            let mut raw = vec![];
+            s.read_to_end(&mut raw).map_err(|e| e.to_string())?;
+            let text = String::from_utf8(raw).map_err(|e| e.to_string())?;
+            let (head, rest) = text
+                .split_once(&format!("{CRLF}{CRLF}"))
+                .ok_or("no header end")?;
+            if !head.starts_with("HTTP/1.1 200") {
+                return Err(head.lines().next().unwrap_or("").to_owned());
+            }
+            if !head
+                .to_ascii_lowercase()
+                .contains("transfer-encoding: chunked")
+            {
+                return Ok(rest.to_owned());
+            }
+            let mut out = String::new();
+            let mut s = rest;
+            loop {
+                let (len, after) = s.split_once(CRLF).ok_or("bad chunk")?;
+                let n = usize::from_str_radix(len.trim(), 16).map_err(|e| e.to_string())?;
+                if n == 0 {
+                    return Ok(out);
+                }
+                out.push_str(&after[..n]);
+                s = &after[n + 2..];
+            }
+        }
+
+        #[async_trait]
+        impl OpCaller for HttpCaller {
+            async fn call(&self, op: Op) -> Result<Reply, String> {
+                let body = serde_json::to_string(&op).map_err(|e| e.to_string())?;
+                let (addr, path) = (self.addr.clone(), self.path.clone());
+                let text = tokio::task::spawn_blocking(move || post(&addr, &path, &body))
+                    .await
+                    .map_err(|e| e.to_string())??;
+                reply_from_json(&text)
+            }
+        }
     }
 }
