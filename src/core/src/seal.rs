@@ -379,6 +379,31 @@ mod tests {
         assert_eq!(parse_marker("\u{feff}# a comment\n"), Marker::Empty);
     }
 
+    // Second review of slice 8: line breaks that are a lone CR would hide a
+    // key behind a comment and read as an empty marker.
+    #[test]
+    fn marker_with_lone_cr_line_breaks_is_unreadable() {
+        let w = WrappedKey {
+            key: KeyId([1; 16]),
+            master: [2; 8],
+            nonce: [3; NONCE_BYTES],
+            body: vec![4; KEY_BYTES + TAG_BYTES],
+        };
+        let t = format_marker(&w);
+        assert!(t.starts_with('#'), "the marker starts with a comment");
+        for bad in [
+            t.replace('\n', "\r"),
+            format!("# a comment\r{}", t.replace('\n', "\r\n")),
+            "\r".to_owned(),
+            "# only a comment\r".to_owned(),
+            "\u{feff}\r".to_owned(),
+        ] {
+            assert_eq!(parse_marker(&bad), Marker::Unreadable, "{bad:?}");
+        }
+        assert_eq!(parse_marker(&t.replace('\n', "\r\n")), Marker::Keyed(w));
+        assert_eq!(parse_marker("\r\n# a comment\r\n"), Marker::Empty);
+    }
+
     #[test]
     fn marker_round_trips_and_is_strict() {
         let w = WrappedKey {

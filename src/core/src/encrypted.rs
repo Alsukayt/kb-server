@@ -92,7 +92,20 @@ pub enum EncryptionError {
     /// A folder whose marker holds a key is not listed in
     /// KB_ENCRYPTED_FOLDERS.
     NotListed,
+    /// A listed folder's marker is empty but encrypted files already sit
+    /// below it: a new key would leave them unreadable.
+    MarkerEmptied,
+    /// A listed folder's marker is empty and the folder holds more than
+    /// [`SCAN_LIMIT`] files and folders to look at before its first key.
+    ScanLimit,
 }
+
+/// How many folder listings and file reads the server spends, at most,
+/// looking for encrypted files below a listed folder whose marker is
+/// empty, before it makes the folder's first key. An invented value: with
+/// a write of about 20 requests, the first write stays within two thirds
+/// of the free plan's 50 requests.
+pub const SCAN_LIMIT: usize = 12;
 
 /// The reason recorded in the commit message of a commit that touches an
 /// encrypted folder, in place of the reason the client gave.
@@ -267,6 +280,12 @@ impl fmt::Display for EncryptionError {
             }
             EncryptionError::NotListed => {
                 "this folder's .sensitive marker holds an encryption key but the folder is not listed in KB_ENCRYPTED_FOLDERS; writes are refused until it is listed"
+            }
+            EncryptionError::MarkerEmptied => {
+                "this encrypted folder's .sensitive marker is empty but encrypted files already sit below it, and a new key would leave them unreadable; writes are refused until the marker's key is restored from git history"
+            }
+            EncryptionError::ScanLimit => {
+                "this encrypted folder's .sensitive marker is empty and the folder holds more files than the server checks for encrypted ones before it makes the folder's first key; writes are refused. Make the first encrypted write while the folder holds few files"
             }
         })
     }

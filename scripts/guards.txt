@@ -386,6 +386,13 @@ kb-core break_outermost_marker nested_markers_keep_old_files_readable
 kb-core break_rotate_already_new_unwrap rotation_refuses_a_marker_that_claims_the_new_key_but_does_not_open
 # One master key has one text.
 kb-core break_master_key_canonical master_key_text_must_be_canonical
+# Second review of slice 8. A marker whose line breaks are a lone CR is
+# unreadable, never empty. A listed folder whose marker is empty never gets
+# a new key while encrypted files sit below it, and the look for them has a
+# limit.
+kb-core break_marker_lone_cr marker_with_lone_cr_line_breaks_is_unreadable
+kb-core break_marker_emptied emptied_marker_with_encrypted_files_below_refuses_writes
+kb-core break_marker_scan_limit empty_marker_check_stops_at_its_limit
 # The checks recognise exactly the encrypted file format, skip and warn.
 kb-checks break_encrypted_format encrypted_format_is_recognised_exactly
 kb-checks break_encrypted_format encrypted_file_is_skipped_with_a_warning
@@ -406,6 +413,9 @@ kb-keys break_rotate_clean_tree rotate_refuses_a_dirty_tree
 kb-keys break_rotate_upstream rotate_refuses_a_branch_behind_its_upstream
 kb-keys break_rotate_upstream rotate_refuses_a_branch_without_upstream
 kb-keys break_rotate_restore rotate_restores_markers_after_a_write_error
+# Second review of slice 8: in a git clone, a failing git refuses the
+# rotation instead of skipping the checks.
+kb-keys break_rotate_git_failure rotate_refuses_when_git_fails_in_a_clone
 # The master key setting is checked: its form, the backup digest's form,
 # and the key is needed as soon as KB_ENCRYPTED_FOLDERS lists a folder.
 kb-platform-cloudflare break_settings_master_key_form master_key_setting_form_is_checked

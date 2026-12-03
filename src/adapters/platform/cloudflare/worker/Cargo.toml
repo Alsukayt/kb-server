@@ -50,6 +50,8 @@ break_backup_setting = []
 break_webcrypto_aad = []
 # Review of slice 8: the 503 when the cipher self test fails.
 break_selftest_gate = []
+# Second review of slice 8: Web Crypto random bytes reach the caller.
+break_webcrypto_random = []
 
 [dependencies]
 kb-core = { path = "../../../../core" }

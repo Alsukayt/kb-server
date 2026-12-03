@@ -1,6 +1,6 @@
 //! Tests of the key tool. Every key is invented and made at test time.
 
-use crate::{Refusal, RotateOptions, digest, find_markers, rotate};
+use crate::{Refusal, RotateOptions, digest, fake_git_failure, find_markers, rotate};
 use kb_core::crypto::{DataKey, KeyId, MasterKey, RustCipher, block_on, hex};
 use kb_core::encrypted::{EncryptionError, master_id, open_text, seal_text, unwrap_key, wrap_key};
 use kb_core::seal::{self, FileForm, Marker};
@@ -403,4 +403,61 @@ fn rotate_restores_markers_after_a_write_error() {
     assert_eq!(fx.snapshot(), before, "a marker stayed rewrapped");
     assert_eq!(fx.git(&["rev-parse", "HEAD"]), head);
     assert_eq!(fx.git(&["status", "--porcelain"]), "");
+}
+
+// Second review of slice 8: in a git clone, a git that fails (missing, or
+// a clone it calls dubious) refuses the rotation instead of skipping the
+// clean tree and upstream checks.
+
+/// Turns the fake git failure off again when dropped, even on a panic.
+struct FakeGitFailure;
+
+impl FakeGitFailure {
+    fn on() -> FakeGitFailure {
+        fake_git_failure(true);
+        FakeGitFailure
+    }
+}
+
+impl Drop for FakeGitFailure {
+    fn drop(&mut self) {
+        fake_git_failure(false);
+    }
+}
+
+#[test]
+fn rotate_refuses_when_git_fails_in_a_clone() {
+    // A dirty clone, so that skipping the checks would rotate anyway.
+    let fx = sample();
+    fx.put("plain/note.md", "# Plain, changed\n");
+    let got = {
+        let _fail = FakeGitFailure::on();
+        refused_unchanged(&fx)
+    };
+    match got {
+        Refusal::Git(e) => assert!(e.contains("test seam"), "{e}"),
+        other => panic!("expected a git refusal: {other:?}"),
+    }
+    // A clean clone with an upstream is refused the same way.
+    let fx = sample();
+    let got = {
+        let _fail = FakeGitFailure::on();
+        refused_unchanged(&fx)
+    };
+    assert!(matches!(got, Refusal::Git(_)), "{got:?}");
+    let msg = got.to_string();
+    assert!(msg.contains("Nothing was changed"), "{msg}");
+}
+
+#[test]
+fn rotate_outside_git_runs_without_git() {
+    // No .git at or above the folder: git is not needed.
+    let fx = Fx::new();
+    let above_has_git = fx.dir.ancestors().any(|a| a.join(".git").exists());
+    assert!(!above_has_git, "the temporary folder sits in a git clone");
+    fx.encrypted_folder("vault", &master(1), 2, &[("b.md", "# B\n\nsecond 7b\n")]);
+    let _fail = FakeGitFailure::on();
+    let r = rotate(&cipher(), &fx.opts(master(1), master(2))).expect("rotation");
+    assert_eq!(r.changed, vec!["vault/.sensitive".to_owned()]);
+    assert!(!r.committed);
 }

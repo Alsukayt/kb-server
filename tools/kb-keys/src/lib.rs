@@ -106,6 +106,9 @@ pub enum Refusal {
     NoUpstream,
     /// The branch is behind its upstream branch by this many commits.
     Behind(u64),
+    /// The notes folder sits in a git clone (a .git at or above it) but
+    /// git failed, so the clone cannot be checked.
+    Git(String),
 }
 
 impl fmt::Display for Refusal {
@@ -134,6 +137,10 @@ impl fmt::Display for Refusal {
             Refusal::Behind(n) => write!(
                 f,
                 "the branch is {n} commit(s) behind its upstream branch; pull first, so that every folder key is rewrapped. Nothing was changed."
+            ),
+            Refusal::Git(e) => write!(
+                f,
+                "the notes folder is in a git clone but git failed: {e}. Install git or fix what it reports (for example with git config --global --add safe.directory), then run again. Nothing was changed."
             ),
         }
     }
@@ -227,7 +234,24 @@ fn walk(dir: &Path, rel: &str, depth: usize, out: &mut Vec<String>) -> Result<()
     Ok(())
 }
 
+// Test seam, compiled only in this crate's unit tests: makes every git
+// command fail, as a missing git or a clone git calls dubious would.
+#[cfg(test)]
+thread_local! {
+    static FAKE_GIT_FAILURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Only in tests: every git command of this thread fails while `on`.
+#[cfg(test)]
+fn fake_git_failure(on: bool) {
+    FAKE_GIT_FAILURE.with(|f| f.set(on));
+}
+
 fn git(opts: &RotateOptions, args: &[&str]) -> Result<String, String> {
+    #[cfg(test)]
+    if FAKE_GIT_FAILURE.with(std::cell::Cell::get) {
+        return Err("fatal: a failure made by the test seam".to_owned());
+    }
     let mut c = Command::new("git");
     c.arg("-C").arg(&opts.folder);
     for setting in &opts.git_config {

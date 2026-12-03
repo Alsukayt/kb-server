@@ -55,6 +55,7 @@ $guards = @(
     @('break_backup_setting', '16.refused_before_backup'),
     @('break_webcrypto_aad', '16.worker_writes_ciphertext,16.node_opens_worker_file'),
     @('break_selftest_gate', '16.self_test_gate_503'),
+    @('break_webcrypto_random', '16.two_writes_differ'),
     @('budget:1', '12.per_tool_counts')
 )
 

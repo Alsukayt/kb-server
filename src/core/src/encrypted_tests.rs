@@ -8,7 +8,8 @@ use crate::crypto::{DataKey, KeyId};
 use crate::crypto::{MasterKey, RustCipher};
 use crate::encrypted::{
     Backup, EncryptedFolders, EncryptingStore, EncryptionError, KeyState, Rewrapped,
-    WITHHELD_REASON, backup_digest, master_id, rewrap_marker, seal_text, unwrap_key, wrap_key,
+    SCAN_LIMIT, WITHHELD_REASON, backup_digest, master_id, rewrap_marker, seal_text, unwrap_key,
+    wrap_key,
 };
 use crate::guard_suite::block_on;
 use crate::memory::MemoryStore;
@@ -493,6 +494,26 @@ fn unreadable_marker_refuses_writes() {
         EncryptionError::MarkerUnreadable,
     );
     write(&t, "a/y.md", &note(OTHER_TEXT)).expect("beside the bad marker");
+    // Second review of slice 8: an unreadable marker in a folder that is
+    // not listed refuses writes too (it may be a damaged key), and stays.
+    let u = wrap_listed(
+        memory(&[("loose/.sensitive", "this folder is private\n")]),
+        confirmed(master(1)),
+        "secret",
+    );
+    let before = u.inner().commit_count();
+    for path in ["loose/a.md", "loose/deeper/b.md"] {
+        refused_by(
+            write(&u, path, &note(SECRET_TEXT)),
+            EncryptionError::MarkerUnreadable,
+        );
+        assert_eq!(raw(&u, path), None, "{path}");
+    }
+    assert_eq!(u.inner().commit_count(), before, "nothing committed");
+    assert_eq!(
+        raw(&u, "loose/.sensitive").as_deref(),
+        Some("this folder is private\n")
+    );
 }
 
 #[test]
@@ -1106,4 +1127,117 @@ fn encrypted_file_with_crlf_line_endings_decrypts() {
     )
     .unwrap();
     assert_eq!(read(&s, "secret/a.md").unwrap(), Some(note(SECRET_TEXT)));
+}
+
+// Second review of slice 8: a listed folder whose marker is empty while
+// encrypted files already sit below it (a marker blanked in git) never
+// gets a new key, which would leave the old files unreadable.
+
+/// A store listing `secret`, its marker emptied after two encrypted
+/// writes, one of them in a folder below.
+fn emptied() -> Enc {
+    let s = base();
+    write(&s, "secret/a.md", &note(SECRET_TEXT)).expect("first write");
+    write(&s, "secret/deep/b.md", &note(OTHER_TEXT)).expect("deeper write");
+    let h = head(&s);
+    block_on(
+        s.inner()
+            .commit(&h, &[put("secret/.sensitive", "")], "marker blanked in git"),
+    )
+    .unwrap();
+    s
+}
+
+#[test]
+fn emptied_marker_with_encrypted_files_below_refuses_writes() {
+    let s = emptied();
+    let before = s.inner().commit_count();
+    for path in ["secret/c.md", "secret/deep/c.md", "secret/new/c.md"] {
+        refused_by(
+            write(&s, path, &note(SECRET_TEXT)),
+            EncryptionError::MarkerEmptied,
+        );
+        assert_eq!(raw(&s, path), None, "{path}");
+    }
+    let moved = block_on(writes::move_note(
+        &s,
+        &ctx(),
+        MoveRequest {
+            from: "plain/readme-note.md",
+            to: "secret/moved.md",
+        },
+    ));
+    refused_by(moved, EncryptionError::MarkerEmptied);
+    assert_eq!(s.inner().commit_count(), before, "nothing committed");
+    assert_eq!(raw(&s, "secret/.sensitive").as_deref(), Some(""));
+    // Only a deeper encrypted file left: refused as well.
+    let t = wrap(
+        copy_of(&s, &["secret/.sensitive", "secret/deep/b.md"]),
+        confirmed(master(1)),
+    );
+    refused_by(
+        write(&t, "secret/c.md", &note(SECRET_TEXT)),
+        EncryptionError::MarkerEmptied,
+    );
+    assert_eq!(raw(&t, "secret/.sensitive").as_deref(), Some(""));
+    // A file that only starts like an encrypted file is refused too.
+    let u = wrap(
+        memory(&[
+            ("secret/.sensitive", ""),
+            ("secret/broken.md", "kb-sealed 1 00\nnot base64\n"),
+        ]),
+        confirmed(master(1)),
+    );
+    refused_by(
+        write(&u, "secret/c.md", &note(SECRET_TEXT)),
+        EncryptionError::MarkerEmptied,
+    );
+    let msg = EncryptionError::MarkerEmptied.to_string();
+    assert!(msg.contains("git history"), "{msg}");
+}
+
+#[test]
+fn empty_marker_over_plain_files_gets_its_first_key() {
+    // Plain notes from before the folder was listed, a nested folder, and
+    // a file that is not a note: none is an encrypted file.
+    let s = wrap(
+        memory(&[
+            ("secret/.sensitive", ""),
+            ("secret/old.md", &note(SECRET_TEXT)),
+            ("secret/sub/older.md", "# Older\n"),
+            ("secret/sub/picture.png", "not a note"),
+        ]),
+        confirmed(master(1)),
+    );
+    write(&s, "secret/new.md", &note(OTHER_TEXT)).expect("first key");
+    assert!(matches!(
+        seal::parse_marker(&raw(&s, "secret/.sensitive").unwrap()),
+        Marker::Keyed(_)
+    ));
+    assert_eq!(read(&s, "secret/old.md").unwrap(), Some(note(SECRET_TEXT)));
+    assert_eq!(read(&s, "secret/new.md").unwrap(), Some(note(OTHER_TEXT)));
+}
+
+#[test]
+fn empty_marker_check_stops_at_its_limit() {
+    // One listing and SCAN_LIMIT notes: one look more than the limit.
+    let names: Vec<String> = (0..SCAN_LIMIT).map(|n| format!("secret/n{n:02}.md")).collect();
+    let mut files: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "# Plain\n")).collect();
+    files.push(("secret/.sensitive", ""));
+    let s = wrap(memory(&files), confirmed(master(1)));
+    let before = s.inner().commit_count();
+    refused_by(
+        write(&s, "secret/new.md", &note(SECRET_TEXT)),
+        EncryptionError::ScanLimit,
+    );
+    assert_eq!(s.inner().commit_count(), before, "nothing committed");
+    assert_eq!(raw(&s, "secret/.sensitive").as_deref(), Some(""));
+    // One note fewer fits.
+    let t = wrap(
+        copy_of(&s, &files[1..].iter().map(|(p, _)| *p).collect::<Vec<_>>()),
+        confirmed(master(1)),
+    );
+    write(&t, "secret/new.md", &note(SECRET_TEXT)).expect("within the limit");
+    let msg = EncryptionError::ScanLimit.to_string();
+    assert!(msg.contains(".sensitive"), "{msg}");
 }
