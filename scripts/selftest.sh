@@ -46,7 +46,7 @@ deps_case() { # name, toml appended to kb-core, expected hit
   run "$work/$1" bash scripts/core-deps.sh
 }
 fake wasm-bindgen; fake tokio; fake reqwest; fake serde-wasm-bindgen
-fake serde; fake sha2; fake aes-gcm
+fake serde; fake hkdf; fake chacha20poly1305
 
 deps_case deps-target "[target.'cfg(target_arch = \"wasm32\")'.dependencies.wasm-bindgen]
 path = \"$(fp wasm-bindgen)\""
@@ -69,11 +69,11 @@ check "core deps: banned word inside a name fails" failed_with serde-wasm-bindge
 
 deps_case deps-allowed "[dependencies.serde]
 path = \"$(fp serde)\"
-[dependencies.sha2]
-path = \"$(fp sha2)\"
-[dependencies.aes-gcm]
-path = \"$(fp aes-gcm)\""
-check "core deps: serde, sha2 and aes-gcm are allowed" ok_with "no platform"
+[dependencies.hkdf]
+path = \"$(fp hkdf)\"
+[dependencies.chacha20poly1305]
+path = \"$(fp chacha20poly1305)\""
+check "core deps: serde, hkdf and chacha20poly1305 are allowed" ok_with "no platform"
 
 fresh deps-member
 mkdir -p "$work/deps-member/src/extra/src"

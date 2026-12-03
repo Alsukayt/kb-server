@@ -63,7 +63,7 @@ function Test-OkWith([string]$text) { return ($script:code -eq 0 -and $script:ou
 try {
     # Core dependency scenarios.
     $wb = Get-Fake 'wasm-bindgen'; $tk = Get-Fake 'tokio'; $rq = Get-Fake 'reqwest'
-    $swb = Get-Fake 'serde-wasm-bindgen'; $sd = Get-Fake 'serde'; $sh = Get-Fake 'sha2'; $ag = Get-Fake 'aes-gcm'
+    $swb = Get-Fake 'serde-wasm-bindgen'; $sd = Get-Fake 'serde'; $sh = Get-Fake 'hkdf'; $ag = Get-Fake 'chacha20poly1305'
 
     $d = New-Copy 'deps-target'
     Add-Text "$d\src\core\Cargo.toml" "`n[target.'cfg(target_arch = `"wasm32`")'.dependencies.wasm-bindgen]`npath = `"$wb`"`n"
@@ -87,9 +87,9 @@ try {
     Test-Case 'core deps: banned word inside a name fails' (Test-FailedWith 'serde-wasm-bindgen')
 
     $d = New-Copy 'deps-allowed'
-    Add-Text "$d\src\core\Cargo.toml" "`n[dependencies.serde]`npath = `"$sd`"`n[dependencies.sha2]`npath = `"$sh`"`n[dependencies.aes-gcm]`npath = `"$ag`"`n"
+    Add-Text "$d\src\core\Cargo.toml" "`n[dependencies.serde]`npath = `"$sd`"`n[dependencies.hkdf]`npath = `"$sh`"`n[dependencies.chacha20poly1305]`npath = `"$ag`"`n"
     Invoke-Script $d 'core-deps.ps1'
-    Test-Case 'core deps: serde, sha2 and aes-gcm are allowed' (Test-OkWith 'no platform')
+    Test-Case 'core deps: serde, hkdf and chacha20poly1305 are allowed' (Test-OkWith 'no platform')
 
     $d = New-Copy 'deps-member'
     New-Item -ItemType Directory -Force "$d\src\extra\src" | Out-Null
