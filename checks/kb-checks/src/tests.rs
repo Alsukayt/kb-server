@@ -1203,3 +1203,69 @@ fn decoding_rules() {
         Decoded::Lossy(format!("a{}", char::REPLACEMENT_CHARACTER))
     );
 }
+
+// ---------------------------------------------------------------- slice 8
+
+const W_ENCRYPTED: &str = "file looks encrypted, not scanned";
+
+/// An encrypted file in the server's format, with a body of `bytes` zero
+/// bytes (src/core/src/seal.rs).
+fn sealed_sample(bytes: usize) -> String {
+    let chars = bytes.div_ceil(3) * 4;
+    let pad = (3 - bytes % 3) % 3;
+    let b64 = format!("{}{}", "A".repeat(chars - pad), "=".repeat(pad));
+    let mut out = format!("kb-sealed 1 {}\n", "0123456789abcdef".repeat(2));
+    for chunk in b64.as_bytes().chunks(76) {
+        out.push_str(std::str::from_utf8(chunk).unwrap());
+        out.push('\n');
+    }
+    out
+}
+
+#[test]
+fn encrypted_format_is_recognised_exactly() {
+    use crate::notes::looks_encrypted;
+    for n in [28, 29, 30, 57, 58, 100, 1000] {
+        assert!(looks_encrypted(sealed_sample(n).as_bytes()), "{n} bytes");
+    }
+    let good = sealed_sample(100);
+    let not = [
+        good.trim_end().to_owned(),
+        good.replace('\n', "\r\n"),
+        good.replacen("kb-sealed 1 ", "kb-sealed 2 ", 1),
+        good.replacen("0123456789abcdef", "0123456789ABCDEF", 1),
+        good.replacen("0123456789abcdef", "0123456789abcde", 1),
+        good.replacen("AAAA", "AA=A", 1),
+        good.replacen("AAAA", "AA-A", 1),
+        format!("{good}\n"),
+        sealed_sample(27),
+        format!(
+            "kb-sealed 1 {}\nThis note talks about the format.\n",
+            "0123456789abcdef".repeat(2)
+        ),
+        "# A note\n\nkb-sealed 1 is the header of an encrypted file.\n".to_owned(),
+    ];
+    for t in not {
+        assert!(!looks_encrypted(t.as_bytes()), "{t:?}");
+    }
+    let mut short_line = good.clone();
+    short_line.replace_range(12 + 32 + 1..12 + 32 + 2, "");
+    assert!(!looks_encrypted(short_line.as_bytes()));
+}
+
+#[test]
+fn encrypted_file_is_skipped_with_a_warning() {
+    let fx = Fx::new(&[
+        ("users/ann/personal/.sensitive", ""),
+        ("users/ann/personal/diary.md", &sealed_sample(200)),
+    ]);
+    assert_eq!(
+        fx.lines(6),
+        vec![format!(
+            "6\twarn\tusers/ann/personal/diary.md\t-\t{W_ENCRYPTED}"
+        )]
+    );
+    for check in [3, 4, 5, 7, 8] {
+        assert_eq!(fx.lines(check), Vec::<String>::new(), "check {check}");
+    }
+}

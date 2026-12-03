@@ -365,3 +365,6 @@ kb-core break_backup_required first_encrypted_write_needs_backup_confirmation
 kb-core break_backup_digest_compare wrong_backup_digest_refuses_encrypted_writes
 # Rotation rewraps the data keys under the new master key.
 kb-core break_rotate_new_key rotation_rewraps_without_reencrypting
+# The checks recognise exactly the encrypted file format, skip and warn.
+kb-checks break_encrypted_format encrypted_format_is_recognised_exactly
+kb-checks break_encrypted_format encrypted_file_is_skipped_with_a_warning

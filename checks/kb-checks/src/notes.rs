@@ -33,12 +33,54 @@ pub const MAX_SCAN_BYTES: u64 = 4 * 1024 * 1024;
 /// A NUL byte in this many first bytes marks a binary file.
 const BINARY_PROBE: usize = 8192;
 
-/// Skip point for encrypted files. Slice 8 defines how an encrypted file
-/// looks. Until then no file counts as encrypted. When it does, return true
-/// here and every check skips the file, because no check can read it. Check
-/// 6 warns for each such file.
-fn looks_encrypted(_bytes: &[u8]) -> bool {
-    false
+/// The first line of an encrypted file starts with this, then the format
+/// version and the key id (src/core/src/seal.rs).
+const SEALED_MAGIC: &str = "kb-sealed 1 ";
+/// Characters per base64 line of an encrypted file.
+const SEALED_LINE: usize = 76;
+/// The fewest bytes an encrypted body holds: a 12 byte nonce and a 16 byte
+/// tag.
+const SEALED_MIN_BYTES: usize = 28;
+
+/// True for a file in exactly the server's encrypted file format
+/// (src/core/src/seal.rs): the line `kb-sealed 1 <32 lowercase hex>`, then
+/// standard base64 with padding in lines of 76 characters, the last one 1
+/// to 76, decoding to at least 28 bytes, and a final line break. Every
+/// check skips such a file, because no check can read it, and check 6
+/// warns for each one. Anything else is read as text, so a note cannot
+/// hide from the checks by starting with the same words.
+pub fn looks_encrypted(bytes: &[u8]) -> bool {
+    if cfg!(feature = "break_encrypted_format") {
+        return false;
+    }
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    let Some(body) = text.strip_suffix('\n') else {
+        return false;
+    };
+    let mut lines = body.split('\n');
+    let Some(key) = lines.next().and_then(|l| l.strip_prefix(SEALED_MAGIC)) else {
+        return false;
+    };
+    if key.len() != 32 || !key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return false;
+    }
+    let rest: Vec<&str> = lines.collect();
+    let Some((last, full)) = rest.split_last() else {
+        return false;
+    };
+    if full.iter().any(|l| l.len() != SEALED_LINE) || last.is_empty() || last.len() > SEALED_LINE {
+        return false;
+    }
+    let joined: String = rest.concat();
+    let pad = joined.len() - joined.trim_end_matches('=').len();
+    let data = &joined[..joined.len() - pad];
+    let alphabet = |b: u8| b.is_ascii_alphanumeric() || b == b'+' || b == b'/';
+    if !joined.len().is_multiple_of(4) || pad > 2 || !data.bytes().all(alphabet) {
+        return false;
+    }
+    joined.len() / 4 * 3 - pad >= SEALED_MIN_BYTES
 }
 
 /// What the bytes of a file turned into.

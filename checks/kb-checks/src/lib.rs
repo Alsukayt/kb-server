@@ -24,7 +24,7 @@ mod tests;
 use std::io;
 use std::path::Path;
 
-pub use notes::SENSITIVE_MARKER;
+pub use notes::{SENSITIVE_MARKER, looks_encrypted};
 pub use report::{Finding, Level, Report};
 
 /// Runs the eight checks on the notes in `root` and returns the report.

@@ -88,10 +88,13 @@ the newest commit.
   removed. A file that starts with a UTF-16 byte order mark is decoded as
   UTF-16. Other bytes that are not valid UTF-8 are replaced, and the rest of
   the text is still read.
-- Encrypted files cannot be read by any check. The function that detects
-  them, `looks_encrypted` in `kb-checks/src/notes.rs`, says no for now. When
-  encryption lands it returns true for an encrypted file, every check skips
-  that file, and check 6 warns that it was not scanned.
+- Encrypted files cannot be read by any check. `looks_encrypted` in
+  `kb-checks/src/notes.rs` recognises exactly the server's format (see
+  `src/core/src/seal.rs`): a first line `kb-sealed 1 <32 lowercase hex>`,
+  then standard base64 in lines of 76 characters, the last one 1 to 76,
+  decoding to at least 28 bytes, and a final line break. Every check skips
+  such a file and check 6 warns that it was not scanned. A note that only
+  starts with the same words is read as text.
 
 ### Secrets (check 6)
 
@@ -109,7 +112,7 @@ of these gives a warning for check 6, with no line number:
 | symbolic link, not followed | a symbolic link or a Windows junction |
 | name is not UTF-8, not scanned | a file or folder name that is not UTF-8. The path shows the replacement character U+FFFD |
 | folder is deeper than the walk limit, not scanned | a folder more than 64 levels below the root |
-| file looks encrypted, not scanned | `looks_encrypted` says so. Never, until encryption lands |
+| file looks encrypted, not scanned | the file is in the server's encrypted file format |
 | not a regular file, not scanned | a device, a socket or a pipe |
 | file cannot be read, not scanned | or a folder: a read error |
 
@@ -160,7 +163,9 @@ the body of a private key whose `-----BEGIN` line was removed.
 
 A folder is marked sensitive by a file named `.sensitive` inside it. The file
 may be empty. The mark covers every note below that folder. Check 7 skips
-those notes. A `.sensitive` file at the root marks everything.
+those notes. A `.sensitive` file at the root marks everything. The server
+encrypts every note it writes below a marked folder, and keeps the folder's
+wrapped key in the same file (see `src/core/src/seal.rs`).
 
 ### Text aimed at the assistant (check 8)
 
