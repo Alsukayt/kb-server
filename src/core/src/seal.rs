@@ -313,7 +313,8 @@ mod tests {
             t.replacen("kb-sealed 1 ", "kb-sealed 2 ", 1),
             t.replacen("07070707", "0707070G", 1),
             t.replacen("07070707", "0707070", 1),
-            t.replace('\n', "\r\n"),
+            // Line endings mixed: only the first line is CRLF.
+            t.replacen('\n', "\r\n", 1),
             format!("{t}\n"),
             format!("{t}extra\n"),
             "kb-sealed 1 07070707070707070707070707070707\nAAAA\n".to_owned(),
@@ -321,6 +322,40 @@ mod tests {
         for c in cases {
             assert_eq!(parse_file(&c), FileForm::Malformed, "{c:?}");
         }
+    }
+
+    // Review of slice 8, finding 8: a clone on Windows may turn LF into
+    // CRLF. The same file with every line ending CRLF reads the same.
+    #[test]
+    fn sealed_file_with_crlf_line_endings_is_read() {
+        for len in [16, 100, 2000] {
+            let f = sample(len);
+            let t = format_file(&f).replace('\n', "\r\n");
+            assert_eq!(parse_file(&t), FileForm::Sealed(f), "{len}");
+        }
+    }
+
+    // Finding 7: an editor may add a UTF-8 byte order mark.
+    #[test]
+    fn marker_with_byte_order_mark_is_read() {
+        let w = WrappedKey {
+            key: KeyId([1; 16]),
+            master: [2; 8],
+            nonce: [3; NONCE_BYTES],
+            body: vec![4; KEY_BYTES + TAG_BYTES],
+        };
+        let t = format_marker(&w);
+        assert_eq!(
+            parse_marker(&format!("\u{feff}{t}")),
+            Marker::Keyed(w.clone())
+        );
+        assert_eq!(
+            parse_marker(&format!("\u{feff}{}", t.replace('\n', "\r\n"))),
+            Marker::Keyed(w)
+        );
+        assert_eq!(parse_marker("\u{feff}"), Marker::Empty);
+        assert_eq!(parse_marker("\u{feff}\r\n"), Marker::Empty);
+        assert_eq!(parse_marker("\u{feff}# a comment\n"), Marker::Empty);
     }
 
     #[test]

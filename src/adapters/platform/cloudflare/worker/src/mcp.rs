@@ -175,16 +175,16 @@ pub async fn serve(mut req: Request, env: &Env, s: &Settings) -> Result<Response
     if !crypto::self_test().await {
         return Response::error("Encryption is not available on this server", 503);
     }
-    let backup = if cfg!(feature = "break_backup_setting") {
-        backup_digest(&WebCipher, &s.master_key).await.ok()
-    } else {
-        s.master_key_backup_sha256.clone()
+    let backup = match &s.master_key {
+        Some(k) if cfg!(feature = "break_backup_setting") => {
+            backup_digest(&WebCipher, k).await.ok()
+        }
+        _ => s.master_key_backup_sha256.clone(),
     };
-    let Ok(keys) = KeyState::new(&WebCipher, Some(s.master_key.clone()), backup.as_deref()).await
-    else {
+    let Ok(keys) = KeyState::new(&WebCipher, s.master_key.clone(), backup.as_deref()).await else {
         return Response::error("Encryption is not available on this server", 503);
     };
-    let store = EncryptingStore::new(store, WebCipher, keys);
+    let store = EncryptingStore::new(store, WebCipher, keys, s.encrypted_folders.clone());
     let ctx = Rc::new(ToolCtx {
         store,
         info,

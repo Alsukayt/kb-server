@@ -2345,3 +2345,29 @@ fn append_description_names_atx_headings() {
             .contains("underlined with = or - is not one")
     );
 }
+
+// Review of slice 8, finding 1: the reason is kept in plain git history,
+// except for encrypted folders, and the model is told so.
+
+#[test]
+fn reason_description_says_where_reasons_are_kept() {
+    for t in TOOLS.iter().filter(|t| t.writes) {
+        let reason = t
+            .fields
+            .iter()
+            .find(|f| f.name == "reason")
+            .expect("reason field");
+        assert!(
+            reason.description.contains("plain git history"),
+            "{}: {}",
+            t.name,
+            reason.description
+        );
+        assert!(
+            reason.description.contains("encrypted folder"),
+            "{}: {}",
+            t.name,
+            reason.description
+        );
+    }
+}

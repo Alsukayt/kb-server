@@ -34,6 +34,7 @@ struct Fx {
 impl Drop for Fx {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.dir);
+        let _ = fs::remove_dir_all(self.remote());
     }
 }
 
@@ -82,12 +83,34 @@ impl Fx {
         String::from_utf8_lossy(&out.stdout).trim().to_owned()
     }
 
+    /// A bare repository beside the notes folder, its upstream.
+    fn remote(&self) -> PathBuf {
+        let mut name = self.dir.file_name().unwrap().to_os_string();
+        name.push("-remote.git");
+        self.dir.with_file_name(name)
+    }
+
+    /// Commits everything and pushes it to the upstream, which the first
+    /// call creates, so the branch is up to date with its upstream.
     fn commit_all(&self) {
         if !self.dir.join(".git").exists() {
             self.git(&["init", "-q"]);
         }
         self.git(&["-c", "core.autocrlf=false", "add", "-A"]);
         self.git(&["commit", "-q", "-m", "fixture"]);
+        let remote = self.remote();
+        if !remote.exists() {
+            let out = Command::new("git")
+                .args(["init", "-q", "--bare"])
+                .arg(&remote)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git init --bare");
+            self.git(&["remote", "add", "origin", &remote.to_string_lossy()]);
+            self.git(&["push", "-q", "-u", "origin", "HEAD"]);
+        } else {
+            self.git(&["push", "-q", "origin", "HEAD"]);
+        }
     }
 
     /// Every file but .git, with its bytes.
@@ -318,4 +341,66 @@ fn every_break_feature_is_listed_in_guards_txt() {
     for line in CARGO.lines().filter(|l| l.starts_with("break_")) {
         assert!(line.ends_with("= [\"guard-removal\"]"), "{line}");
     }
+}
+
+// Review of slice 8, finding 5: rotation runs only on a clean clone that is
+// not behind the repository, and restores what it wrote when a write fails.
+
+/// Runs a rotation that must be refused, and checks nothing changed.
+fn refused_unchanged(fx: &Fx) -> Refusal {
+    let before = fx.snapshot();
+    let head = fx.git(&["rev-parse", "HEAD"]);
+    let got = rotate(&cipher(), &fx.opts(master(1), master(2)));
+    assert_eq!(fx.snapshot(), before, "a file changed");
+    assert_eq!(fx.git(&["rev-parse", "HEAD"]), head, "a commit was made");
+    match got {
+        Err(e) => e,
+        Ok(r) => panic!("the rotation ran: {r:?}"),
+    }
+}
+
+#[test]
+fn rotate_refuses_a_dirty_tree() {
+    let fx = sample();
+    fx.put("plain/note.md", "# Plain, changed\n");
+    assert!(matches!(refused_unchanged(&fx), Refusal::DirtyTree));
+    let fx = sample();
+    fx.put("plain/untracked.md", "# Not yet committed\n");
+    assert!(matches!(refused_unchanged(&fx), Refusal::DirtyTree));
+}
+
+#[test]
+fn rotate_refuses_a_branch_behind_its_upstream() {
+    let fx = sample();
+    fx.put("plain/more.md", "# More\n");
+    fx.commit_all();
+    fx.git(&["reset", "-q", "--hard", "HEAD~1"]);
+    assert!(matches!(refused_unchanged(&fx), Refusal::Behind(1)));
+}
+
+#[test]
+fn rotate_refuses_a_branch_without_upstream() {
+    let fx = sample();
+    fx.git(&["branch", "--unset-upstream"]);
+    assert!(matches!(refused_unchanged(&fx), Refusal::NoUpstream));
+}
+
+#[test]
+fn rotate_restores_markers_after_a_write_error() {
+    let fx = sample();
+    let before = fx.snapshot();
+    let head = fx.git(&["rev-parse", "HEAD"]);
+    // The second marker in walk order cannot be written.
+    let locked = fx.dir.join("vault/.sensitive");
+    let mut perms = fs::metadata(&locked).unwrap().permissions();
+    perms.set_readonly(true);
+    fs::set_permissions(&locked, perms.clone()).unwrap();
+    let got = rotate(&cipher(), &fx.opts(master(1), master(2)));
+    #[allow(clippy::permissions_set_readonly_false)]
+    perms.set_readonly(false);
+    fs::set_permissions(&locked, perms).unwrap();
+    assert!(matches!(got, Err(Refusal::Io(_))), "{got:?}");
+    assert_eq!(fx.snapshot(), before, "a marker stayed rewrapped");
+    assert_eq!(fx.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(fx.git(&["status", "--porcelain"]), "");
 }

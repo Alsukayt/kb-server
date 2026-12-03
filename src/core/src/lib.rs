@@ -49,7 +49,9 @@ pub mod memory;
 pub use caller::{Caller, CallerRefused, Scope};
 pub use commit::{CommitContext, ContextField};
 pub use crypto::{Cipher, CryptoError, MasterKey};
-pub use encrypted::{Backup, EncryptingStore, EncryptionError, EncryptionStatus, KeyState};
+pub use encrypted::{
+    Backup, EncryptedFolders, EncryptingStore, EncryptionError, EncryptionStatus, KeyState,
+};
 pub use path::{NotePath, PathRule};
 pub use rules::{AbsoluteRules, Rules};
 pub use server::{Secret, ServerInfo};
@@ -107,11 +109,15 @@ mod memory_guard_suite_in_folder {
 #[cfg(test)]
 mod memory_guard_suite_encrypted {
     use crate::crypto::{MasterKey, RustCipher};
-    use crate::encrypted::{EncryptingStore, KeyState, backup_digest};
+    use crate::encrypted::{EncryptedFolders, EncryptingStore, KeyState, backup_digest};
     use crate::memory::MemoryStore;
     use crate::storage::{Change, Storage};
 
-    pub(crate) fn store(seed: &[(&str, &str)]) -> EncryptingStore<MemoryStore, RustCipher> {
+    /// A store holding `seed`, with `listed` as the encrypted folders.
+    pub(crate) fn store(
+        seed: &[(&str, &str)],
+        listed: &str,
+    ) -> EncryptingStore<MemoryStore, RustCipher> {
         let s = MemoryStore::new();
         let c = RustCipher::counter(3);
         let m = MasterKey::from_bytes([0x42; 32]);
@@ -130,11 +136,15 @@ mod memory_guard_suite_encrypted {
             let d = backup_digest(&c, &m).await.expect("digest");
             KeyState::new(&c, Some(m), Some(&d)).await.expect("keys")
         });
-        EncryptingStore::new(s, RustCipher::counter(4), keys)
+        let folders = EncryptedFolders::parse(listed).expect("listing");
+        EncryptingStore::new(s, RustCipher::counter(4), keys, folders)
     }
 
     crate::guard_suite!(|test: &str| (
-        store(&[("README.md", "# Notes\n"), ("sealed-runs/.sensitive", "")]),
+        store(
+            &[("README.md", "# Notes\n"), ("sealed-runs/.sensitive", "")],
+            "sealed-runs"
+        ),
         format!("sealed-runs/{test}")
     ));
 }
@@ -147,7 +157,10 @@ mod memory_guard_suite_encrypted_keyed {
     fn store()
     -> crate::encrypted::EncryptingStore<crate::memory::MemoryStore, crate::crypto::RustCipher>
     {
-        let s = super::memory_guard_suite_encrypted::store(&[("sealed-keyed/.sensitive", "")]);
+        let s = super::memory_guard_suite_encrypted::store(
+            &[("sealed-keyed/.sensitive", "")],
+            "sealed-keyed",
+        );
         let ctx = crate::guard_suite::context();
         crate::guard_suite::block_on(async {
             let req = crate::writes::WriteRequest {

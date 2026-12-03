@@ -467,6 +467,22 @@ mod tests {
         }
     }
 
+    // Review of slice 8, finding 10: one key has one text. The last of the
+    // 43 characters carries 4 bits of the key and 2 unused bits; a text
+    // with an unused bit set decodes to the same bytes but is refused.
+    #[test]
+    fn master_key_text_must_be_canonical() {
+        let zero = format!("kbmk1_{}", "A".repeat(43));
+        assert_eq!(
+            MasterKey::parse(&zero).unwrap(),
+            MasterKey::from_bytes([0; 32])
+        );
+        for last in ['B', 'C', 'D'] {
+            let t = format!("kbmk1_{}{last}", "A".repeat(42));
+            assert_eq!(MasterKey::parse(&t), Err(KeyTextError::Encoding), "{t}");
+        }
+    }
+
     #[test]
     fn debug_of_keys_is_redacted() {
         let m = MasterKey::from_bytes([0xab; 32]);

@@ -4,9 +4,11 @@
 
 use crate::caller::{Caller, Scope};
 use crate::commit::CommitContext;
+use crate::crypto::{DataKey, KeyId};
 use crate::crypto::{MasterKey, RustCipher};
 use crate::encrypted::{
-    Backup, EncryptingStore, EncryptionError, KeyState, Rewrapped, backup_digest, rewrap_marker,
+    Backup, EncryptedFolders, EncryptingStore, EncryptionError, KeyState, Rewrapped,
+    WITHHELD_REASON, backup_digest, master_id, rewrap_marker, seal_text, unwrap_key, wrap_key,
 };
 use crate::guard_suite::block_on;
 use crate::memory::MemoryStore;
@@ -64,8 +66,34 @@ fn confirmed(m: MasterKey) -> KeyState {
     keys(Some(m), Some(&d))
 }
 
+/// The folders most tests list in KB_ENCRYPTED_FOLDERS.
+const LISTED: &str = "secret,vault,other,users/sample-user/personal";
+
+fn listed(folders: &str) -> EncryptedFolders {
+    EncryptedFolders::parse(folders).expect("listing")
+}
+
 fn wrap(inner: MemoryStore, k: KeyState) -> Enc {
-    EncryptingStore::new(inner, RustCipher::counter(11), k)
+    wrap_listed(inner, k, LISTED)
+}
+
+fn wrap_listed(inner: MemoryStore, k: KeyState, folders: &str) -> Enc {
+    EncryptingStore::new(inner, RustCipher::counter(11), k, listed(folders))
+}
+
+/// A new memory store holding a copy of `paths` from `s`, as stored.
+fn copy_of(s: &Enc, paths: &[&str]) -> MemoryStore {
+    let files: Vec<(String, String)> = paths
+        .iter()
+        .map(|p| ((*p).to_owned(), raw(s, p).expect("copied file")))
+        .collect();
+    let inner = memory(&[]);
+    block_on(async {
+        let h = inner.head().await.expect("head");
+        let changes: Vec<Change> = files.iter().map(|(p, c)| put(p, c)).collect();
+        inner.commit(&h, &changes, "copy").await.expect("copy");
+    });
+    inner
 }
 
 /// A store with an empty marker on `secret/` and a plain folder `plain/`.
@@ -455,9 +483,10 @@ fn unreadable_marker_refuses_writes() {
     );
     assert_eq!(raw(&s, "secret/a.md"), None);
     // An unreadable marker below a good one refuses too.
-    let t = wrap(
+    let t = wrap_listed(
         memory(&[("a/.sensitive", ""), ("a/b/.sensitive", "version = 9\n")]),
         confirmed(master(1)),
+        "a",
     );
     refused_by(
         write(&t, "a/b/x.md", &note(SECRET_TEXT)),
@@ -486,19 +515,30 @@ fn marker_changes_through_the_core_are_refused() {
 
 #[test]
 fn nested_markers_keep_old_files_readable() {
-    let s = wrap(memory(&[("a/b/.sensitive", "")]), confirmed(master(1)));
-    write(&s, "a/b/x.md", &note(SECRET_TEXT)).expect("inner write");
-    // A marker is added above, by hand.
-    let h = head(&s);
+    let first = wrap_listed(
+        memory(&[("a/b/.sensitive", "")]),
+        confirmed(master(1)),
+        "a/b",
+    );
+    write(&first, "a/b/x.md", &note(SECRET_TEXT)).expect("inner write");
+    // A marker is added above by hand, and the owner lists the outer
+    // folder instead of the inner one.
+    let h = head(&first);
     block_on(
-        s.inner()
+        first
+            .inner()
             .commit(&h, &[put("a/.sensitive", "")], "outer marker"),
     )
     .unwrap();
+    let s = wrap_listed(
+        copy_of(&first, &["a/.sensitive", "a/b/.sensitive", "a/b/x.md"]),
+        confirmed(master(1)),
+        "a",
+    );
     assert_eq!(read(&s, "a/b/x.md").unwrap(), Some(note(SECRET_TEXT)));
     write(&s, "a/b/y.md", &note(OTHER_TEXT)).expect("write under both");
     let Marker::Keyed(outer) = seal::parse_marker(&raw(&s, "a/.sensitive").unwrap()) else {
-        panic!("the outer marker governs and gets the key");
+        panic!("the listed outer folder's marker governs and gets the key");
     };
     let FileForm::Sealed(y) = seal::parse_file(&raw(&s, "a/b/y.md").unwrap()) else {
         panic!("y not sealed");
@@ -641,6 +681,8 @@ fn debug_and_errors_hold_no_key_or_note_text() {
         EncryptionError::MoveOut,
         EncryptionError::MarkerPath,
         EncryptionError::Cipher,
+        EncryptionError::MarkerMissing,
+        EncryptionError::NotListed,
     ] {
         let t = format!("{e} {e:?} {:?}", StorageError::Encryption(e));
         assert!(
@@ -731,4 +773,337 @@ fn kb_read_and_kb_edit_work_on_encrypted_files() {
     let shown = bad.to_json().to_string();
     assert!(shown.contains("cannot be moved"), "{shown}");
     assert!(!shown.contains(OTHER_TEXT));
+}
+
+// Review of slice 8, finding 2, 3 and 11: encryption is opted in per folder
+// through KB_ENCRYPTED_FOLDERS. The marker alone turns nothing on.
+
+#[test]
+fn encrypted_folders_setting_is_parsed_strictly() {
+    for empty in ["", "  ", " \n "] {
+        assert!(
+            EncryptedFolders::parse(empty).unwrap().is_empty(),
+            "{empty:?}"
+        );
+    }
+    let f = EncryptedFolders::parse(" users/ann/personal , vault ").unwrap();
+    assert_eq!(f.folders(), ["users/ann/personal", "vault"]);
+    assert!(!f.is_empty());
+    assert_eq!(f.listing("vault"), Some("vault"));
+    assert_eq!(
+        f.listing("users/ann/personal/sub/deeper"),
+        Some("users/ann/personal")
+    );
+    for outside in [
+        "",
+        "users",
+        "users/ann",
+        "users/ann/personalx",
+        "vault2",
+        "a/vault",
+    ] {
+        assert_eq!(f.listing(outside), None, "{outside}");
+    }
+    let long = "x".repeat(300);
+    let bad = [
+        "/vault",
+        "vault/",
+        "a//b",
+        "Vault",
+        "a,,b",
+        "a,",
+        ",a",
+        ".",
+        "..",
+        ".kb",
+        "a/.hidden",
+        "a/../b",
+        "a b",
+        "a\\b",
+        "notes.md",
+        "notes.md/sub",
+        "a,a",
+        "a,a/b",
+        "a/b,a",
+        long.as_str(),
+    ];
+    for b in bad {
+        let e = EncryptedFolders::parse(b).expect_err(b);
+        assert!(
+            !e.to_string().contains("a/.hidden") && !e.to_string().contains("Vault"),
+            "{e}"
+        );
+    }
+}
+
+#[test]
+fn unlisted_folder_with_empty_marker_writes_plain() {
+    let s = wrap_listed(
+        memory(&[("secret/.sensitive", "")]),
+        confirmed(master(1)),
+        "",
+    );
+    write(&s, "secret/a.md", &note(SECRET_TEXT)).expect("write");
+    assert_eq!(raw(&s, "secret/a.md"), Some(note(SECRET_TEXT)));
+    assert_eq!(
+        raw(&s, "secret/.sensitive"),
+        Some(String::new()),
+        "no key made"
+    );
+    // With no master key at all, as a server without encryption runs.
+    let n = wrap_listed(memory(&[("secret/.sensitive", "")]), keys(None, None), "");
+    write(&n, "secret/b.md", "# B\n").expect("plain write without a key");
+    assert_eq!(raw(&n, "secret/b.md"), Some("# B\n".to_owned()));
+    // A listed sibling does not reach it.
+    let o = wrap_listed(
+        memory(&[("secret/.sensitive", ""), ("vault/.sensitive", "")]),
+        confirmed(master(1)),
+        "vault",
+    );
+    write(&o, "secret/c.md", "# C\n").expect("write beside a listed folder");
+    assert_eq!(raw(&o, "secret/c.md"), Some("# C\n".to_owned()));
+}
+
+#[test]
+fn listed_folder_without_marker_refuses_writes() {
+    let s = wrap_listed(
+        memory(&[("plain/x.md", "# X\n"), ("secret/sub/.sensitive", "")]),
+        confirmed(master(1)),
+        "secret",
+    );
+    let before = s.inner().commit_count();
+    for path in ["secret/a.md", "secret/sub/b.md", "secret/deep/er/c.md"] {
+        refused_by(
+            write(&s, path, &note(SECRET_TEXT)),
+            EncryptionError::MarkerMissing,
+        );
+        assert_eq!(raw(&s, path), None, "{path}");
+    }
+    let moved = block_on(writes::move_note(
+        &s,
+        &ctx(),
+        MoveRequest {
+            from: "plain/x.md",
+            to: "secret/x.md",
+        },
+    ));
+    refused_by(moved, EncryptionError::MarkerMissing);
+    assert_eq!(s.inner().commit_count(), before, "nothing committed");
+    let msg = EncryptionError::MarkerMissing.to_string();
+    assert!(msg.contains("KB_ENCRYPTED_FOLDERS"), "{msg}");
+}
+
+#[test]
+fn deleted_marker_never_turns_writes_plain() {
+    let s = base();
+    write(&s, "secret/a.md", &note(SECRET_TEXT)).expect("write");
+    let h = head(&s);
+    block_on(s.inner().commit(
+        &h,
+        &[Change::Delete {
+            path: "secret/.sensitive".to_owned(),
+        }],
+        "marker deleted in git",
+    ))
+    .unwrap();
+    let before = s.inner().commit_count();
+    refused_by(
+        write(&s, "secret/b.md", &note(OTHER_TEXT)),
+        EncryptionError::MarkerMissing,
+    );
+    assert_eq!(raw(&s, "secret/b.md"), None);
+    assert_eq!(s.inner().commit_count(), before);
+}
+
+#[test]
+fn unlisted_keyed_folder_reads_but_refuses_writes() {
+    let s = base();
+    write(&s, "secret/a.md", &note(SECRET_TEXT)).expect("write while listed");
+    let u = wrap_listed(
+        copy_of(
+            &s,
+            &["secret/.sensitive", "secret/a.md", "plain/readme-note.md"],
+        ),
+        confirmed(master(1)),
+        "vault",
+    );
+    let marker = raw(&u, "secret/.sensitive").unwrap();
+    let before = u.inner().commit_count();
+    assert_eq!(read(&u, "secret/a.md").unwrap(), Some(note(SECRET_TEXT)));
+    for path in ["secret/b.md", "secret/sub/c.md", "secret/a.md"] {
+        refused_by(
+            write(&u, path, &note(OTHER_TEXT)),
+            EncryptionError::NotListed,
+        );
+    }
+    let h = head(&u);
+    let sha = block_on(u.read(&h, "secret/a.md")).unwrap().unwrap().sha;
+    let edited = block_on(writes::edit(
+        &u,
+        &ctx(),
+        EditRequest {
+            path: "secret/a.md",
+            expect_sha: sha.as_str(),
+            passage: SECRET_TEXT,
+            replacement: OTHER_TEXT,
+        },
+    ));
+    refused_by(edited, EncryptionError::NotListed);
+    let moved = block_on(writes::move_note(
+        &u,
+        &ctx(),
+        MoveRequest {
+            from: "secret/a.md",
+            to: "plain/a.md",
+        },
+    ));
+    assert!(moved.is_err(), "a move out of the keyed folder succeeded");
+    assert_eq!(u.inner().commit_count(), before, "nothing committed");
+    assert_eq!(raw(&u, "secret/.sensitive").unwrap(), marker, "no new key");
+    assert_eq!(raw(&u, "plain/a.md"), None);
+    let msg = EncryptionError::NotListed.to_string();
+    assert!(msg.contains("KB_ENCRYPTED_FOLDERS"), "{msg}");
+}
+
+// Finding 1: the reason a client gives is not kept for encrypted folders.
+
+#[test]
+fn commit_reason_is_withheld_for_encrypted_folders() {
+    let s = base();
+    let private = CommitContext {
+        reason: "private reason 4b7e".to_owned(),
+        ..ctx()
+    };
+    let last_message = |s: &Enc| s.inner().message(&head(s)).expect("message");
+    block_on(writes::write(
+        &s,
+        &private,
+        WriteRequest {
+            path: "secret/a.md",
+            content: &note(SECRET_TEXT),
+            expect_sha: None,
+            allow_shrink: false,
+        },
+    ))
+    .expect("encrypted write");
+    let msg = last_message(&s);
+    assert!(msg.starts_with("kb write secret/a.md\n"), "{msg}");
+    assert!(
+        msg.contains(&format!("\nReason: {WITHHELD_REASON}\n")),
+        "{msg}"
+    );
+    assert!(msg.contains("\nClient: encryption-test-client\n"), "{msg}");
+    assert!(
+        msg.contains("\nSession: encryption-test-session\n"),
+        "{msg}"
+    );
+    assert!(!msg.contains("4b7e"), "{msg}");
+    // A move from a plain folder into an encrypted one.
+    write(&s, "plain/m.md", "# M\n").expect("plain");
+    block_on(writes::move_note(
+        &s,
+        &private,
+        MoveRequest {
+            from: "plain/m.md",
+            to: "secret/m.md",
+        },
+    ))
+    .expect("move in");
+    let msg = last_message(&s);
+    assert!(
+        msg.starts_with("kb move plain/m.md to secret/m.md\n"),
+        "{msg}"
+    );
+    assert!(!msg.contains("4b7e"), "{msg}");
+    // A plain write keeps its reason.
+    let plain = CommitContext {
+        reason: "plain reason 2c9d".to_owned(),
+        ..ctx()
+    };
+    block_on(writes::write(
+        &s,
+        &plain,
+        WriteRequest {
+            path: "plain/b.md",
+            content: "# B\n",
+            expect_sha: None,
+            allow_shrink: false,
+        },
+    ))
+    .expect("plain write");
+    let msg = last_message(&s);
+    assert!(msg.contains("\nReason: plain reason 2c9d\n"), "{msg}");
+}
+
+// Finding 4: every seal and every wrap takes a new nonce.
+
+#[test]
+fn sealing_twice_uses_fresh_nonces() {
+    let c = RustCipher::counter(31);
+    let key = DataKey::from_bytes([7; 32]);
+    let id = KeyId([8; 16]);
+    let seal = |text: &str| block_on(seal_text(&c, "secret/a.md", id, &key, text)).unwrap();
+    let (a, b) = (seal("same text 7c1a\n"), seal("same text 7c1a\n"));
+    assert_ne!(a, b, "the same text sealed twice gave the same file");
+    let (FileForm::Sealed(fa), FileForm::Sealed(fb)) = (seal::parse_file(&a), seal::parse_file(&b))
+    else {
+        panic!("not sealed");
+    };
+    assert_ne!(fa.nonce, fb.nonce);
+    assert_ne!(fa.body, fb.body);
+}
+
+#[test]
+fn wrapping_twice_uses_fresh_nonces() {
+    let c = RustCipher::counter(32);
+    let m = master(1);
+    let mid = block_on(master_id(&c, &m)).unwrap();
+    let key = DataKey::from_bytes([9; 32]);
+    let id = KeyId([3; 16]);
+    let wrap = || block_on(wrap_key(&c, &m, &mid, "secret", id, &key)).unwrap();
+    let (a, b) = (wrap(), wrap());
+    assert_ne!(a.nonce, b.nonce);
+    assert_ne!(a.body, b.body);
+    for w in [a, b] {
+        assert_eq!(
+            block_on(unwrap_key(&c, &m, &mid, "secret", &w)).unwrap(),
+            key
+        );
+    }
+}
+
+// Finding 10: a marker that names the new master key must open with it.
+
+#[test]
+fn rotation_refuses_a_marker_that_claims_the_new_key_but_does_not_open() {
+    let c = RustCipher::counter(33);
+    let s = base();
+    write(&s, "secret/a.md", &note(SECRET_TEXT)).expect("write");
+    let marker = raw(&s, "secret/.sensitive").unwrap();
+    let Marker::Keyed(mut w) = seal::parse_marker(&marker) else {
+        panic!("no key");
+    };
+    // Wrapped by master 1, but its master field names master 2.
+    w.master = block_on(master_id(&c, &master(2))).unwrap();
+    let forged = seal::format_marker(&w);
+    assert_eq!(
+        block_on(rewrap_marker(&c, "secret", &forged, &master(1), &master(2))),
+        Err(EncryptionError::WrongMasterKey)
+    );
+}
+
+// Finding 8: a copy with Windows line endings still opens.
+
+#[test]
+fn encrypted_file_with_crlf_line_endings_decrypts() {
+    let s = base();
+    write(&s, "secret/a.md", &note(SECRET_TEXT)).expect("write");
+    let crlf = raw(&s, "secret/a.md").unwrap().replace('\n', "\r\n");
+    let h = head(&s);
+    block_on(
+        s.inner()
+            .commit(&h, &[put("secret/a.md", &crlf)], "checked out on Windows"),
+    )
+    .unwrap();
+    assert_eq!(read(&s, "secret/a.md").unwrap(), Some(note(SECRET_TEXT)));
 }

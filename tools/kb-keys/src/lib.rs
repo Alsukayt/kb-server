@@ -35,6 +35,22 @@ use std::process::Command;
 #[cfg(test)]
 mod tests;
 
+/// Compile check, review of slice 8 finding 9: a release build of this
+/// tool must not hold `RustCipher::counter`, the deterministic random
+/// source for tests. When kb-core offers it, the inherent function wins
+/// over the trait's one below, its type does not fit, and the release
+/// build fails. Debug builds skip the check, because `cargo test` turns on
+/// kb-core's test-support feature for the whole workspace.
+#[cfg(not(debug_assertions))]
+#[allow(dead_code)]
+fn release_build_has_no_test_random() {
+    trait NoTestRandom {
+        fn counter(_seed: u64) {}
+    }
+    impl NoTestRandom for RustCipher {}
+    let _check: fn(u64) = RustCipher::counter;
+}
+
 /// The message of the rotation commit.
 pub const COMMIT_MESSAGE: &str = "Rewrap the folder keys for a new master key";
 
@@ -81,6 +97,12 @@ pub enum Refusal {
     Commit(String),
     /// The cipher failed.
     Cipher(CryptoError),
+    /// The git work tree has changes that are not committed.
+    DirtyTree,
+    /// The branch has no upstream branch to compare with.
+    NoUpstream,
+    /// The branch is behind its upstream branch by this many commits.
+    Behind(u64),
 }
 
 impl fmt::Display for Refusal {
@@ -100,6 +122,16 @@ impl fmt::Display for Refusal {
                 "the markers were rewrapped but not committed: {what}. Commit every changed .sensitive file in one commit."
             ),
             Refusal::Cipher(e) => write!(f, "{e}"),
+            Refusal::DirtyTree => f.write_str(
+                "the notes folder has changes that are not committed; commit or remove them first. Nothing was changed.",
+            ),
+            Refusal::NoUpstream => f.write_str(
+                "the branch has no upstream branch, so it cannot be checked against the repository; set one with git branch --set-upstream-to, then pull. Nothing was changed.",
+            ),
+            Refusal::Behind(n) => write!(
+                f,
+                "the branch is {n} commit(s) behind its upstream branch; pull first, so that every folder key is rewrapped. Nothing was changed."
+            ),
         }
     }
 }

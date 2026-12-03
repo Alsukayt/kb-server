@@ -8,15 +8,19 @@
 //   REMOTE (8789): BASE_URL is not a loopback address but a local only
 //   switch is on;
 //   NOBACKUP (8794): complete local settings, no master key backup
-//   confirmed.
+//   confirmed;
+//   SELFTEST (8795): complete local settings, the cipher self test made to
+//   fail with the local only switch LOCAL_BREAK_SELF_TEST.
+// MAIN, NOBACKUP and SELFTEST list the encrypted folders of LISTED in
+// KB_ENCRYPTED_FOLDERS.
 // It prints PASS or FAIL per item and per named sub check, writes a results
 // file, and exits non zero on any failure. scripts/remove-worker-guards.ps1
 // reads the names of the failed sub checks.
 //
 // Env: KB_MAIN, KB_MISSING, KB_REMOTE, KB_RESULTS_FILE, KB_TEST_WORKER_LOG,
 //      KB_SUBREQUEST_BUDGET (default 33: two thirds of the free plan's 50),
-//      KB_REVOKE_KEY, KB_WASM, KB_NOBACKUP, KB_MASTER_KEY_TEST (a master key
-//      made for the run by run-worker-test.ps1).
+//      KB_REVOKE_KEY, KB_WASM, KB_NOBACKUP, KB_SELFTEST, KB_MASTER_KEY_TEST
+//      (a master key made for the run by run-worker-test.ps1).
 
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -39,6 +43,12 @@ const REVOKE_KEY = process.env.KB_REVOKE_KEY ?? "";
 // Slice 8: the Worker without a confirmed key backup, and the master key
 // made for this run (never a real key).
 const NOBACKUP = process.env.KB_NOBACKUP ?? "http://127.0.0.1:8794";
+const SELFTEST = process.env.KB_SELFTEST ?? "http://127.0.0.1:8795";
+// What run-worker-test.ps1 lists in KB_ENCRYPTED_FOLDERS (kept in step by
+// hand). personal has an empty marker, vault a key Node made, locked no
+// marker at all. old-vault holds a key but is not listed; journal has an
+// empty marker and is not listed, so it is a plain folder.
+// LISTED = "users/sample-user/personal,users/sample-user/vault,users/sample-user/locked"
 const MASTER = process.env.KB_MASTER_KEY_TEST ?? "";
 const WASM = process.env.KB_WASM ?? path.join(here, "..", "build", "worker", "index.wasm");
 const CLIENT_ID = cimdId("client");
@@ -118,6 +128,11 @@ if (MASTER) {
   SEED["users/sample-user/personal/.sensitive"] = "";
   SEED["users/sample-user/vault/.sensitive"] = nodeMarker("users/sample-user/vault", vaultKey, vaultId);
   SEED["users/sample-user/vault/from-node.md"] = nodeSeal("users/sample-user/vault/from-node.md", vaultKey, vaultId, NODE_TEXT);
+  const oldKey = crypto.randomBytes(32);
+  const oldId = crypto.randomBytes(16).toString("hex");
+  SEED["users/sample-user/old-vault/.sensitive"] = nodeMarker("users/sample-user/old-vault", oldKey, oldId);
+  SEED["users/sample-user/old-vault/from-node.md"] = nodeSeal("users/sample-user/old-vault/from-node.md", oldKey, oldId, NODE_TEXT);
+  SEED["users/sample-user/journal/.sensitive"] = "";
 }
 
 // ---------------------------------------------------------------- helpers
@@ -849,6 +864,53 @@ item(16, "Encrypted folders: Web Crypto, the format, the backup refusal", async 
     check(back.value?.content === TEXT, `kb_read: ${back.text.slice(0, 200)}`);
     return `${stored.length} bytes of ciphertext in the repository, the text through kb_read`;
   });
+  await sub("16.reason_withheld", async () => {
+    const msg = headCommit().message ?? "";
+    check(msg.startsWith(`kb write ${PRIVATE}\n`), `first line: ${msg.split("\n")[0]}`);
+    check(msg.includes("\nReason: withheld (encrypted folder)\n"), "the reason is not withheld");
+    check(!msg.includes("encrypted write"), "the reason the client gave is in the commit message");
+    check(/\nClient: \S/.test(msg) && /\nSession: \S/.test(msg), "client or session missing");
+    const p = await call(t.access_token, sid, "kb_write", { path: "users/sample-user/plain-reason.md", content: "# Plain\n", reason: "plain reason 2c9d" });
+    check(!p.isError, p.text.slice(0, 200));
+    check((headCommit().message ?? "").includes("\nReason: plain reason 2c9d\n"), "a plain write lost its reason");
+    return "an encrypted write records client and session, not the reason; a plain write keeps it";
+  });
+  await sub("16.two_writes_differ", async () => {
+    const first = sim.repo.fileAtHead(PRIVATE) ?? "";
+    const r0 = await call(t.access_token, sid, "kb_read", { path: PRIVATE });
+    const r = await call(t.access_token, sid, "kb_write", { path: PRIVATE, content: TEXT, expect_sha: r0.value?.sha, reason: "same text again" });
+    check(!r.isError, r.text.slice(0, 200));
+    const second = sim.repo.fileAtHead(PRIVATE) ?? "";
+    check(second !== first, "the same text gave the same file twice");
+    const nonce = (f) => Buffer.from(f.split("\n").slice(1).join(""), "base64").subarray(0, 12).toString("hex");
+    check(nonce(first) !== nonce(second), "the same nonce twice");
+    check(nodeOpen(PRIVATE, second) === TEXT, "the second file does not open to the text");
+    return "two writes of the same text: different nonces and ciphertexts";
+  });
+  await sub("16.unlisted_empty_marker_is_plain", async () => {
+    const p = "users/sample-user/journal/day.md";
+    const r = await call(t.access_token, sid, "kb_write", { path: p, content: "# Day\n\nA plain line.\n", reason: "plain folder" });
+    check(!r.isError, r.text.slice(0, 200));
+    check(sim.repo.fileAtHead(p) === "# Day\n\nA plain line.\n", "not stored as plain text");
+    check(sim.repo.fileAtHead("users/sample-user/journal/.sensitive") === "", "the marker changed");
+    return "an empty marker in a folder not listed only marks personal data: the write is plain";
+  });
+  await sub("16.unlisted_keyed_refused", async () => {
+    const rd = await call(t.access_token, sid, "kb_read", { path: "users/sample-user/old-vault/from-node.md" });
+    check(!rd.isError && rd.value?.content === NODE_TEXT, `read: ${rd.text.slice(0, 200)}`);
+    const before = sim.repo.head;
+    const w = await call(t.access_token, sid, "kb_write", { path: "users/sample-user/old-vault/new.md", content: "# New\n", reason: "must fail" });
+    check(w.isError && w.text.includes("KB_ENCRYPTED_FOLDERS"), w.text.slice(0, 200));
+    check(sim.repo.head === before, "the branch moved");
+    return "a keyed folder that is not listed: reads decrypt, writes are refused";
+  });
+  await sub("16.listed_marker_missing_refused", async () => {
+    const before = sim.repo.head;
+    const w = await call(t.access_token, sid, "kb_write", { path: "users/sample-user/locked/a.md", content: "# Locked\n", reason: "must fail" });
+    check(w.isError && w.text.includes("marker is missing"), w.text.slice(0, 200));
+    check(sim.repo.head === before && !sim.repo.fileAtHead("users/sample-user/locked/a.md"), "something was committed");
+    return "a listed folder without its marker refuses writes";
+  });
   await sub("16.node_opens_worker_file", async () => {
     const plain = nodeOpen(PRIVATE, sim.repo.fileAtHead(PRIVATE) ?? "");
     check(plain === TEXT, "Node decrypted something else");
@@ -880,6 +942,12 @@ item(16, "Encrypted folders: Web Crypto, the format, the backup refusal", async 
     const p = await call(n.access_token, s2, "kb_write", { path: "users/sample-user/plain-ok.md", content: "# Plain\n", reason: "plain write" }, NOBACKUP);
     check(!p.isError, p.text.slice(0, 200));
     return "without the backup digest: encrypted write refused naming the setting; reads and plain writes work";
+  });
+  await sub("16.self_test_gate_503", async () => {
+    const g = await grant("write", SELFTEST);
+    const r = await mcp(g.access_token, "initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: CLIENT_NAME, version: "0.0.0" } }, { base: SELFTEST });
+    check(r.status === 503 && r.text.includes("Encryption is not available"), `answered ${r.status} ${r.text.slice(0, 120)}`);
+    return "a failed cipher self test closes the MCP endpoint with 503";
   });
   await sub("16.no_key_or_text_in_logs", async () => {
     check(WORKER_LOG && fs.existsSync(WORKER_LOG), "no Worker log to read");

@@ -76,6 +76,61 @@ pub enum EncryptionError {
     MarkerPath,
     /// The cipher failed.
     Cipher,
+    /// A folder listed in KB_ENCRYPTED_FOLDERS has no marker file.
+    MarkerMissing,
+    /// A folder whose marker holds a key is not listed in
+    /// KB_ENCRYPTED_FOLDERS.
+    NotListed,
+}
+
+/// The reason recorded in the commit message of a commit that touches an
+/// encrypted folder, in place of the reason the client gave.
+pub const WITHHELD_REASON: &str = "withheld (encrypted folder)";
+
+/// Why the KB_ENCRYPTED_FOLDERS setting was refused. A fixed text, never
+/// the value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FoldersError(pub &'static str);
+
+impl fmt::Display for FoldersError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for FoldersError {}
+
+/// The folders the owner listed in the setting KB_ENCRYPTED_FOLDERS.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EncryptedFolders(Vec<String>);
+
+impl EncryptedFolders {
+    /// No folder is encrypted.
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    /// Reads the setting.
+    pub fn parse(text: &str) -> Result<Self, FoldersError> {
+        let _ = text;
+        Ok(Self::default())
+    }
+
+    /// True when no folder is listed.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The listed folders, in the order given.
+    pub fn folders(&self) -> &[String] {
+        &self.0
+    }
+
+    /// The listed folder that `folder` is, or sits in.
+    pub fn listing(&self, folder: &str) -> Option<&str> {
+        let _ = folder;
+        None
+    }
 }
 
 impl fmt::Display for EncryptionError {
@@ -115,6 +170,12 @@ impl fmt::Display for EncryptionError {
                 "a .sensitive marker is changed in git, not through the server"
             }
             EncryptionError::Cipher => "the encryption library failed",
+            EncryptionError::MarkerMissing => {
+                "this folder is listed in KB_ENCRYPTED_FOLDERS but its .sensitive marker is missing; writes are refused until the marker is restored in git"
+            }
+            EncryptionError::NotListed => {
+                "this folder's .sensitive marker holds an encryption key but the folder is not listed in KB_ENCRYPTED_FOLDERS; writes are refused until it is listed"
+            }
         })
     }
 }
@@ -429,23 +490,27 @@ pub struct EncryptingStore<S, C> {
     inner: S,
     cipher: C,
     keys: KeyState,
+    folders: EncryptedFolders,
 }
 
 impl<S, C> fmt::Debug for EncryptingStore<S, C> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("EncryptingStore")
             .field("keys", &self.keys)
+            .field("folders", &self.folders.0.len())
             .finish_non_exhaustive()
     }
 }
 
 impl<S: Storage, C: Cipher> EncryptingStore<S, C> {
-    /// Wraps `inner`.
-    pub fn new(inner: S, cipher: C, keys: KeyState) -> Self {
+    /// Wraps `inner`. `folders` are the folders listed in
+    /// KB_ENCRYPTED_FOLDERS.
+    pub fn new(inner: S, cipher: C, keys: KeyState, folders: EncryptedFolders) -> Self {
         Self {
             inner,
             cipher,
             keys,
+            folders,
         }
     }
 

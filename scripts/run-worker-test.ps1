@@ -2,11 +2,13 @@
 #
 # Builds the Worker (unless -SkipBuild), measures its size with
 # "wrangler deploy --dry-run" (bundles locally, uploads nothing, needs no
-# login), starts four Workers:
+# login), starts five Workers:
 #   8787 complete local settings, the master key backup confirmed,
 #   8788 NOTES_TOKEN missing,
 #   8789 BASE_URL not a loopback address with a local only switch on,
 #   8794 complete local settings, no master key backup confirmed,
+#   8795 complete local settings, the cipher self test made to fail,
+# 8787, 8794 and 8795 list the encrypted folders in KB_ENCRYPTED_FOLDERS,
 # runs the crate's storage conformance suite against the real local
 # Durable Object, runs worker/test/client.mjs, and stops the Workers.
 # Every value is invented for the test. No Cloudflare login, no deploy, no
@@ -102,7 +104,8 @@ try {
 
     # 3. Settings. The six required settings are secrets (wrangler.toml
     # [secrets] required), so they go in an env file per Worker; the
-    # optional variables and local switches go as --var.
+    # optional settings (the master key and the encrypted folders among
+    # them) and the local switches go as --var.
     # A master key made for this run only, and the digest of its backup.
     $keyBytes = New-Object byte[] 32
     [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($keyBytes)
@@ -114,8 +117,7 @@ try {
             'GITHUB_CLIENT_ID=Iv1.localtestclient',
             'GITHUB_CLIENT_SECRET=local-test-client-secret',
             'ALLOWED_ACCOUNTS=github:1000001,github:1000003',
-            'NOTES_REPOSITORY=example-owner/example-notes',
-            "KB_MASTER_KEY=$masterKey"
+            'NOTES_REPOSITORY=example-owner/example-notes'
         )
         if (-not $NoToken) { $lines += 'NOTES_TOKEN=local-test-notes-token' }
         $path = Join-Path $LogDir "$name.env"
@@ -126,6 +128,9 @@ try {
     $missingEnv = Write-EnvFile 'missing' 'http://127.0.0.1:8788' -NoToken
     $remoteEnv = Write-EnvFile 'remote' 'https://kb.example.test'
     $nobackupEnv = Write-EnvFile 'nobackup' 'http://127.0.0.1:8794'
+    $selftestEnv = Write-EnvFile 'selftest' 'http://127.0.0.1:8795'
+    # The folders listed as encrypted; client.mjs (LISTED) names the same.
+    $encrypted = @('KB_ENCRYPTED_FOLDERS:users/sample-user/personal,users/sample-user/vault,users/sample-user/locked')
     $bytes = New-Object byte[] 32
     [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
     $revokeKey = ([BitConverter]::ToString($bytes) -replace '-', '').ToLower()
@@ -136,16 +141,19 @@ try {
         'COMMIT_AUTHOR_NAME:Example Author',
         'COMMIT_AUTHOR_EMAIL:author@example.test',
         'LOCAL_GITHUB:http://127.0.0.1:8793',
-        'LOCAL_CIMD_MAP:https://client.kb-local.test=http://127.0.0.1:8790'
+        'LOCAL_CIMD_MAP:https://client.kb-local.test=http://127.0.0.1:8790',
+        "KB_MASTER_KEY:$masterKey"
     )
-    $main = Start-Wrangler 8787 9231 'main' $mainEnv ($common + @("REVOKE_KEY_SHA256:$revokeHash", 'LOCAL_LOGIN_STORE_PROXY:on', "KB_MASTER_KEY_BACKUP_SHA256:$masterDigest"))
+    $main = Start-Wrangler 8787 9231 'main' $mainEnv ($common + $encrypted + @("REVOKE_KEY_SHA256:$revokeHash", 'LOCAL_LOGIN_STORE_PROXY:on', "KB_MASTER_KEY_BACKUP_SHA256:$masterDigest"))
     $started += $main
     $missing = Start-Wrangler 8788 9232 'missing' $missingEnv $common
     $started += $missing
     $remote = Start-Wrangler 8789 9233 'remote' $remoteEnv $common
     $started += $remote
-    $nobackup = Start-Wrangler 8794 9234 'nobackup' $nobackupEnv $common
+    $nobackup = Start-Wrangler 8794 9234 'nobackup' $nobackupEnv ($common + $encrypted)
     $started += $nobackup
+    $selftest = Start-Wrangler 8795 9235 'selftest' $selftestEnv ($common + $encrypted + @("KB_MASTER_KEY_BACKUP_SHA256:$masterDigest", 'LOCAL_BREAK_SELF_TEST:on'))
+    $started += $selftest
     foreach ($w in $started) { if (-not (Wait-Wrangler $w)) { Note "wrangler on $($w.Port) did not start (see $($w.Log))" } }
 
     # 4. The storage conformance suite on the real local Durable Object.
@@ -165,6 +173,7 @@ try {
     $env:KB_MISSING = 'http://127.0.0.1:8788'
     $env:KB_REMOTE = 'http://127.0.0.1:8789'
     $env:KB_NOBACKUP = 'http://127.0.0.1:8794'
+    $env:KB_SELFTEST = 'http://127.0.0.1:8795'
     $env:KB_RESULTS_FILE = Join-Path $LogDir 'client-results.json'
     $env:KB_TEST_WORKER_LOG = $main.Log
     $env:KB_REVOKE_KEY = $revokeKey
@@ -173,7 +182,7 @@ try {
     if (Test-Path $env:KB_RESULTS_FILE) { Remove-Item $env:KB_RESULTS_FILE }
     & cmd.exe /c "node test\client.mjs > `"$(Join-Path $LogDir 'client.log')`" 2>&1"
     $clientCode = $LASTEXITCODE
-    Remove-Item Env:\KB_MAIN, Env:\KB_MISSING, Env:\KB_REMOTE, Env:\KB_NOBACKUP, Env:\KB_RESULTS_FILE, Env:\KB_TEST_WORKER_LOG, Env:\KB_REVOKE_KEY, Env:\KB_MASTER_KEY_TEST -ErrorAction SilentlyContinue
+    Remove-Item Env:\KB_MAIN, Env:\KB_MISSING, Env:\KB_REMOTE, Env:\KB_NOBACKUP, Env:\KB_SELFTEST, Env:\KB_RESULTS_FILE, Env:\KB_TEST_WORKER_LOG, Env:\KB_REVOKE_KEY, Env:\KB_MASTER_KEY_TEST -ErrorAction SilentlyContinue
     Remove-Item Env:\KB_SUBREQUEST_BUDGET -ErrorAction SilentlyContinue
     Get-Content (Join-Path $LogDir 'client.log') | Where-Object { $_ -match '^(PASS|FAIL|TOTAL|COUNTS)|^  FAIL' } | ForEach-Object { Note $_ }
 } finally {
