@@ -7,6 +7,10 @@
 //! The write path: the four writes in [`writes`] apply their guards and go
 //! through the one commit function in [`commit`], which talks to a
 //! [`storage::Storage`] adapter.
+//!
+//! The tools: [`tools::tool_definitions`] lists the tools a grant's scope
+//! may see, and [`tools::dispatch`] runs one call for a [`caller::Caller`].
+//! Rules come from [`rules`], the assembled router from [`router`].
 
 // A break_ feature removes a guard. It compiles only in this crate's own
 // unit tests (`cargo test -p kb-core --lib --features <feature>`), never in
@@ -17,22 +21,34 @@ compile_error!(
     "a break_ feature removes a guard. It compiles only under cargo test --lib, for the guard removal harness only, never in a build."
 );
 
+pub mod caller;
 pub mod commit;
 pub(crate) mod markdown;
 pub mod path;
+pub mod router;
+pub mod rules;
+pub mod server;
 pub mod storage;
+pub mod tools;
 pub mod writes;
+
+#[cfg(test)]
+mod tools_tests;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod guard_suite;
 #[cfg(any(test, feature = "test-support"))]
 pub mod memory;
 
+pub use caller::{Caller, FolderRefused, Scope};
 pub use commit::{CommitContext, ContextField};
 pub use path::{NotePath, PathRule};
+pub use rules::{AbsoluteRules, Rules};
+pub use server::{Secret, ServerInfo};
 pub use storage::{
     BlobSha, Change, CommitId, Entry, EntryKind, FileAtCommit, Storage, StorageError,
 };
+pub use tools::{ArgProblem, ToolDefinition, ToolError, ToolFailure, dispatch, tool_definitions};
 pub use writes::{
     AppendRequest, CrIn, EditRequest, MoveRequest, WriteError, WriteOutcome, WriteRequest, append,
     edit, move_note, write,

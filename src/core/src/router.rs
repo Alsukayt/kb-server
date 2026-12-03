@@ -1,0 +1,126 @@
+//! Router assembly for kb_router: one router per area, put together into
+//! one answer at one commit.
+//!
+//! The areas, in this fixed order: the root `README.md`, `projects/README.md`
+//! and the caller's own `users/<folder>/README.md`. Other people's routers
+//! under `users/` are not shown: a version 1 grant is one person's, and the
+//! notes of a second person are theirs. A missing router is reported as
+//! missing, not as an error.
+//!
+//! The head is resolved once. The rules and every router are read at that
+//! commit, which the answer names, so one answer never mixes two versions
+//! of the repository even when another writer moves the branch meanwhile.
+
+use crate::caller::Caller;
+use crate::rules::Rules;
+use crate::storage::{CommitId, EntryKind, Storage, StorageError};
+use serde_json::{Value, json};
+use std::fmt;
+
+/// The root router.
+pub const ROOT_ROUTER: &str = "README.md";
+
+/// The router of the projects area.
+pub const PROJECTS_ROUTER: &str = "projects/README.md";
+
+/// The routers shown to `caller`, in order.
+pub fn router_paths(caller: &Caller) -> Vec<String> {
+    vec![
+        ROOT_ROUTER.to_owned(),
+        PROJECTS_ROUTER.to_owned(),
+        caller.router_path(),
+    ]
+}
+
+/// One area's router. Its `Debug` output shows the path and the length
+/// only.
+#[derive(Clone, PartialEq, Eq)]
+pub struct AreaRouter {
+    /// The router file.
+    pub path: String,
+    /// Its content, or `None` when it does not exist.
+    pub content: Option<String>,
+}
+
+impl fmt::Debug for AreaRouter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut d = f.debug_struct("AreaRouter");
+        d.field("path", &self.path)
+            .field("bytes", &self.content.as_ref().map(String::len));
+        if cfg!(feature = "break_debug_redaction") {
+            d.field("content", &self.content);
+        }
+        d.finish()
+    }
+}
+
+/// The rules and the routers, all at one commit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Router {
+    /// The commit everything was read at.
+    pub commit: CommitId,
+    /// The standing rules at that commit.
+    pub rules: Rules,
+    /// Each area's router, in order.
+    pub areas: Vec<AreaRouter>,
+}
+
+impl Router {
+    /// The routers as JSON, each labelled with its path.
+    pub fn areas_json(&self) -> Value {
+        let areas: Vec<Value> = self
+            .areas
+            .iter()
+            .map(|a| match &a.content {
+                Some(c) => json!({ "path": a.path, "content": c }),
+                None => json!({ "path": a.path, "missing": true }),
+            })
+            .collect();
+        Value::Array(areas)
+    }
+}
+
+/// Reads the rules and the routers for `caller` at the current head.
+pub async fn assemble<S: Storage>(store: &S, caller: &Caller) -> Result<Router, StorageError> {
+    let commit = store.head().await?;
+    let rules = Rules::read(store, &commit, caller).await?;
+    let mut paths = router_paths(caller);
+    if cfg!(feature = "break_router_privacy") {
+        others(store, &commit, &mut paths).await?;
+    }
+    let mut areas = Vec::with_capacity(paths.len());
+    for path in paths {
+        let at = if cfg!(feature = "break_router_one_commit") {
+            store.head().await?
+        } else {
+            commit.clone()
+        };
+        let content = store.read(&at, &path).await?.map(|f| f.content);
+        areas.push(AreaRouter { path, content });
+    }
+    Ok(Router {
+        commit,
+        rules,
+        areas,
+    })
+}
+
+/// Only built with break_router_privacy: adds every person's router.
+async fn others<S: Storage>(
+    store: &S,
+    at: &CommitId,
+    paths: &mut Vec<String>,
+) -> Result<(), StorageError> {
+    let entries = match store.list(at, "users").await {
+        Ok(e) => e,
+        Err(StorageError::NotFound) => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    for e in entries.into_iter().filter(|e| e.kind == EntryKind::Folder) {
+        let p = format!("users/{}/README.md", e.name);
+        if !paths.contains(&p) {
+            paths.push(p);
+        }
+    }
+    Ok(())
+}

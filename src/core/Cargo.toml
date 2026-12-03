@@ -68,11 +68,33 @@ break_commit_line_separators = ["guard-removal"]
 break_commit_format_chars = ["guard-removal"]
 break_commit_length = ["guard-removal"]
 break_debug_redaction = ["guard-removal"]
+break_caller_folder = ["guard-removal"]
+break_scope_list = ["guard-removal"]
+break_scope_call = ["guard-removal"]
+break_tool_name_exact = ["guard-removal"]
+break_args_unknown_field = ["guard-removal"]
+break_args_required = ["guard-removal"]
+break_args_types = ["guard-removal"]
+break_args_reason_required = ["guard-removal"]
+break_rules_order = ["guard-removal"]
+break_error_short_rules = ["guard-removal"]
+break_absolute_cap = ["guard-removal"]
+break_success_rules = ["guard-removal"]
+break_router_one_commit = ["guard-removal"]
+break_router_privacy = ["guard-removal"]
+break_read_path = ["guard-removal"]
+break_read_commit_format = ["guard-removal"]
+break_read_rules_commit = ["guard-removal"]
+break_status_note_content = ["guard-removal"]
+break_status_credential_value = ["guard-removal"]
 
 [dependencies]
 # Git blob sha1, so blob shas match what git and GitHub report. No
 # dependencies of its own.
 sha1_smol = "1.0.1"
+# JSON for tool arguments, results and input schemas. Plain Rust, no
+# platform code.
+serde_json = "1.0.154"
 
 [lints]
 workspace = true

@@ -89,3 +89,37 @@ kb-core break_debug_redaction debug_of_requests_hides_content
 kb-core break_debug_redaction debug_of_heading_missing_hides_headings
 kb-core break_debug_redaction debug_of_heading_hides_text
 kb-core break_debug_redaction debug_of_memory_store_hides_content
+kb-core break_debug_redaction debug_of_secret_hides_value
+kb-core break_debug_redaction debug_of_tool_types_hides_rules
+
+# The caller and the scope of a grant.
+kb-core break_caller_folder caller_folder_must_be_one_segment
+kb-core break_scope_list read_grant_lists_only_read_tools
+kb-core break_scope_call read_grant_calling_write_tool_is_unknown_tool
+kb-core break_tool_name_exact unknown_tool_is_refused
+
+# Tool arguments are checked against the schema.
+kb-core break_args_unknown_field unknown_argument_is_refused
+kb-core break_args_required missing_required_argument_is_refused
+kb-core break_args_types wrong_argument_type_is_refused
+kb-core break_args_reason_required write_tools_require_reason
+
+# Rules: organization first, full on success, short on error.
+kb-core break_rules_order organization_rules_come_first
+kb-core break_error_short_rules error_carries_absolute_rules_only
+kb-core break_absolute_cap absolute_rules_are_capped
+kb-core break_success_rules success_carries_full_rules
+
+# kb_router: one commit, the caller's own area only.
+kb-core break_router_one_commit router_reads_everything_at_one_commit
+kb-core break_router_privacy router_shows_only_callers_own_area
+
+# kb_read: path rule, commit id shape, rules at the file's commit.
+kb-core break_read_path read_checks_path
+kb-core break_read_commit_format read_refuses_malformed_commit
+kb-core break_read_rules_commit read_rules_and_file_at_same_commit
+kb-core break_read_rules_commit read_at_an_old_commit
+
+# kb_status: no note content, never the credential value.
+kb-core break_status_note_content status_returns_no_note_content
+kb-core break_status_credential_value status_never_returns_credential_value
