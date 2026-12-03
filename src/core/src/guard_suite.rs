@@ -1,18 +1,28 @@
 //! The guard suite: the tests every storage adapter must pass unchanged.
 //!
-//! Each test is a public async function that takes an empty store, as a
-//! fresh adapter would give it, and panics when a guard does not hold. The
-//! [`guard_suite!`](crate::guard_suite!) macro turns all of them into
-//! `#[test]` functions. A storage adapter runs the whole suite with:
+//! Each test is a public async function that takes a store and panics when
+//! a guard does not hold. The [`guard_suite!`](crate::guard_suite!) macro
+//! turns all of them into `#[test]` functions. A storage adapter runs the
+//! whole suite with:
 //!
 //! ```ignore
 //! // In the adapter's tests, with kb-core as a dev dependency with the
-//! // feature test-support. The closure gets the test name and returns an
-//! // empty store for that test.
+//! // feature test-support. The closure gets the test name and returns a
+//! // store and the folder that test may use.
 //! mod guard_suite {
-//!     kb_core::guard_suite!(|_test: &str| my_adapter::Store::for_test());
+//!     kb_core::guard_suite!(|test: &str| {
+//!         (my_adapter::Store::for_test(), format!("guard-suite/{test}"))
+//!     });
 //! }
 //! ```
+//!
+//! Every test runs inside its own folder, through [`Under`]: each path the
+//! test uses is put under that folder before it reaches the store. So the
+//! repository does not need to be empty, and files outside the folder are
+//! never read or changed. The folder `""` is the repository root. The folder
+//! must not exist yet when the test starts. Tests on one branch must run one
+//! at a time (`--test-threads=1`), because a commit by another test moves
+//! the branch.
 //!
 //! The suite needs no runtime: [`block_on`] is a tiny executor that parks
 //! the test thread until the future wakes it.
@@ -37,8 +47,8 @@ use std::thread::{self, Thread};
 /// Turns every test of the guard suite into a `#[test]` function.
 ///
 /// The argument is a closure, or any value callable as
-/// `fn(&'static str) -> S` with `S: Storage`. It receives the test name and
-/// returns an empty store for that test.
+/// `fn(&'static str) -> (S, String)` with `S: Storage`. It receives the test
+/// name and returns a store and the folder the test runs in.
 #[macro_export]
 macro_rules! guard_suite {
     ($make:expr) => {
@@ -48,6 +58,9 @@ macro_rules! guard_suite {
             storage_reads_old_commits,
             storage_lists_a_folder,
             storage_commit_refuses_stale_parent,
+            storage_commit_refuses_empty_changes,
+            storage_commit_is_all_or_nothing,
+            storage_refuses_file_and_folder_on_one_path,
             append_adds_text_at_end_of_section,
             append_to_empty_section,
             append_ignores_headings_in_code,
@@ -83,6 +96,8 @@ macro_rules! guard_suite {
             write_checks_path,
             write_refuses_archive,
             write_refuses_moved_branch,
+            write_refuses_file_under_a_file,
+            write_refuses_file_over_a_folder,
             move_renames_in_one_commit,
             move_out_of_archive,
             move_refuses_existing_destination,
@@ -91,11 +106,16 @@ macro_rules! guard_suite {
             move_checks_source_path,
             move_checks_destination_path,
             move_refuses_moved_branch,
+            move_refuses_destination_over_a_folder,
             commit_message_holds_client_session_reason,
+            commit_message_accepts_200_bytes,
             every_write_refuses_empty_reason,
             every_write_refuses_empty_client,
             every_write_refuses_empty_session,
             every_write_refuses_control_characters,
+            every_write_refuses_line_separators,
+            every_write_refuses_format_characters,
+            every_write_refuses_long_context,
         );
     };
 }
@@ -108,7 +128,10 @@ macro_rules! __guard_suite_tests {
             #[test]
             fn $name() {
                 let make = $make;
-                $crate::guard_suite::block_on($crate::guard_suite::$name(make(stringify!($name))));
+                let (store, folder) = make(stringify!($name));
+                $crate::guard_suite::block_on($crate::guard_suite::$name(
+                    $crate::guard_suite::Under::new(store, &folder),
+                ));
             }
         )*
     };
@@ -198,6 +221,66 @@ impl<S: Storage> Storage for Probe<S> {
     }
 }
 
+/// Wraps any store and puts every path under one folder, so a test sees
+/// that folder as the root. The folder `""` is the store's own root.
+pub struct Under<S> {
+    inner: S,
+    folder: String,
+}
+
+impl<S: Storage> Under<S> {
+    /// Wraps `inner`. Slashes around `folder` are ignored.
+    pub fn new(inner: S, folder: &str) -> Self {
+        Self {
+            inner,
+            folder: folder.trim_matches('/').to_owned(),
+        }
+    }
+
+    fn full(&self, path: &str) -> String {
+        match (self.folder.is_empty(), path.is_empty()) {
+            (true, _) => path.to_owned(),
+            (false, true) => self.folder.clone(),
+            (false, false) => format!("{}/{path}", self.folder),
+        }
+    }
+}
+
+impl<S: Storage> Storage for Under<S> {
+    async fn head(&self) -> Result<CommitId, StorageError> {
+        self.inner.head().await
+    }
+
+    async fn read(&self, at: &CommitId, path: &str) -> Result<Option<FileAtCommit>, StorageError> {
+        self.inner.read(at, &self.full(path)).await
+    }
+
+    async fn list(&self, at: &CommitId, folder: &str) -> Result<Vec<Entry>, StorageError> {
+        self.inner.list(at, &self.full(folder)).await
+    }
+
+    async fn commit(
+        &self,
+        parent: &CommitId,
+        changes: &[Change],
+        message: &str,
+    ) -> Result<CommitId, StorageError> {
+        let changes: Vec<Change> = changes
+            .iter()
+            .map(|c| match c {
+                Change::Put { path, content } => Change::Put {
+                    path: self.full(path),
+                    content: content.clone(),
+                },
+                Change::Delete { path } => Change::Delete {
+                    path: self.full(path),
+                },
+            })
+            .collect();
+        self.inner.commit(parent, &changes, message).await
+    }
+}
+
 // Helpers.
 
 const CLIENT: &str = "guard-suite-client";
@@ -254,6 +337,54 @@ fn refused(got: Result<WriteOutcome, WriteError>, want: &WriteError) {
     match got {
         Ok(o) => panic!("expected the refusal {want:?}, the write succeeded: {o:?}"),
         Err(e) => assert_eq!(&e, want),
+    }
+}
+
+/// Asserts the write was refused with the error whose debug text is `want`.
+/// Used where the error variant is new, so the test compiled before it.
+fn refused_as(got: Result<WriteOutcome, WriteError>, want: &str) {
+    match got {
+        Ok(o) => panic!("expected the refusal {want}, the write succeeded: {o:?}"),
+        Err(e) => assert_eq!(format!("{e:?}"), want),
+    }
+}
+
+/// Asserts the write was refused by the storage with an adapter error.
+fn refused_by_storage(got: Result<WriteOutcome, WriteError>) {
+    match got {
+        Ok(o) => panic!("expected a storage refusal, the write succeeded: {o:?}"),
+        Err(e) => assert!(
+            matches!(e, WriteError::Storage(StorageError::Adapter { .. })),
+            "expected a storage refusal, got {e:?}"
+        ),
+    }
+}
+
+/// Paths every write refuses, with the exact refusal. With `archive`, a
+/// path inside an archive folder too (append, edit and write refuse it).
+fn bad_paths(archive: bool) -> Vec<(&'static str, WriteError)> {
+    let mut v = vec![
+        ("../x.md", WriteError::InvalidPath(PathRule::DotSegment)),
+        ("/x.md", WriteError::InvalidPath(PathRule::EmptySegment)),
+        ("a\\b.md", WriteError::InvalidPath(PathRule::Character)),
+        (
+            ".github/x.md",
+            WriteError::InvalidPath(PathRule::DotSegment),
+        ),
+        ("a%2e.md", WriteError::InvalidPath(PathRule::Character)),
+        ("Notes/A.md", WriteError::InvalidPath(PathRule::Uppercase)),
+    ];
+    if archive {
+        v.push(("x/archive/y.md", WriteError::Archive));
+    }
+    v
+}
+
+/// Asserts the write for `path` was refused with exactly `want`.
+fn refused_for(path: &str, got: Result<WriteOutcome, WriteError>, want: &WriteError) {
+    match got {
+        Ok(o) => panic!("{path}: expected the refusal {want:?}, the write succeeded: {o:?}"),
+        Err(e) => assert_eq!(&e, want, "{path}"),
     }
 }
 
@@ -405,6 +536,59 @@ pub async fn storage_commit_refuses_stale_parent<S: Storage>(store: S) {
     assert_eq!(late, Err(StorageError::BranchMoved));
     assert_eq!(head(&store).await, h1);
     assert_eq!(at_head(&store, "notes/b.md").await, None);
+}
+
+/// A commit with no changes is refused with an adapter error.
+pub async fn storage_commit_refuses_empty_changes<S: Storage>(store: S) {
+    seed(&store, &[("notes/a.md", "a\n")]).await;
+    let h = head(&store).await;
+    let got = store.commit(&h, &[], "guard suite: empty").await;
+    assert!(matches!(got, Err(StorageError::Adapter { .. })), "{got:?}");
+    assert_eq!(head(&store).await, h);
+}
+
+/// A commit is all or nothing: a Delete of a file that does not exist fails
+/// the whole commit, and the Put beside it is not written.
+pub async fn storage_commit_is_all_or_nothing<S: Storage>(store: S) {
+    seed(&store, &[("notes/a.md", "a\n")]).await;
+    let h = head(&store).await;
+    let changes = [
+        put("notes/b.md", "b\n"),
+        Change::Delete {
+            path: "notes/missing.md".to_owned(),
+        },
+    ];
+    let got = store.commit(&h, &changes, "guard suite: partial").await;
+    assert!(
+        matches!(
+            got,
+            Err(StorageError::NotFound | StorageError::Adapter { .. })
+        ),
+        "{got:?}"
+    );
+    assert_eq!(head(&store).await, h);
+    assert_eq!(at_head(&store, "notes/b.md").await, None);
+}
+
+/// A commit that would leave one path both a file and a folder is refused
+/// with an adapter error, and nothing is committed: a file under a file, a
+/// file over a folder, and both inside one commit.
+pub async fn storage_refuses_file_and_folder_on_one_path<S: Storage>(store: S) {
+    seed(&store, &[("notes/a.md", "a\n"), ("notes/x.md/y.md", "y\n")]).await;
+    let h = head(&store).await;
+    let cases = [
+        vec![put("notes/a.md/b.md", "b\n")],
+        vec![put("notes/x.md", "x\n")],
+        vec![put("new/f.md", "f\n"), put("new/f.md/g.md", "g\n")],
+    ];
+    for changes in cases {
+        let got = store.commit(&h, &changes, "guard suite: clash").await;
+        assert!(
+            matches!(got, Err(StorageError::Adapter { .. })),
+            "{changes:?}: {got:?}"
+        );
+        assert_eq!(head(&store).await, h);
+    }
 }
 
 // Tests: append.
@@ -581,18 +765,16 @@ pub async fn append_refuses_missing_file<S: Storage>(store: S) {
     refused(got, &WriteError::NotFound);
 }
 
-/// Append checks the path rule, even for a file that exists.
+/// Append checks the path rule, even for a file that exists, and refuses
+/// an archive folder.
 pub async fn append_checks_path<S: Storage>(store: S) {
     let s = Probe::new(store);
-    seed(&s, &[("Notes/Log.md", LOG)]).await;
+    seed(&s, &[("Notes/A.md", LOG)]).await;
     let before = head(&s).await;
-    let got = append(
-        &s,
-        &context(),
-        append_req("Notes/Log.md", "## Items", "- x"),
-    )
-    .await;
-    refused(got, &WriteError::InvalidPath(PathRule::Uppercase));
+    for (p, want) in bad_paths(true) {
+        let got = append(&s, &context(), append_req(p, "## Items", "- x")).await;
+        refused_for(p, got, &want);
+    }
     assert_eq!(head(&s).await, before);
 }
 
@@ -786,19 +968,17 @@ pub async fn edit_refuses_missing_file<S: Storage>(store: S) {
     refused(got, &WriteError::NotFound);
 }
 
-/// Edit checks the path rule, even for a file that exists.
+/// Edit checks the path rule, even for a file that exists, and refuses an
+/// archive folder.
 pub async fn edit_checks_path<S: Storage>(store: S) {
     let s = Probe::new(store);
     seed(&s, &[("Notes/A.md", "Status: draft.\n")]).await;
     let sha = sha_at_head(&s, "Notes/A.md").await;
     let before = head(&s).await;
-    let got = writes::edit(
-        &s,
-        &context(),
-        edit_req("Notes/A.md", &sha, "draft", "final"),
-    )
-    .await;
-    refused(got, &WriteError::InvalidPath(PathRule::Uppercase));
+    for (p, want) in bad_paths(true) {
+        let got = writes::edit(&s, &context(), edit_req(p, &sha, "draft", "final")).await;
+        refused_for(p, got, &want);
+    }
     assert_eq!(head(&s).await, before);
 }
 
@@ -959,12 +1139,15 @@ pub async fn write_refuses_crlf<S: Storage>(store: S) {
     assert_eq!(head(&s).await, before);
 }
 
-/// Write checks the path rule.
+/// Write checks the path rule and refuses an archive folder.
 pub async fn write_checks_path<S: Storage>(store: S) {
     let s = Probe::new(store);
+    seed(&s, &[("notes/a.md", "# A\n")]).await;
     let before = head(&s).await;
-    let got = writes::write(&s, &context(), write_req("Notes/New.md", "# New\n", None)).await;
-    refused(got, &WriteError::InvalidPath(PathRule::Uppercase));
+    for (p, want) in bad_paths(true) {
+        let got = writes::write(&s, &context(), write_req(p, "# New\n", None)).await;
+        refused_for(p, got, &want);
+    }
     assert_eq!(head(&s).await, before);
 }
 
@@ -1007,6 +1190,33 @@ pub async fn write_refuses_moved_branch<S: Storage>(store: S) {
     .await;
     refused(got, &WriteError::BranchMoved);
     assert_eq!(at_head(&s, "notes/a.md").await.as_deref(), Some(other));
+}
+
+/// Write refuses a file under a path that is a file. The path rule refuses
+/// a folder named like a note.
+pub async fn write_refuses_file_under_a_file<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    seed(&s, &[("notes/a.md", "# A\n")]).await;
+    let before = head(&s).await;
+    let got = writes::write(&s, &context(), write_req("notes/a.md/b.md", "# B\n", None)).await;
+    refused_as(got, "InvalidPath(FolderMarkdown)");
+    assert_eq!(head(&s).await, before);
+    assert_eq!(at_head(&s, "notes/a.md").await.as_deref(), Some("# A\n"));
+}
+
+/// Write refuses a file over a folder of the same name. The read finds no
+/// file there, so the write is taken as a create and the storage refuses it.
+pub async fn write_refuses_file_over_a_folder<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    seed(&s, &[("notes/x.md/y.md", "# Y\n")]).await;
+    let before = head(&s).await;
+    let got = writes::write(&s, &context(), write_req("notes/x.md", "# X\n", None)).await;
+    refused_by_storage(got);
+    assert_eq!(head(&s).await, before);
+    assert_eq!(
+        at_head(&s, "notes/x.md/y.md").await.as_deref(),
+        Some("# Y\n")
+    );
 }
 
 // Tests: move.
@@ -1074,13 +1284,15 @@ pub async fn move_refuses_empty_source<S: Storage>(store: S) {
     assert_eq!(head(&s).await, before);
 }
 
-/// Move checks the path rule on the source.
+/// Move checks the path rule on the source, even for a file that exists.
 pub async fn move_checks_source_path<S: Storage>(store: S) {
     let s = Probe::new(store);
     seed(&s, &[("Notes/A.md", "# A\n")]).await;
     let before = head(&s).await;
-    let got = writes::move_note(&s, &context(), move_req("Notes/A.md", "notes/a.md")).await;
-    refused(got, &WriteError::InvalidPath(PathRule::Uppercase));
+    for (p, want) in bad_paths(false) {
+        let got = writes::move_note(&s, &context(), move_req(p, "notes/a.md")).await;
+        refused_for(p, got, &want);
+    }
     assert_eq!(head(&s).await, before);
 }
 
@@ -1089,8 +1301,10 @@ pub async fn move_checks_destination_path<S: Storage>(store: S) {
     let s = Probe::new(store);
     seed(&s, &[("notes/a.md", "# A\n")]).await;
     let before = head(&s).await;
-    let got = writes::move_note(&s, &context(), move_req("notes/a.md", "Notes/A.md")).await;
-    refused(got, &WriteError::InvalidPath(PathRule::Uppercase));
+    for (p, want) in bad_paths(false) {
+        let got = writes::move_note(&s, &context(), move_req("notes/a.md", p)).await;
+        refused_for(p, got, &want);
+    }
     assert_eq!(head(&s).await, before);
 }
 
@@ -1105,6 +1319,18 @@ pub async fn move_refuses_moved_branch<S: Storage>(store: S) {
     refused(got, &WriteError::BranchMoved);
     assert_eq!(at_head(&s, "notes/a.md").await.as_deref(), Some(other));
     assert_eq!(at_head(&s, "archive/a.md").await, None);
+}
+
+/// Move to a path that is a folder is refused. The read finds no file
+/// there, so the storage refuses the commit.
+pub async fn move_refuses_destination_over_a_folder<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    seed(&s, &[("notes/a.md", "# A\n"), ("notes/x.md/y.md", "# Y\n")]).await;
+    let before = head(&s).await;
+    let got = writes::move_note(&s, &context(), move_req("notes/a.md", "notes/x.md")).await;
+    refused_by_storage(got);
+    assert_eq!(head(&s).await, before);
+    assert_eq!(at_head(&s, "notes/a.md").await.as_deref(), Some("# A\n"));
 }
 
 // Tests: commit.
@@ -1135,14 +1361,23 @@ async fn every_write<S: Storage>(
 }
 
 async fn every_write_refuses<S: Storage>(store: S, contexts: &[(CommitContext, WriteError)]) {
+    let as_text: Vec<(CommitContext, String)> = contexts
+        .iter()
+        .map(|(ctx, want)| (ctx.clone(), format!("{want:?}")))
+        .collect();
+    every_write_refuses_as(store, &as_text).await;
+}
+
+/// Like `every_write_refuses`, with each refusal given as its debug text.
+async fn every_write_refuses_as<S: Storage>(store: S, contexts: &[(CommitContext, String)]) {
     seed(&store, &OPS_FILES).await;
     let s = Probe::new(store);
     let before = head(&s).await;
     for (ctx, want) in contexts {
         for (op, got) in every_write(&s, ctx).await {
             match got {
-                Ok(o) => panic!("{op}: expected {want:?}, the write succeeded: {o:?}"),
-                Err(e) => assert_eq!(&e, want, "{op}"),
+                Ok(o) => panic!("{op}: expected {want}, the write succeeded: {o:?}"),
+                Err(e) => assert_eq!(&format!("{e:?}"), want, "{op}"),
             }
         }
     }
@@ -1174,6 +1409,26 @@ pub async fn commit_message_holds_client_session_reason<S: Storage>(store: S) {
     .map(|first| format!("{first}{tail}"))
     .collect();
     assert_eq!(s.messages(), want);
+}
+
+/// A value of exactly 200 bytes after trimming is accepted. Multi byte
+/// characters count by their bytes.
+pub async fn commit_message_accepts_200_bytes<S: Storage>(store: S) {
+    seed(&store, &OPS_FILES).await;
+    let s = Probe::new(store);
+    let client = "c".repeat(200);
+    let session = "\u{e9}".repeat(100);
+    let reason = "r".repeat(200);
+    let ctx = with(&client, &session, &format!("  {reason}  "));
+    for (op, got) in every_write(&s, &ctx).await {
+        assert!(got.is_ok(), "{op}: {got:?}");
+    }
+    let tail = format!("\n\nReason: {reason}\nClient: {client}\nSession: {session}\n");
+    let messages = s.messages();
+    assert_eq!(messages.len(), 4);
+    for m in messages {
+        assert!(m.ends_with(&tail), "{m}");
+    }
 }
 
 fn with(client: &str, session: &str, reason: &str) -> CommitContext {
@@ -1240,6 +1495,90 @@ pub async fn every_write_refuses_control_characters<S: Storage>(store: S) {
             (
                 with(CLIENT, "session\tid", REASON),
                 WriteError::ContextControlChar(ContextField::Session),
+            ),
+        ],
+    )
+    .await;
+}
+
+/// Every write refuses a line or paragraph separator (U+2028, U+2029),
+/// which many viewers show as a line break.
+pub async fn every_write_refuses_line_separators<S: Storage>(store: S) {
+    every_write_refuses(
+        store,
+        &[
+            (
+                with(CLIENT, SESSION, "fix\u{2028}Client: forged"),
+                WriteError::ContextControlChar(ContextField::Reason),
+            ),
+            (
+                with("client\u{2029}name", SESSION, REASON),
+                WriteError::ContextControlChar(ContextField::Client),
+            ),
+            (
+                with(CLIENT, "session\u{2028}id", REASON),
+                WriteError::ContextControlChar(ContextField::Session),
+            ),
+        ],
+    )
+    .await;
+}
+
+/// Every write refuses a format character (Unicode category Cf): bidi
+/// overrides and isolates, zero width characters, the byte order mark and
+/// tag characters, which can hide or reorder text in a log.
+pub async fn every_write_refuses_format_characters<S: Storage>(store: S) {
+    every_write_refuses(
+        store,
+        &[
+            (
+                with(CLIENT, SESSION, "fix \u{202e}desrever"),
+                WriteError::ContextControlChar(ContextField::Reason),
+            ),
+            (
+                with(CLIENT, SESSION, "a\u{2066}b\u{2069}c"),
+                WriteError::ContextControlChar(ContextField::Reason),
+            ),
+            (
+                with(CLIENT, SESSION, "tag\u{e0041}x"),
+                WriteError::ContextControlChar(ContextField::Reason),
+            ),
+            (
+                with("client\u{200b}name", SESSION, REASON),
+                WriteError::ContextControlChar(ContextField::Client),
+            ),
+            (
+                with(CLIENT, "session\u{feff}id", REASON),
+                WriteError::ContextControlChar(ContextField::Session),
+            ),
+            (
+                with(CLIENT, "soft\u{ad}hyphen", REASON),
+                WriteError::ContextControlChar(ContextField::Session),
+            ),
+        ],
+    )
+    .await;
+}
+
+/// Every write refuses a value over 200 bytes after trimming. Multi byte
+/// characters count by their bytes.
+pub async fn every_write_refuses_long_context<S: Storage>(store: S) {
+    let long = "x".repeat(201);
+    let wide = "\u{e9}".repeat(101);
+    every_write_refuses_as(
+        store,
+        &[
+            (
+                with(&long, SESSION, REASON),
+                "ContextTooLong(Client)".to_owned(),
+            ),
+            (
+                with(CLIENT, &wide, REASON),
+                "ContextTooLong(Session)".to_owned(),
+            ),
+            (
+                with(CLIENT, SESSION, &format!(" {long} ")),
+                "ContextTooLong(Reason)".to_owned(),
             ),
         ],
     )

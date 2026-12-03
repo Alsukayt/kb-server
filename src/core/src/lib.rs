@@ -34,10 +34,43 @@ pub use writes::{
     edit, move_note, write,
 };
 
-/// The guard suite, run on the in memory store.
+/// The guard suite, run on the in memory store at its root.
 #[cfg(test)]
 mod memory_guard_suite {
-    crate::guard_suite!(|_test: &str| crate::memory::MemoryStore::new());
+    crate::guard_suite!(|_test: &str| (crate::memory::MemoryStore::new(), String::new()));
+}
+
+/// The guard suite again, each test in its own folder of a store that
+/// already holds other notes, as a real repository would.
+#[cfg(test)]
+mod memory_guard_suite_in_folder {
+    use crate::memory::MemoryStore;
+    use crate::storage::{Change, Storage};
+
+    fn store() -> MemoryStore {
+        let s = MemoryStore::new();
+        crate::guard_suite::block_on(async {
+            let h = s.head().await.expect("head");
+            let files = [
+                ("README.md", "# Notes\n"),
+                ("notes/a.md", "# A note outside the suite folder\n"),
+                ("ops/log.md", "# Another note outside the suite folder\n"),
+            ];
+            let changes: Vec<Change> = files
+                .iter()
+                .map(|(p, c)| Change::Put {
+                    path: (*p).to_owned(),
+                    content: (*c).to_owned(),
+                })
+                .collect();
+            s.commit(&h, &changes, "existing notes")
+                .await
+                .expect("seed");
+        });
+        s
+    }
+
+    crate::guard_suite!(|test: &str| (store(), format!("suite-runs/{test}")));
 }
 
 /// Keeps the guard list, the features and the suite macro in step.

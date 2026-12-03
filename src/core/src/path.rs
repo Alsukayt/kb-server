@@ -157,7 +157,7 @@ mod tests {
         assert_eq!(rule("Notes.md"), Err(PathRule::Uppercase));
         assert_eq!(rule("projects/Alpha/overview.md"), Err(PathRule::Uppercase));
         assert_eq!(rule("README.md/a.md"), Err(PathRule::Uppercase));
-        assert_eq!(rule("readme.MD"), Err(PathRule::Uppercase));
+        assert_eq!(rule("notes.MD"), Err(PathRule::Uppercase));
     }
 
     #[test]
@@ -202,6 +202,46 @@ mod tests {
     fn path_refuses_non_markdown() {
         for p in ["a.txt", "a", "a.md.txt", "notes/a.mdx"] {
             assert_eq!(rule(p), Err(PathRule::NotMarkdown), "{p}");
+        }
+    }
+
+    /// A folder named like a note would let a file and a folder share a
+    /// path. The refusal is compared as text so the test compiles before
+    /// the rule exists.
+    #[test]
+    fn path_refuses_folder_ending_in_md() {
+        for p in [
+            "notes/a.md/b.md",
+            "a.md/b.md",
+            "x/y.md/z/w.md",
+            "readme.md/a.md",
+        ] {
+            assert_eq!(format!("{:?}", rule(p)), "Err(FolderMarkdown)", "{p}");
+        }
+        for p in ["notes/a.mdx/b.md", "md/a.md", "a.md.d/b.md"] {
+            assert_eq!(rule(p), Ok(()), "{p}");
+        }
+    }
+
+    /// readme.md and README.md collide on Windows and macOS, so only the
+    /// exact name README.md is a router name.
+    #[test]
+    fn path_refuses_readme_in_other_case() {
+        for p in [
+            "readme.md",
+            "notes/readme.md",
+            "Readme.md",
+            "notes/README.MD",
+        ] {
+            assert_eq!(format!("{:?}", rule(p)), "Err(RouterName)", "{p}");
+        }
+        for p in [
+            "README.md",
+            "notes/README.md",
+            "readme-old.md",
+            "notes/readmes.md",
+        ] {
+            assert_eq!(rule(p), Ok(()), "{p}");
         }
     }
 

@@ -89,7 +89,19 @@ pub(crate) fn headings(lines: &[&str]) -> Vec<Heading> {
 
 #[cfg(test)]
 mod tests {
-    use super::{heading_level, headings};
+    use super::{Heading, heading_level, headings};
+
+    #[test]
+    fn debug_of_heading_hides_text() {
+        let h = Heading {
+            line: 7,
+            level: 2,
+            text: "## distinctive note text 3a8f".to_owned(),
+        };
+        let d = format!("{h:?}");
+        assert!(!d.contains("distinctive"), "{d}");
+        assert!(d.contains('7') && d.contains('2'), "{d}");
+    }
 
     #[test]
     fn heading_levels() {

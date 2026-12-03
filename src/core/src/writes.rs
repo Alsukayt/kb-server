@@ -519,3 +519,54 @@ pub async fn move_note<S: Storage>(
         sha,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{AppendRequest, EditRequest, MoveRequest, WriteError, WriteRequest};
+
+    const SECRET: &str = "distinctive note text 9d4b";
+
+    #[test]
+    fn debug_of_requests_hides_content() {
+        let text = format!("- {SECRET}");
+        let heading = format!("## {SECRET}");
+        let a = AppendRequest {
+            path: "notes/a.md",
+            heading: &heading,
+            text: &text,
+        };
+        let e = EditRequest {
+            path: "notes/a.md",
+            expect_sha: "0000",
+            passage: &text,
+            replacement: &heading,
+        };
+        let w = WriteRequest {
+            path: "notes/a.md",
+            content: &text,
+            expect_sha: None,
+            allow_shrink: false,
+        };
+        for d in [format!("{a:?}"), format!("{e:?}"), format!("{w:?}")] {
+            assert!(!d.contains(SECRET), "{d}");
+            assert!(d.contains("notes/a.md"), "{d}");
+        }
+        let m = MoveRequest {
+            from: "notes/a.md",
+            to: "notes/b.md",
+        };
+        assert!(format!("{m:?}").contains("notes/b.md"));
+    }
+
+    #[test]
+    fn debug_of_heading_missing_hides_headings() {
+        let e = WriteError::HeadingMissing {
+            existing: vec![format!("## {SECRET}"), "# Title".to_owned()],
+        };
+        let d = format!("{e:?}");
+        assert!(!d.contains(SECRET), "{d}");
+        assert!(d.contains('2'), "{d}");
+        // Display is the answer to the client and lists them on purpose.
+        assert!(e.to_string().contains(SECRET));
+    }
+}

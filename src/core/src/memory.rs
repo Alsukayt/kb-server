@@ -197,21 +197,20 @@ mod tests {
         }
     }
 
+    // An empty change list and a Delete of a missing file are suite tests
+    // now: storage_commit_refuses_empty_changes and
+    // storage_commit_is_all_or_nothing in crate::guard_suite.
+
     #[test]
-    fn memory_commit_is_all_or_nothing() {
+    fn debug_of_memory_store_hides_content() {
         block_on(async {
             let s = MemoryStore::new();
             let h0 = s.head().await.unwrap();
-            let bad = [
-                put("a.md", "x\n"),
-                Change::Delete {
-                    path: "missing.md".to_owned(),
-                },
-            ];
-            assert_eq!(s.commit(&h0, &bad, "m").await, Err(StorageError::NotFound));
-            assert_eq!(s.head().await.unwrap(), h0);
-            assert_eq!(s.read(&h0, "a.md").await.unwrap(), None);
-            assert_eq!(s.commit_count(), 1);
+            s.commit(&h0, &[put("a.md", "distinctive note text 77e2\n")], "m")
+                .await
+                .unwrap();
+            let d = format!("{s:?}");
+            assert!(!d.contains("distinctive"), "{d}");
         });
     }
 
@@ -236,10 +235,6 @@ mod tests {
             assert_eq!(s.read(&nope, "a.md").await, Err(StorageError::NotFound));
             assert_eq!(s.list(&h0, "nothing").await, Err(StorageError::NotFound));
             assert_eq!(s.list(&h0, "").await, Ok(vec![]));
-            assert!(matches!(
-                s.commit(&h0, &[], "m").await,
-                Err(StorageError::Adapter { .. })
-            ));
         });
     }
 }

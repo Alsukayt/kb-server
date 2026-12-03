@@ -185,7 +185,36 @@ pub trait Storage {
 
 #[cfg(test)]
 mod tests {
-    use super::BlobSha;
+    use super::{BlobSha, Change, FileAtCommit};
+
+    const SECRET: &str = "distinctive note text 5c1e";
+
+    #[test]
+    fn debug_of_file_at_commit_hides_content() {
+        let f = FileAtCommit {
+            content: format!("# Title\n\n{SECRET}\n"),
+            sha: BlobSha::of("x"),
+        };
+        let d = format!("{f:?}");
+        assert!(!d.contains(SECRET), "{d}");
+        assert!(d.contains(BlobSha::of("x").as_str()), "{d}");
+        assert!(d.contains(&f.content.len().to_string()), "{d}");
+    }
+
+    #[test]
+    fn debug_of_change_hides_content() {
+        let put = Change::Put {
+            path: "notes/a.md".to_owned(),
+            content: SECRET.to_owned(),
+        };
+        let d = format!("{put:?}");
+        assert!(!d.contains(SECRET), "{d}");
+        assert!(d.contains("notes/a.md"), "{d}");
+        let del = Change::Delete {
+            path: "notes/b.md".to_owned(),
+        };
+        assert!(format!("{del:?}").contains("notes/b.md"));
+    }
 
     // Reference values from `git hash-object --stdin`.
     #[test]

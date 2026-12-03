@@ -167,6 +167,16 @@ fresh style-clean
 run "$work/style-clean" bash scripts/docs-style.sh
 check "docs style: the clean tree passes" ok_with "docs style ok"
 
+# Release gate: a break_ feature compiles only under cargo test --lib,
+# whatever the profile and its debug assertions.
+gate='guard removal harness only'
+run "$root" cargo build -p kb-core --features break_path_length
+check "release gate: a dev build with a break_ feature fails" failed_with "$gate"
+run "$root" cargo build --release -p kb-core --features break_path_length
+check "release gate: a release build with a break_ feature fails" failed_with "$gate"
+run "$root" env CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true cargo build --release -p kb-core --features break_path_length
+check "release gate: a release build with debug assertions on fails" failed_with "$gate"
+
 # Repository settings read from the real files.
 check ".gitattributes pins guards.txt to LF" grep -Fqx "scripts/guards.txt text eol=lf" "$root/.gitattributes"
 check "ci: checkout does not persist credentials" grep -Fq "persist-credentials: false" "$root/.github/workflows/ci.yml"

@@ -212,6 +212,20 @@ Write-Output "FAILCOUNT=`$(`$global:KbStepFail)"
     Test-Case 'check.ps1: a stale exit code does not fail a later step' $stepLeak
     Test-Case 'check.ps1: a non zero native exit is FAIL and counted' $stepOk
 
+    # Release gate: a break_ feature compiles only under cargo test --lib,
+    # whatever the profile and its debug assertions.
+    $gate = 'guard removal harness only'
+    Push-Location $root
+    $o = (& cargo build -p kb-core --features break_path_length 2>&1 | ForEach-Object { "$_" }) -join "`n"; $c = $LASTEXITCODE
+    Test-Case 'release gate: a dev build with a break_ feature fails' (($c -ne 0) -and $o.Contains($gate))
+    $o = (& cargo build --release -p kb-core --features break_path_length 2>&1 | ForEach-Object { "$_" }) -join "`n"; $c = $LASTEXITCODE
+    Test-Case 'release gate: a release build with a break_ feature fails' (($c -ne 0) -and $o.Contains($gate))
+    $env:CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS = 'true'
+    $o = (& cargo build --release -p kb-core --features break_path_length 2>&1 | ForEach-Object { "$_" }) -join "`n"; $c = $LASTEXITCODE
+    Remove-Item Env:CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS
+    Test-Case 'release gate: a release build with debug assertions on fails' (($c -ne 0) -and $o.Contains($gate))
+    Pop-Location
+
     # Repository settings read from the real files.
     $attr = [System.IO.File]::ReadAllText("$root\.gitattributes")
     Test-Case '.gitattributes pins guards.txt to LF' ($attr -match '(?m)^scripts/guards\.txt text eol=lf\s*$')
