@@ -7,8 +7,8 @@
 //! full block lists it under `unreadable` with its path and a fixed reason,
 //! never content, and so do the short absolute rules on an error. Any other
 //! failure to read a rule file fails the read of the rules. The write tools
-//! refuse while the organization file is unreadable; see
-//! [`Rules::org_unreadable`]. The full block names each file and keeps the
+//! check the rule files themselves before writing; see the tools module.
+//! The full block names each file and keeps the
 //! order, under one fixed sentence ([`PRECEDENCE`]) saying that a personal
 //! rule never overrides an organization rule.
 //!
@@ -139,15 +139,6 @@ impl Rules {
             }
         }
         Ok(Self { files, unreadable })
-    }
-
-    /// True when the organization's rule file exists but cannot be read as
-    /// a file. The write tools refuse then. The caller's own preferences
-    /// being unreadable is only reported.
-    pub fn org_unreadable(&self) -> bool {
-        self.unreadable
-            .iter()
-            .any(|u| u.path == ORG_RULES || cfg!(feature = "break_writes_unreadable_any"))
     }
 
     /// The full block as JSON: the fixed sentence, then each file whole.

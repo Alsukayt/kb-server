@@ -314,6 +314,12 @@ kb-core break_absolute_unreadable writes_refuse_when_org_rules_are_a_link
 kb-core break_writes_org_unreadable writes_refuse_when_org_rules_are_a_link
 kb-core break_writes_org_unreadable rule_file_outage_fails_reads_and_writes
 kb-core break_writes_unreadable_any writes_go_out_when_own_preferences_are_a_link
+# Inbox 009: an outage on rules/org.md refuses a write too; only a missing
+# file lets writes go on. Any other failure to read the caller's own
+# preferences refuses a write.
+kb-core break_writes_org_unreadable writes_refuse_when_org_rules_read_fails
+kb-core break_writes_org_absent writes_go_out_without_org_rules
+kb-core break_writes_prefs_outage rule_file_outage_fails_reads_and_writes
 # Every adapter returns NotAFile for a read of a link or a submodule.
 kb-core break_memory_link_read memory_link_guard::storage_read_of_a_link_is_not_a_file
 kb-storage-github break_github_link_read link_guard::storage_read_of_a_link_is_not_a_file

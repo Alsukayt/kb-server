@@ -18,13 +18,16 @@
 //! at the head. kb_status is the exception: it returns no note content at
 //! all, so neither its result nor its errors carry rules.
 //!
-//! Unreadable rules: when rules/org.md exists but is a link or a
-//! submodule, the read tools still answer and report it under
-//! `unreadable`, but the four write tools refuse before any storage write,
-//! so nothing is written while the organization rules cannot be shown. A
-//! rule file that fails to read for any other reason fails every tool that
-//! needs it, writes included, again before anything is written. The
-//! caller's own preferences.md being a link is only reported.
+//! Unreadable rules: when rules/org.md exists but cannot be read, as a
+//! link, a submodule, an outage or any other read error, the four write
+//! tools refuse before any storage write with one fixed error, so nothing
+//! is written while the organization rules cannot be shown. Only a missing
+//! rules/org.md lets them go on. The read tools still answer a link and
+//! report it under `unreadable`; any other failure to read a rule file
+//! fails them as before. The caller's own preferences.md being a link is
+//! only reported; any other failure to read it refuses a write too.
+//! `rules_unavailable` on a write means only that the rules could not be
+//! read after the write had landed.
 //!
 //! Protected paths: the write tools refuse anything under `rules/` and
 //! anything under another person's `users/<folder>/`, before any storage
@@ -52,7 +55,7 @@ use crate::caller::Caller;
 use crate::commit::CommitContext;
 use crate::path::{ReadPath, ReadRule};
 use crate::router;
-use crate::rules::{AbsoluteRules, Rules};
+use crate::rules::{AbsoluteRules, ORG_RULES, Rules};
 use crate::server::ServerInfo;
 use crate::storage::{CommitId, Storage, StorageError};
 use crate::writes::{
@@ -679,19 +682,33 @@ fn refuse_protected(caller: &Caller, path: &str) -> Result<(), ToolError> {
     }
 }
 
-/// Refuses a write while the organization's rule file exists but cannot be
-/// read as a file. It reads the rules at the head, so a rule file that fails
-/// to read for any other reason fails the write too. Both happen before any
-/// storage write.
+/// Checks the rule files at the head before a write, so a refusal comes
+/// before any storage write. The organization's file: present or missing
+/// goes on; any read error (a link, a submodule, an outage) refuses with
+/// [`ToolError::OrgRulesUnreadable`]. The caller's preferences: a link is
+/// only reported later, in the response; any other read error fails the
+/// write.
 async fn refuse_unreadable_org<S: Storage>(store: &S, caller: &Caller) -> Result<(), ToolError> {
     if cfg!(feature = "break_writes_org_unreadable") {
         return Ok(());
     }
     let head = store.head().await?;
-    if Rules::read(store, &head, caller).await?.org_unreadable() {
-        return Err(ToolError::OrgRulesUnreadable);
+    match store.read(&head, ORG_RULES).await {
+        Ok(None) if cfg!(feature = "break_writes_org_absent") => {
+            return Err(ToolError::OrgRulesUnreadable);
+        }
+        Ok(_) => {}
+        Err(_) => return Err(ToolError::OrgRulesUnreadable),
     }
-    Ok(())
+    match store.read(&head, &caller.preferences_path()).await {
+        Ok(_) => Ok(()),
+        Err(StorageError::NotAFile) if cfg!(feature = "break_writes_unreadable_any") => {
+            Err(ToolError::OrgRulesUnreadable)
+        }
+        Err(StorageError::NotAFile) => Ok(()),
+        Err(_) if cfg!(feature = "break_writes_prefs_outage") => Ok(()),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// Puts the full rules block into a success response.
