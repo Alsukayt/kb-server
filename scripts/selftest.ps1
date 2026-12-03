@@ -234,6 +234,23 @@ Write-Output "FAILCOUNT=`$(`$global:KbStepFail)"
     Test-Case 'live gate: live-github with guard-removal fails to build' (($c -ne 0) -and $o.Contains('live-github and guard-removal are never on together'))
     Pop-Location
 
+    # The revoke script sends the key over https only, or over http to a
+    # loopback host. An invalid account stops the script before it reads
+    # the clipboard or sends anything, so these runs send nothing and show
+    # only which check refused first.
+    function Invoke-Revoke([string]$base) {
+        $o = (& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'scripts\revoke-grant.ps1') -Base $base -Account 'bad' 2>&1 | ForEach-Object { "$_" }) -join "`n"
+        return @{ Out = $o; Code = $LASTEXITCODE }
+    }
+    $r = Invoke-Revoke 'http://kb.example.invalid'
+    Test-Case 'revoke-grant.ps1: http to a non loopback host is refused' (($r.Code -ne 0) -and $r.Out.Contains('must use https'))
+    $r = Invoke-Revoke 'http://kb.example.invalid:443'
+    Test-Case 'revoke-grant.ps1: http with a port to a non loopback host is refused' (($r.Code -ne 0) -and $r.Out.Contains('must use https'))
+    $r = Invoke-Revoke 'http://127.0.0.1:8787'
+    Test-Case 'revoke-grant.ps1: http to a loopback host passes the base check' (($r.Code -ne 0) -and $r.Out.Contains('-Account must be') -and -not $r.Out.Contains('must use https'))
+    $r = Invoke-Revoke 'https://kb.example.invalid'
+    Test-Case 'revoke-grant.ps1: https passes the base check' (($r.Code -ne 0) -and $r.Out.Contains('-Account must be'))
+
     # Repository settings read from the real files.
     $attr = [System.IO.File]::ReadAllText("$root\.gitattributes")
     Test-Case '.gitattributes pins guards.txt to LF' ($attr -match '(?m)^scripts/guards\.txt text eol=lf\s*$')

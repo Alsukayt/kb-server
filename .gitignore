@@ -5,3 +5,9 @@ CLAUDE.md
 .claude/
 target/
 logs/
+node_modules/
+.wrangler/
+.dev.vars
+*.env.local
+src/adapters/platform/cloudflare/worker/build/
+src/adapters/platform/cloudflare/worker/dist/
