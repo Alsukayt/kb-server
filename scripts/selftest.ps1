@@ -116,6 +116,9 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
+# Other workspace crates ask kb-core for this feature, as the GitHub
+# adapter does for its tests. The fake must offer it to resolve.
+test-support = []
 g = []
 
 [dependencies]
@@ -224,6 +227,11 @@ Write-Output "FAILCOUNT=`$(`$global:KbStepFail)"
     $o = (& cargo build --release -p kb-core --features break_path_length 2>&1 | ForEach-Object { "$_" }) -join "`n"; $c = $LASTEXITCODE
     Remove-Item Env:CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS
     Test-Case 'release gate: a release build with debug assertions on fails' (($c -ne 0) -and $o.Contains($gate))
+    # Live gate: the live suite never builds with a guard removed, so
+    # cargo test --all-features cannot run it against a real repository with
+    # every guard off. --no-run builds only; nothing is sent.
+    $o = (& cargo test -p kb-storage-github --lib --no-run --features live-github,guard-removal 2>&1 | ForEach-Object { "$_" }) -join "`n"; $c = $LASTEXITCODE
+    Test-Case 'live gate: live-github with guard-removal fails to build' (($c -ne 0) -and $o.Contains('live-github and guard-removal are never on together'))
     Pop-Location
 
     # Repository settings read from the real files.

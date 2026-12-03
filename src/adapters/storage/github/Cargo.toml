@@ -6,8 +6,54 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+# Runs the guard suite against a real repository. It compiles only in this
+# crate's own unit tests, never together with guard-removal, and it also
+# needs the settings in environment variables at run time. See the module
+# live in src/live.rs.
+live-github = []
+
+# Guard removal, as in kb-core. Each break_ feature removes exactly one
+# guard of this adapter, so that scripts/remove-guards.* can check a test
+# notices. Every break_ feature has a line in scripts/guards.txt and enables
+# guard-removal, which compiles only under cfg(test).
+guard-removal = []
+break_github_first_ref_check = ["guard-removal"]
+break_github_ref_recheck = ["guard-removal"]
+break_github_patch_force = ["guard-removal"]
+break_github_patch_422 = ["guard-removal"]
+break_github_patch_refused = ["guard-removal"]
+break_github_patch_confirm = ["guard-removal"]
+break_github_empty_changes = ["guard-removal"]
+break_github_delete_check = ["guard-removal"]
+break_github_file_folder = ["guard-removal"]
+break_github_regular_file = ["guard-removal"]
+break_github_truncated = ["guard-removal"]
+break_github_blob_check = ["guard-removal"]
+break_github_size_cap_tree = ["guard-removal"]
+break_github_size_cap_blob = ["guard-removal"]
+break_github_commit_response = ["guard-removal"]
+break_github_config_check = ["guard-removal"]
+break_github_debug_redaction = ["guard-removal"]
+break_github_link_put = ["guard-removal"]
+break_github_link_delete = ["guard-removal"]
+break_github_link_under = ["guard-removal"]
+break_github_submodule_descend = ["guard-removal"]
+break_github_author_check = ["guard-removal"]
+break_github_case_check = ["guard-removal"]
+break_github_tree_sha = ["guard-removal"]
+
 [dependencies]
 kb-core.workspace = true
+# JSON request and response bodies. Plain Rust, no platform code, already
+# used by kb-core.
+serde_json = "1.0.154"
+
+[dev-dependencies]
+kb-core = { workspace = true, features = ["test-support"] }
+# Real git object shas in the simulated Git Data API. Already used by
+# kb-core.
+sha1_smol = "1.0.1"
 
 [lints]
 workspace = true
