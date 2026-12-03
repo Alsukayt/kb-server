@@ -2556,21 +2556,65 @@ fn rule_file_outage_fails_reads_and_writes() {
                 f.error
             );
         }
-        // A write never lands while a rule file cannot be read.
-        for tool in WRITE_TOOLS {
-            let s = FailOnRead {
-                inner: seeded(),
-                path,
-            };
-            let before = s.inner.commit_count();
-            let f = failed(call(&s, &writer(), tool, valid_args(tool, &overview_sha())));
-            assert!(
-                matches!(f.error, ToolError::Storage(_)),
-                "{path} {tool}: {:?}",
-                f.error
-            );
-            assert_eq!(s.inner.commit_count(), before, "{path} {tool}");
-        }
+    }
+    // A write never lands while the caller's own preferences cannot be
+    // read for a reason other than being a link.
+    for tool in WRITE_TOOLS {
+        let s = FailOnRead {
+            inner: seeded(),
+            path: PREFS_PATH,
+        };
+        let before = s.inner.commit_count();
+        let f = failed(call(&s, &writer(), tool, valid_args(tool, &overview_sha())));
+        assert!(
+            matches!(f.error, ToolError::Storage(_)),
+            "{tool}: {:?}",
+            f.error
+        );
+        assert_eq!(s.inner.commit_count(), before, "{tool}");
+    }
+}
+
+// Inbox 009 item 1: the write tools refuse whenever rules/org.md exists
+// but cannot be read, an outage included. Only a missing file lets them
+// go on.
+
+#[test]
+fn writes_refuse_when_org_rules_read_fails() {
+    for tool in WRITE_TOOLS {
+        let s = FailOnRead {
+            inner: seeded(),
+            path: ORG_PATH,
+        };
+        let before = s.inner.commit_count();
+        let f = failed(call(&s, &writer(), tool, valid_args(tool, &overview_sha())));
+        assert_eq!(f.error.to_string(), ORG_UNREADABLE, "{tool}");
+        assert_eq!(s.inner.commit_count(), before, "{tool}");
+        // The short rules cannot be read either, so the list is empty.
+        assert_eq!(
+            f.to_json(),
+            json!({
+                "error": ORG_UNREADABLE,
+                "absolute_rules": { "files": [], "left_out_lines": 0 },
+            }),
+            "{tool}"
+        );
+    }
+}
+
+#[test]
+fn writes_go_out_without_org_rules() {
+    for tool in WRITE_TOOLS {
+        let s = MemoryStore::new();
+        let files: Vec<(&str, &str)> = standard()
+            .into_iter()
+            .filter(|(p, _)| *p != ORG_PATH)
+            .collect();
+        seed_files(&s, &files);
+        let before = s.commit_count();
+        let v = ok(call(&s, &writer(), tool, valid_args(tool, &overview_sha())));
+        assert_eq!(s.commit_count(), before + 1, "{tool}");
+        assert_eq!(v["rules"], full_rules(&[(PREFS_PATH, PREFS)]), "{tool}");
     }
 }
 
