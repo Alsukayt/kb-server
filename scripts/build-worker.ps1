@@ -59,7 +59,7 @@ try {
     Invoke-Logged "cargo $($cargoArgs -join ' ')" { cargo @cargoArgs }
 } finally { Pop-Location; Remove-Item Env:\KB_BUILD_COMMIT -ErrorAction SilentlyContinue }
 
-$wasm = Join-Path $worker "target\wasm32-unknown-unknown\$Profile\kb_server_worker.wasm"
+$wasm = Join-Path $worker "target\wasm32-unknown-unknown\$Profile\kb_template_worker.wasm"
 New-Item -ItemType Directory -Force (Join-Path $out 'worker') | Out-Null
 Invoke-Logged 'wasm-bindgen (tools/wbg)' { & $wbg $wasm $out }
 

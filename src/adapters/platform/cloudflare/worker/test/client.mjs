@@ -11,7 +11,7 @@
 // file, and exits non zero on any failure. scripts/remove-worker-guards.ps1
 // reads the names of the failed sub checks.
 //
-// Env: KB_MAIN, KB_MISSING, KB_REMOTE, KB_RESULTS_FILE, KB_SERVER_WORKER_LOG,
+// Env: KB_MAIN, KB_MISSING, KB_REMOTE, KB_RESULTS_FILE, KB_TEST_WORKER_LOG,
 //      KB_SUBREQUEST_BUDGET (default 33: two thirds of the free plan's 50),
 //      KB_REVOKE_KEY, KB_WASM.
 
@@ -31,7 +31,7 @@ const REMOTE = process.env.KB_REMOTE ?? "http://127.0.0.1:8789";
 const MCP = `${BASE}/mcp`;
 const BUDGET = Number(process.env.KB_SUBREQUEST_BUDGET ?? 33);
 const RESULTS = process.env.KB_RESULTS_FILE ?? path.join(here, "..", "..", "..", "..", "..", "logs", "worker-client-results.json");
-const WORKER_LOG = process.env.KB_SERVER_WORKER_LOG ?? "";
+const WORKER_LOG = process.env.KB_TEST_WORKER_LOG ?? "";
 const REVOKE_KEY = process.env.KB_REVOKE_KEY ?? "";
 const WASM = process.env.KB_WASM ?? path.join(here, "..", "build", "worker", "index.wasm");
 const CLIENT_ID = cimdId("client");

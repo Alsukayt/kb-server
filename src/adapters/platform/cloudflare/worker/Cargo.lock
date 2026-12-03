@@ -730,7 +730,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "kb-server-worker"
+name = "kb-template-worker"
 version = "0.1.0"
 dependencies = [
  "async-trait",

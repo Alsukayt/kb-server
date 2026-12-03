@@ -155,13 +155,13 @@ try {
     $env:KB_MISSING = 'http://127.0.0.1:8788'
     $env:KB_REMOTE = 'http://127.0.0.1:8789'
     $env:KB_RESULTS_FILE = Join-Path $LogDir 'client-results.json'
-    $env:KB_SERVER_WORKER_LOG = $main.Log
+    $env:KB_TEST_WORKER_LOG = $main.Log
     $env:KB_REVOKE_KEY = $revokeKey
     if ($SubrequestBudget -gt 0) { $env:KB_SUBREQUEST_BUDGET = "$SubrequestBudget" }
     if (Test-Path $env:KB_RESULTS_FILE) { Remove-Item $env:KB_RESULTS_FILE }
     & cmd.exe /c "node test\client.mjs > `"$(Join-Path $LogDir 'client.log')`" 2>&1"
     $clientCode = $LASTEXITCODE
-    Remove-Item Env:\KB_MAIN, Env:\KB_MISSING, Env:\KB_REMOTE, Env:\KB_RESULTS_FILE, Env:\KB_SERVER_WORKER_LOG, Env:\KB_REVOKE_KEY -ErrorAction SilentlyContinue
+    Remove-Item Env:\KB_MAIN, Env:\KB_MISSING, Env:\KB_REMOTE, Env:\KB_RESULTS_FILE, Env:\KB_TEST_WORKER_LOG, Env:\KB_REVOKE_KEY -ErrorAction SilentlyContinue
     Remove-Item Env:\KB_SUBREQUEST_BUDGET -ErrorAction SilentlyContinue
     Get-Content (Join-Path $LogDir 'client.log') | Where-Object { $_ -match '^(PASS|FAIL|TOTAL|COUNTS)|^  FAIL' } | ForEach-Object { Note $_ }
 } finally {

@@ -1,5 +1,5 @@
 [package]
-name = "kb-server-worker"
+name = "kb-template-worker"
 description = "The Cloudflare Worker of the knowledge base template"
 version = "0.1.0"
 edition = "2024"
