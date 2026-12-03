@@ -445,15 +445,7 @@ fn refuses_a_personal_file_that_is_a_folder() {
 
 // ------------------------------------------------------ review round findings
 
-/// Stand ins for the failure seam. Until the seam exists they do nothing,
-/// so the tests below fail on their own assertions.
-struct Seam;
-fn fail_step(_n: usize) -> Seam {
-    Seam
-}
-fn fail_undo() -> Seam {
-    Seam
-}
+use crate::seam::{fail_step, fail_undo};
 
 /// The number of steps `apply` takes on the FLAT fixture: four moves, then
 /// the .sensitive marker, the router, the identity map and the schema file.
@@ -583,7 +575,7 @@ fn link_folder(target: &Path, link: &Path) -> bool {
     {
         Command::new("cmd")
             .args(["/c", "mklink", "/J"])
-            .arg(link)
+            .arg(link.to_string_lossy().replace('/', "\\"))
             .arg(target)
             .output()
             .map(|o| o.status.success())
@@ -672,18 +664,30 @@ fn a_moved_personal_folder_gets_a_sensitive_marker() {
         "{listed:?}"
     );
     run(&fx.opts()).expect("migration");
-    assert!(fx.dir.join("users/sample-user/personal/.sensitive").is_file());
+    assert!(
+        fx.dir
+            .join("users/sample-user/personal/.sensitive")
+            .is_file()
+    );
 }
 
 #[test]
 fn a_base_without_personal_gets_no_marker_and_an_existing_marker_stays() {
     let fx = Fx::clone(&[("preferences.md", "x\n")]);
     let listed = run(&fx.opts()).expect("migration");
-    assert!(!listed.iter().any(|a| matches!(a, Action::Create { path } if path.ends_with(".sensitive"))));
+    assert!(
+        !listed
+            .iter()
+            .any(|a| matches!(a, Action::Create { path } if path.ends_with(".sensitive")))
+    );
     assert!(!fx.dir.join("users/sample-user/personal").exists());
     let fx = Fx::clone(&[("personal/a.md", "x\n"), ("personal/.sensitive", "keep\n")]);
     let listed = run(&fx.opts()).expect("migration");
-    assert!(!listed.iter().any(|a| matches!(a, Action::Create { path } if path.ends_with(".sensitive"))));
+    assert!(
+        !listed
+            .iter()
+            .any(|a| matches!(a, Action::Create { path } if path.ends_with(".sensitive")))
+    );
     assert_eq!(fx.text("users/sample-user/personal/.sensitive"), "keep\n");
 }
 

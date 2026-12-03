@@ -312,3 +312,13 @@ kb-migrate break_migrate_dirty dry_run_still_refuses
 kb-migrate break_migrate_untracked refuses_a_file_to_move_that_git_does_not_track
 # A dry run changes nothing.
 kb-migrate break_migrate_dry_run dry_run_changes_nothing_and_lists_what_a_real_run_does
+# A folder inside another repository is refused.
+kb-migrate break_migrate_nested a_folder_inside_another_repository_is_refused
+# A users folder, a person folder or a .kb folder that is a link is refused.
+kb-migrate break_migrate_link refuses_a_users_folder_that_is_a_link
+# A personal path that is a link or the wrong kind is refused.
+kb-migrate break_migrate_wrong_kind refuses_a_personal_file_that_is_a_folder
+kb-migrate break_migrate_wrong_kind refuses_a_personal_folder_that_is_a_file
+# A failed run is undone.
+kb-migrate break_migrate_undo a_failure_on_any_step_is_undone_in_a_clone
+kb-migrate break_migrate_undo a_failure_on_any_step_is_undone_in_a_plain_folder
