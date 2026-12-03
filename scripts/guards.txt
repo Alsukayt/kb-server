@@ -181,3 +181,51 @@ kb-storage-github break_github_config_check config_refuses_bad_settings
 kb-storage-github break_github_debug_redaction debug_hides_token_and_content
 kb-storage-github break_github_debug_redaction commit_with_author_sends_it
 kb-storage-github break_github_author_check config_refuses_bad_author
+# The eight checks (kb-checks). Each removes one guard, and a positive
+# fixture test must then fail.
+kb-checks break_check_router_paths router_missing_path_fails
+kb-checks break_check_router_archive router_archive_path_warns
+kb-checks break_check_unnamed_notes unnamed_note_warns
+kb-checks break_check_updated_date stale_updated_warns
+kb-checks break_check_updated_date bad_updated_value_warns
+kb-checks break_check_frontmatter extra_frontmatter_field_warns
+kb-checks break_check_personal_links personal_link_from_shared_note_warns
+kb-checks break_check_secrets secrets_of_every_kind_fail
+kb-checks break_check_personal_data personal_data_of_every_kind_warns
+kb-checks break_check_instructions instruction_phrases_warn
+kb-checks break_exit_code run_fails_only_for_a_failing_check
+kb-checks break_secrets_archive secrets_are_checked_in_archive
+kb-checks break_archive_skip archive_is_skipped_by_checks_2_to_8
+kb-checks break_sensitive_marker sensitive_folder_is_not_checked_for_personal_data
+kb-checks break_rules_exempt rules_files_may_instruct_the_assistant
+
+# Check 6 after the review of slice 6: its own walk over every file, decoding
+# with a warning, a warning for every file it skips, credential names with
+# underscores, whole word placeholders, URL passwords holding @ or /.
+kb-checks break_check_secrets secret_in_utf16_le_file_fails
+kb-checks break_check_secrets secret_github_token_variable_fails
+kb-checks break_secret_decoding secret_in_utf16_le_file_fails
+kb-checks break_secret_decoding secret_in_latin1_file_fails
+kb-checks break_secret_scan_all_files secret_in_obsidian_json_fails
+kb-checks break_secret_scan_all_files secret_in_env_file_fails
+kb-checks break_secret_scan_all_files secret_in_yml_file_fails
+kb-checks break_secret_skip_warn non_utf8_note_is_scanned_with_a_warning
+kb-checks break_secret_skip_warn symlink_is_not_followed_and_warns
+kb-checks break_secret_skip_warn name_not_utf8_warns
+kb-checks break_secret_skip_warn deep_folder_warns
+kb-checks break_secret_skip_warn large_file_warns
+kb-checks break_secret_skip_warn binary_file_warns
+kb-checks break_credential_names secret_github_token_variable_fails
+kb-checks break_credential_names secret_private_key_variable_fails
+kb-checks break_credential_names secret_bold_token_label_fails
+kb-checks break_placeholder_whole placeholder_word_inside_a_real_value_is_found
+kb-checks break_placeholder_whole url_password_with_a_marker_word_is_found
+kb-checks break_url_password_span url_password_with_at_or_slash_is_found
+
+# Checks 1, 3 and 4 after the review: reference definitions and wikilinks
+# name notes, a byte order mark does not hide a frontmatter.
+kb-checks break_router_link_forms router_reference_definition_missing_fails
+kb-checks break_router_link_forms router_wikilink_missing_fails
+kb-checks break_router_link_forms reference_definition_names_a_note
+kb-checks break_strip_bom bom_frontmatter_extra_field_warns
+kb-checks break_strip_bom bom_frontmatter_stale_updated_warns

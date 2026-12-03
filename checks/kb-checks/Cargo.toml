@@ -1,0 +1,45 @@
+[package]
+name = "kb-checks"
+description = "The eight checks that run on a notes repository"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+# Guard removal. Each break_ feature removes exactly one guard of a check, so
+# that scripts/remove-guards.* can check a test notices. Every break_ feature
+# has a line in scripts/guards.txt and enables guard-removal. guard-removal
+# compiles only under cfg(test), that is in `cargo test -p kb-checks --lib`.
+# Never enable any of these outside the harness.
+guard-removal = []
+break_check_router_paths = ["guard-removal"]
+break_check_router_archive = ["guard-removal"]
+break_check_unnamed_notes = ["guard-removal"]
+break_check_updated_date = ["guard-removal"]
+break_check_frontmatter = ["guard-removal"]
+break_check_personal_links = ["guard-removal"]
+break_check_secrets = ["guard-removal"]
+break_check_personal_data = ["guard-removal"]
+break_check_instructions = ["guard-removal"]
+break_exit_code = ["guard-removal"]
+break_secrets_archive = ["guard-removal"]
+break_archive_skip = ["guard-removal"]
+break_sensitive_marker = ["guard-removal"]
+break_rules_exempt = ["guard-removal"]
+break_secret_decoding = ["guard-removal"]
+break_secret_scan_all_files = ["guard-removal"]
+break_secret_skip_warn = ["guard-removal"]
+break_credential_names = ["guard-removal"]
+break_placeholder_whole = ["guard-removal"]
+break_url_password_span = ["guard-removal"]
+break_strip_bom = ["guard-removal"]
+break_router_link_forms = ["guard-removal"]
+
+[dependencies]
+# Pattern matching for the secret, personal data and instruction checks.
+# Plain Rust, no network code.
+regex = "1.13"
+
+[lints]
+workspace = true

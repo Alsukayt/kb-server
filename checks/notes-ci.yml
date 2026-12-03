@@ -1,0 +1,41 @@
+# Copy this file into a notes repository as .github/workflows/notes-checks.yml.
+# It runs the eight checks on every push and on demand. The run fails only
+# when a check that fails the push has a finding (a missing router path, or a
+# secret). Warnings are printed in the log and kept in the report file.
+#
+# Before use, replace the two values in the install step:
+#   TEMPLATE_REPOSITORY  the repository that holds kb-checks
+#   TEMPLATE_REVISION    a full commit sha of a release of that repository
+name: notes-checks
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # actions/checkout v7.0.1, pinned to a full commit sha. Full history is
+      # needed because check 3 reads the date of each file's last commit.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # kb-checks needs Rust 1.100 or newer (rust-version in its Cargo.toml).
+      # The runner image ships rustup, so no third party action is needed.
+      # This installs the exact toolchain the template is tested with.
+      - name: Install the Rust toolchain
+        run: rustup toolchain install 1.100.1 --profile minimal
+      - name: Install kb-checks
+        env:
+          TEMPLATE_REPOSITORY: https://github.com/OWNER/kb-template
+          TEMPLATE_REVISION: 0000000000000000000000000000000000000000
+        run: cargo +1.100.1 install --locked --git "$TEMPLATE_REPOSITORY" --rev "$TEMPLATE_REVISION" kb-checks
+      # The report is printed in the log by this step, and kept in the file.
+      - name: Run the eight checks
+        run: kb-checks . --report notes-checks-report.txt
