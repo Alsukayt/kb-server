@@ -1,0 +1,82 @@
+[package]
+name = "kb-server-worker"
+description = "The Cloudflare Worker of the knowledge base template"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+rust-version = "1.100"
+publish = false
+
+# This crate builds for wasm32-unknown-unknown only, with
+# scripts/build-worker.ps1 (or worker-build on Linux). It has its own
+# Cargo.lock: the MCP library and workers-rs need newer versions of uuid,
+# chrono and getrandom than the workspace lock can hold, because those
+# newer versions do not build on a Windows host here (they need dlltool).
+# The workspace never builds this crate; the check scripts build it for
+# wasm32 in a step of their own. Every decision lives in the crate one
+# folder up (kb-platform-cloudflare), which is tested on the host.
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+# Guard removal for the scripted client test (scripts/remove-worker-guards.ps1).
+# Each break_ feature removes one guard that only a request to a running
+# Worker can notice. build.rs refuses any of them unless the variable
+# KB_GUARD_REMOVAL is 1, which only that script sets.
+break_settings_check = []
+break_consent_step = []
+break_state_cookie = []
+break_allowlist = []
+break_identity_map = []
+break_read_scope_tools = []
+break_mcp_token = []
+break_mcp_401_header = []
+break_unknown_path = []
+break_body_cap = []
+break_cimd_redirect = []
+break_cimd_timeout = []
+break_cimd_content_type = []
+break_cimd_failure_cache = []
+break_revoke_command = []
+
+[dependencies]
+kb-core = { path = "../../../../core" }
+kb-storage-github = { path = "../../../storage/github" }
+kb-platform-cloudflare = { path = ".." }
+oauth-provider = "=0.1.3"
+worker = "=0.8.7"
+# The MCP library. Pins workers-rs to 0.8 (inbox 005, item 4).
+turbomcp-wasm = { version = "=3.7.2", default-features = false, features = ["cloudflare"] }
+schemars = "1.2"
+wasm-bindgen = "=0.2.130"
+async-trait = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1.0.154"
+futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "wasmbind"] }
+url = "2.5"
+# Feature flags only, no patches: randomness comes from the JavaScript host.
+getrandom03 = { package = "getrandom", version = "0.3", features = ["wasm_js"] }
+getrandom04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
+uuid = { version = "1", features = ["js"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[workspace]
+
+# A faster build for the guard removal script: same code, no LTO.
+[profile.guard]
+inherits = "release"
+opt-level = 1
+lto = false
+codegen-units = 16

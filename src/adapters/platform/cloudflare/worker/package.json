@@ -1,0 +1,10 @@
+{
+  "name": "kb-server-worker",
+  "private": true,
+  "description": "Local tools for the Worker: wrangler for wrangler dev and the size check. Nothing here is deployed by a script.",
+  "type": "module",
+  "scripts": {},
+  "devDependencies": {
+    "wrangler": "4.170.0"
+  }
+}

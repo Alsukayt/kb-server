@@ -1,0 +1,194 @@
+//! The MCP endpoint: the bearer check, the body cap, the caller, and the
+//! core's tools served through turbomcp-wasm (stateless Streamable HTTP).
+
+use crate::fetch::GitHubTransport;
+use crate::json;
+use crate::login::{body_capped, notes};
+use crate::store::storage;
+use kb_core::tools::TOOLS;
+use kb_core::{Caller, Scope, ServerInfo, dispatch, tool_definitions};
+use kb_platform_cloudflare::grant::Grant;
+use kb_platform_cloudflare::limits::MAX_BODY_BYTES;
+use kb_platform_cloudflare::mcp::{self, SESSION_RANDOM_CHARS};
+use kb_platform_cloudflare::provider;
+use kb_platform_cloudflare::settings::Settings;
+use kb_storage_github::GitHubStore;
+use oauth_provider::{NoDocuments, Refusal, bearer, token};
+use schemars::{JsonSchema, Schema, SchemaGenerator};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::borrow::Cow;
+use std::rc::Rc;
+use turbomcp_wasm::wasm_server::{EndpointConfig, McpServer, ToolResult, WasmHandlerExt};
+use worker::{Env, Method, Request, RequestInit, Response, Result};
+
+/// The arguments of the tool at index N of the core's tool list: any JSON,
+/// checked by the core, with the core's input schema.
+#[derive(Deserialize)]
+#[serde(transparent)]
+struct ToolArgs<const N: usize>(Value);
+
+impl<const N: usize> JsonSchema for ToolArgs<N> {
+    fn schema_name() -> Cow<'static, str> {
+        Cow::Borrowed(TOOLS.get(N).map_or("arguments", |t| t.name))
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        let schema = TOOLS
+            .get(N)
+            .map_or(json!({"type": "object"}), |t| t.input_schema());
+        Schema::try_from(schema).unwrap_or_default()
+    }
+}
+
+struct ToolCtx {
+    store: GitHubStore<GitHubTransport>,
+    info: ServerInfo,
+    caller: Caller,
+}
+
+impl ToolCtx {
+    async fn run(&self, name: &str, args: Value) -> ToolResult {
+        match dispatch(&self.store, &self.info, &self.caller, name, &args).await {
+            Ok(v) => ToolResult::text(v.to_string()),
+            Err(f) => ToolResult::error(f.to_json().to_string()),
+        }
+    }
+}
+
+macro_rules! register {
+    ($b:ident, $listed:ident, $ctx:ident, $($n:literal),*) => {
+        $(
+            if let Some(spec) = TOOLS.get($n)
+                && $listed.contains(&spec.name)
+            {
+                let ctx = Rc::clone(&$ctx);
+                $b = $b.tool::<ToolArgs<$n>, _, _>(spec.name, spec.description, move |a: ToolArgs<$n>| {
+                    let ctx = Rc::clone(&ctx);
+                    async move { ctx.run(spec.name, a.0).await }
+                });
+            }
+        )*
+    };
+}
+
+fn server(ctx: Rc<ToolCtx>, scope: Scope) -> McpServer {
+    let shown = if cfg!(feature = "break_read_scope_tools") {
+        Scope::Write
+    } else {
+        scope
+    };
+    let listed: Vec<&str> = tool_definitions(shown).iter().map(|d| d.name).collect();
+    let mut b = McpServer::builder(provider::SERVICE_NAME, env!("CARGO_PKG_VERSION"));
+    register!(b, listed, ctx, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9);
+    b.build()
+}
+
+fn config() -> EndpointConfig {
+    EndpointConfig::default().max_body_size(MAX_BODY_BYTES)
+}
+
+/// POST /mcp.
+pub async fn serve(mut req: Request, env: &Env, s: &Settings) -> Result<Response> {
+    if req.method() == Method::Options {
+        return McpServer::builder(provider::SERVICE_NAME, "0")
+            .build()
+            .handle_worker_request_with_config(req, &config())
+            .await;
+    }
+    let resource = s.mcp_resource();
+    let p = provider::provider(s, storage(env)?, NoDocuments)
+        .map_err(|e| worker::Error::RustError(e.to_string()))?;
+    let header = req.headers().get("Authorization")?;
+    let verified = match bearer(header.as_deref()) {
+        None => Err(Refusal::Missing),
+        Some(t) => match p.verify(t, &resource).await {
+            Ok(r) => r,
+            Err(_) => Err(Refusal::Unavailable(
+                "The token could not be checked. Try again.".into(),
+            )),
+        },
+    };
+    let grant = verified
+        .ok()
+        .and_then(|v| Grant::from_token(&v.subject, &v.scopes));
+    let grant = match (grant, cfg!(feature = "break_mcp_token")) {
+        (Some(g), _) => g,
+        (None, true) => Grant {
+            account: "github:0".into(),
+            folder: "sample-user".into(),
+            scope: Scope::Write,
+        },
+        (None, false) => {
+            let refusal = match bearer(header.as_deref()) {
+                None => Refusal::Missing,
+                Some(_) => Refusal::Invalid(
+                    "The access token is unknown, expired, revoked or for another server.".into(),
+                ),
+            };
+            let (status, challenge) = provider::unauthorized(&p, &resource, &refusal);
+            let mut r = json(&json!({"error": "unauthorized"}), status)?;
+            if let Some(c) = challenge.filter(|_| !cfg!(feature = "break_mcp_401_header")) {
+                r.headers_mut().set("WWW-Authenticate", &c)?;
+            }
+            return Ok(r);
+        }
+    };
+
+    let cap = if cfg!(feature = "break_body_cap") {
+        usize::MAX / 2
+    } else {
+        MAX_BODY_BYTES
+    };
+    let Some(body) = body_capped(&mut req, cap).await? else {
+        return Response::error("Request body too large", 413);
+    };
+    let Ok(text) = String::from_utf8(body) else {
+        return Response::error("The body is not UTF-8", 400);
+    };
+    let peek: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    let initialize = peek.get("method").and_then(Value::as_str) == Some("initialize");
+    let session_header = req.headers().get("Mcp-Session-Id")?;
+    let (session, client, new_session) = if initialize {
+        let name = peek
+            .pointer("/params/clientInfo/name")
+            .and_then(Value::as_str);
+        let client = mcp::client_name(name);
+        let random = token::random_alnum(SESSION_RANDOM_CHARS);
+        let id = mcp::new_session_id(&random, &client);
+        (random, client, Some(id))
+    } else {
+        let (session, client) = mcp::session_from_header(session_header.as_deref());
+        (session, client, None)
+    };
+    let Ok(caller) = mcp::caller(&grant, &session, &client) else {
+        return Response::error("The grant's folder is not usable", 403);
+    };
+    let Some(store) = notes(s) else {
+        return Response::error("The notes repository settings are not usable", 503);
+    };
+    let info = ServerInfo {
+        build: crate::BUILD.to_owned(),
+        credential: Some(s.notes_token.clone()),
+    };
+    let ctx = Rc::new(ToolCtx {
+        store,
+        info,
+        caller,
+    });
+
+    let mut init = RequestInit::new();
+    init.with_method(Method::Post)
+        .with_headers(req.headers().clone())
+        .with_body(Some(text.into()));
+    let inner = Request::new_with_init(req.url()?.as_ref(), &init)?;
+    let mut resp = server(ctx, grant.scope)
+        .handle_worker_request_with_config(inner, &config())
+        .await?;
+    if let Some(id) = new_session
+        && resp.status_code() == 200
+    {
+        resp.headers_mut().set("Mcp-Session-Id", &id)?;
+    }
+    Ok(resp)
+}

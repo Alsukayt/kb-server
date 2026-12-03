@@ -1,0 +1,117 @@
+//! The browser binding of a sign in.
+//!
+//! `/authorize` makes a pending sign in with a random id and a random
+//! binding value. The id travels in the consent form and in the GitHub
+//! `state`; the binding value goes only into a cookie, and only its digest
+//! is stored. The consent form's answer and the GitHub callback are both
+//! refused unless the same browser sends the cookie back.
+//!
+//! The cookie is HttpOnly (no script reads it), SameSite=Lax (a cross site
+//! POST, such as a forged consent answer, does not carry it, while the
+//! top level GET of the GitHub callback does), Secure except when the
+//! server runs on a loopback address over http, scoped to the path / and
+//! short lived. Its name carries part of the pending id, so two sign ins in
+//! one browser do not overwrite each other.
+
+use crate::limits::PENDING_TTL_SECONDS;
+use oauth_provider::token;
+
+/// Characters of the pending id that go into the cookie name.
+const NAME_ID_CHARS: usize = 16;
+
+/// The cookie name for a pending sign in.
+pub fn name(pending_id: &str) -> String {
+    let id: String = pending_id
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .take(NAME_ID_CHARS)
+        .collect();
+    format!("kb_bind_{id}")
+}
+
+/// The `Set-Cookie` value that binds a pending sign in to this browser.
+pub fn set(pending_id: &str, value: &str, loopback: bool) -> String {
+    let mut c = format!(
+        "{}={value}; Path=/; Max-Age={PENDING_TTL_SECONDS}",
+        name(pending_id)
+    );
+    if !cfg!(feature = "break_cookie_flags") {
+        c.push_str("; HttpOnly; SameSite=Lax");
+        if !loopback {
+            c.push_str("; Secure");
+        }
+    }
+    c
+}
+
+/// The `Set-Cookie` value that removes the binding.
+pub fn clear(pending_id: &str, loopback: bool) -> String {
+    let secure = if loopback { "" } else { "; Secure" };
+    format!(
+        "{}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax{secure}",
+        name(pending_id)
+    )
+}
+
+/// The value of cookie `name` in a `Cookie` header.
+pub fn read<'a>(header: Option<&'a str>, name: &str) -> Option<&'a str> {
+    header?
+        .split(';')
+        .filter_map(|p| p.trim().split_once('='))
+        .find(|(k, _)| *k == name)
+        .map(|(_, v)| v.trim())
+}
+
+/// True when the request's `Cookie` header carries the binding whose
+/// digest was stored with the pending sign in.
+pub fn bound(header: Option<&str>, pending_id: &str, stored_digest: &str) -> bool {
+    if cfg!(feature = "break_cookie_binding") {
+        return true;
+    }
+    match read(header, &name(pending_id)) {
+        Some(v) if !v.is_empty() => token::digests_match(&token::digest(v), stored_digest),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cookie_header_has_flags() {
+        let c = set("Pend1ngId0123456789abcdef", "v4lue", false);
+        assert!(c.starts_with("kb_bind_Pend1ngId0123456=v4lue; "), "{c}");
+        for flag in [
+            "HttpOnly",
+            "SameSite=Lax",
+            "Secure",
+            "Path=/",
+            "Max-Age=600",
+        ] {
+            assert!(c.split("; ").any(|p| p == flag), "{flag} missing in {c}");
+        }
+        let local = set("p", "v", true);
+        assert!(
+            local.contains("HttpOnly") && local.contains("SameSite=Lax"),
+            "{local}"
+        );
+        assert!(!local.contains("Secure"), "{local}");
+        assert!(clear("p", false).contains("Max-Age=0"));
+    }
+
+    #[test]
+    fn binding_must_match() {
+        let id = "abcdefghijklmnopqrstuvwxyz012345";
+        let digest = token::digest("the-browser-value");
+        let n = name(id);
+        let good = format!("other=1; {n}=the-browser-value");
+        assert!(bound(Some(&good), id, &digest));
+        assert!(!bound(Some(&format!("{n}=another-value")), id, &digest));
+        assert!(!bound(Some("other=1"), id, &digest));
+        assert!(!bound(None, id, &digest));
+        assert!(!bound(Some(&format!("{n}=")), id, &digest));
+        let other_flow = format!("{}=the-browser-value", name("zzzzzzzzzzzzzzzzzzzz"));
+        assert!(!bound(Some(&other_flow), id, &digest));
+    }
+}

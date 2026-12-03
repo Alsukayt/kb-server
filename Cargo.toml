@@ -6,8 +6,15 @@ members = [
     "src/adapters/platform/cloudflare",
     "checks/kb-checks",
 ]
-# trial/ is a git ignored folder with its own Cargo project.
-exclude = ["trial"]
+# trial/ is a git ignored folder with its own Cargo project. The Worker
+# crate and its build tool have their own Cargo.lock files: they build for
+# wasm32 (or as a host tool) only, with newer versions than this lock can
+# hold on a Windows host. See src/adapters/platform/cloudflare/worker/.
+exclude = [
+    "trial",
+    "src/adapters/platform/cloudflare/worker",
+    "src/adapters/platform/cloudflare/tools/wbg",
+]
 
 [workspace.package]
 version = "0.1.0"

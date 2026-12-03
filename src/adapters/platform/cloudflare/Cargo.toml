@@ -6,8 +6,76 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+# This crate holds every decision of the platform adapter in plain Rust, so
+# it builds and tests on the host. The Worker itself (the Workers runtime,
+# fetch, the Durable Object, the MCP library) is the crate in worker/, which
+# has its own Cargo.lock and builds for wasm32 only. See worker/Cargo.toml.
+
+[features]
+# Guard removal, as in kb-core. Each break_ feature removes exactly one guard
+# of this crate, so that scripts/remove-guards.* can check a unit test
+# notices. Every break_ feature has a line in scripts/guards.txt and enables
+# guard-removal, which compiles only under cfg(test).
+guard-removal = []
+break_settings_required = ["guard-removal"]
+break_settings_base_url = ["guard-removal"]
+break_settings_local_switch = ["guard-removal"]
+break_settings_registration_default = ["guard-removal"]
+break_settings_allowed_ids = ["guard-removal"]
+break_provider_resources = ["guard-removal"]
+break_provider_registration = ["guard-removal"]
+break_cimd_https = ["guard-removal"]
+break_cimd_ip_literal = ["guard-removal"]
+break_cimd_private_host = ["guard-removal"]
+break_cimd_content_type = ["guard-removal"]
+break_cimd_size_cap = ["guard-removal"]
+break_cimd_local_map = ["guard-removal"]
+break_cimd_failure_cache = ["guard-removal"]
+break_store_refresh_reuse = ["guard-removal"]
+break_store_code_replay = ["guard-removal"]
+break_store_pending_once = ["guard-removal"]
+break_allowlist_id = ["guard-removal"]
+break_identity_duplicates = ["guard-removal"]
+break_identity_folder = ["guard-removal"]
+break_cookie_flags = ["guard-removal"]
+break_cookie_binding = ["guard-removal"]
+break_consent_escape = ["guard-removal"]
+break_consent_scope = ["guard-removal"]
+break_grant_subject = ["guard-removal"]
+break_grant_scope = ["guard-removal"]
+break_mcp_client_name = ["guard-removal"]
+break_mcp_session = ["guard-removal"]
+break_body_cap = ["guard-removal"]
+break_log_query = ["guard-removal"]
+break_routes_404 = ["guard-removal"]
+break_revoke_gate = ["guard-removal"]
+break_unauthorized_header = ["guard-removal"]
+break_github_user_id = ["guard-removal"]
+
 [dependencies]
 kb-core.workspace = true
+# The login server: PKCE S256 only, client ID metadata documents, resource
+# bound tokens, refresh rotation. Pinned: version 0.1 with no audit, used
+# unpatched (inbox 005).
+oauth-provider = "=0.1.3"
+async-trait = "0.1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1.0.154"
+# The identity map is TOML.
+toml = { version = "1", default-features = false, features = ["std", "serde", "parse"] }
+url = "2.5"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# Feature flags only, no patches: randomness and the clock come from the
+# JavaScript host. The cfg getrandom_backend is set in .cargo/config.toml.
+getrandom = { version = "0.3", features = ["wasm_js"] }
+chrono = { version = "0.4", default-features = false, features = ["wasmbind"] }
+
+[dev-dependencies]
+# The oauth-provider crate's own storage conformance suite.
+oauth-provider-storage-tests = "=0.1.3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 
 [lints]
 workspace = true

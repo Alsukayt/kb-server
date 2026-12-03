@@ -1,0 +1,54 @@
+# The Cloudflare Worker of the knowledge base template.
+#
+# Build first with scripts/build-worker.ps1 (Windows) or worker-build
+# (Linux); wrangler runs no build itself. docs/SETUP.md says how to fill in
+# the settings and deploy. Nothing in this repository deploys by itself.
+name = "kb-template"
+main = "build/worker/shim.mjs"
+compatibility_date = "2026-11-01"
+send_metrics = false
+
+# The login store: one Durable Object with SQLite storage.
+[[durable_objects.bindings]]
+name = "LOGIN_STORE"
+class_name = "LoginStore"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["LoginStore"]
+
+# Required secrets. wrangler deploy and wrangler versions upload fail,
+# naming the missing ones, when one of these is not set on the Worker.
+# Source: https://developers.cloudflare.com/changelog/post/2026-03-24-secrets-config-property/
+# (read on 3 December 2026). Set each with: npx wrangler secret put <NAME>
+# Under wrangler dev only these keys are read from .dev.vars or an env file.
+[secrets]
+required = ["GITHUB_CLIENT_SECRET", "NOTES_TOKEN"]
+
+# Required variables. An empty value counts as missing: the Worker then
+# answers every request with 503 and the name of the missing setting.
+# Fill them in before deploying.
+[vars]
+BASE_URL = ""
+GITHUB_CLIENT_ID = ""
+# Permanent account ids, never login names: github:<number>, comma separated.
+ALLOWED_ACCOUNTS = ""
+# owner/name of the notes repository.
+NOTES_REPOSITORY = ""
+NOTES_BRANCH = "main"
+# Optional: the author of every commit. Use GitHub's private address.
+COMMIT_AUTHOR_NAME = ""
+COMMIT_AUTHOR_EMAIL = ""
+# Optional: "on" turns dynamic client registration on. Off by default.
+DYNAMIC_REGISTRATION = ""
+
+# Workers Logs would keep every request's URL, query string included
+# (authorization codes and states travel there). The Worker writes its own
+# line per request with no query string; read it with wrangler tail.
+[observability]
+enabled = false
+
+[dev]
+ip = "127.0.0.1"
+port = 8787
+local_protocol = "http"
