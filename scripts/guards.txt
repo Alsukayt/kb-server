@@ -1,6 +1,68 @@
 # One guard per line: crate, cargo feature that removes the guard, name of the
 # test that must fail when the feature is on. Separate the three fields with
-# spaces. Blank lines and lines starting with # are ignored.
-# The harness fails when no guard is listed. The line below allows that while
-# the core has no guards yet. Slice 2 removes it.
-allow-empty
+# spaces. Blank lines and lines starting with # are ignored. A feature may
+# have several lines when several tests must each notice it.
+# A unit test in kb-core checks that every break_ feature has a line here.
+
+# The path rule.
+kb-core break_path_length path_refuses_too_long
+kb-core break_path_uppercase path_refuses_uppercase
+kb-core break_path_charset path_refuses_other_characters
+kb-core break_path_empty_segment path_refuses_empty_segment
+kb-core break_path_dot_segment path_refuses_dot_segment
+kb-core break_path_markdown path_refuses_non_markdown
+
+# Every write checks every path it touches.
+kb-core break_append_path append_checks_path
+kb-core break_edit_path edit_checks_path
+kb-core break_write_path write_checks_path
+kb-core break_move_source_path move_checks_source_path
+kb-core break_move_destination_path move_checks_destination_path
+
+# Append, edit and write refuse archive folders.
+kb-core break_append_archive append_refuses_archive
+kb-core break_edit_archive edit_refuses_archive
+kb-core break_write_archive write_refuses_archive
+
+# Append.
+kb-core break_append_missing_heading append_refuses_missing_heading
+kb-core break_append_repeated_heading append_refuses_repeated_heading
+kb-core break_append_crlf_file append_refuses_crlf_file
+kb-core break_append_crlf_text append_refuses_crlf_text
+kb-core break_append_empty_text append_refuses_empty_text
+
+# Edit.
+kb-core break_edit_missing_passage edit_refuses_missing_passage
+kb-core break_edit_repeated_passage edit_refuses_repeated_passage
+kb-core break_edit_empty_passage edit_refuses_empty_passage
+kb-core break_edit_stale_sha edit_refuses_stale_sha
+kb-core break_edit_crlf_file edit_refuses_crlf_file
+kb-core break_edit_crlf_passage edit_refuses_crlf_passage
+kb-core break_edit_crlf_replacement edit_refuses_crlf_replacement
+
+# Write.
+kb-core break_write_requires_sha write_refuses_existing_without_sha
+kb-core break_write_stale_sha write_refuses_stale_sha
+kb-core break_write_stale_sha write_refuses_sha_for_absent_file
+kb-core break_write_shrink write_refuses_shrink
+kb-core break_write_crlf write_refuses_crlf
+
+# Move.
+kb-core break_move_destination_exists move_refuses_existing_destination
+kb-core break_move_empty_source move_refuses_empty_source
+kb-core break_move_empty_source move_refuses_absent_source
+
+# A moved branch: the core never retries, the store never forces.
+kb-core break_branch_retry append_refuses_moved_branch
+kb-core break_branch_retry edit_refuses_moved_branch
+kb-core break_branch_retry write_refuses_moved_branch
+kb-core break_branch_retry move_refuses_moved_branch
+kb-core break_memory_branch_check storage_commit_refuses_stale_parent
+kb-core break_memory_branch_check write_refuses_moved_branch
+
+# The commit context and message.
+kb-core break_commit_reason_required every_write_refuses_empty_reason
+kb-core break_commit_client_required every_write_refuses_empty_client
+kb-core break_commit_session_required every_write_refuses_empty_session
+kb-core break_commit_control_chars every_write_refuses_control_characters
+kb-core break_commit_message_fields commit_message_holds_client_session_reason

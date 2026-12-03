@@ -220,7 +220,7 @@ Write-Output "FAILCOUNT=`$(`$global:KbStepFail)"
     Test-Case 'ci: job has a timeout of 30 minutes' $ci.Contains('timeout-minutes: 30')
     Test-Case 'ci: runs on push to main and on pull_request only' ($ci -match '(?s)push:\s*\r?\n\s+branches:\s*\[?\s*main\s*\]?\s*\r?\n\s+pull_request:')
     $gt = [System.IO.File]::ReadAllText("$root\scripts\guards.txt")
-    Test-Case 'guards.txt holds allow-empty' ($gt -match '(?m)^allow-empty\s*$')
+    Test-Case 'guards.txt lists guards and has no allow-empty line' (($gt -notmatch '(?m)^\s*allow-empty\s*$') -and ($gt -match '(?m)^kb-core break_'))
 }
 finally {
     Remove-Item -Recurse -Force -LiteralPath $work -ErrorAction SilentlyContinue

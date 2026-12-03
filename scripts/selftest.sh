@@ -173,8 +173,8 @@ check "ci: checkout does not persist credentials" grep -Fq "persist-credentials:
 check "ci: job has a timeout of 30 minutes" grep -Fq "timeout-minutes: 30" "$root/.github/workflows/ci.yml"
 ci_main() { tr -d '\r' < "$root/.github/workflows/ci.yml" | grep -Pzoq 'push:\n\s+branches:\s*\[?\s*main\s*\]?\n\s+pull_request:'; }
 check "ci: runs on push to main and on pull_request only" ci_main
-guards_allow() { grep -Fqx "allow-empty" "$root/scripts/guards.txt"; }
-check "guards.txt holds allow-empty" guards_allow
+guards_real() { ! grep -Eq '^[[:space:]]*allow-empty[[:space:]]*$' "$root/scripts/guards.txt" && grep -Eq '^kb-core break_' "$root/scripts/guards.txt"; }
+check "guards.txt lists guards and has no allow-empty line" guards_real
 
 echo "self test: $pass passed, $failn failed"
 [ "$failn" -eq 0 ]

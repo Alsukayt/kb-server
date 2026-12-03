@@ -1,0 +1,521 @@
+//! The four write operations: append, edit, write and move.
+//!
+//! Each one resolves the head commit, reads what it needs at that commit,
+//! applies its guards, and commits through [`crate::commit`] with that head as
+//! the expected parent. When another commit lands in between, the storage
+//! refuses and the operation returns [`WriteError::BranchMoved`].
+//!
+//! Every path goes through [`NotePath::parse`]. Append, edit and write refuse
+//! a path inside an `archive` folder. Move may go into or out of one.
+//! Content holding a carriage return is refused wherever the guards look at
+//! it, so a file never mixes line endings.
+
+use crate::commit::{self, Action, CommitContext, ContextField};
+use crate::markdown;
+use crate::path::{NotePath, PathRule};
+use crate::storage::{BlobSha, Change, CommitId, Storage, StorageError};
+use std::fmt;
+
+/// Where a carriage return was found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CrIn {
+    /// In the file as stored.
+    File,
+    /// In the text to append.
+    Text,
+    /// In the content to write.
+    Content,
+    /// In the passage to replace.
+    Passage,
+    /// In the replacement.
+    Replacement,
+}
+
+impl fmt::Display for CrIn {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            CrIn::File => "the file",
+            CrIn::Text => "the text",
+            CrIn::Content => "the content",
+            CrIn::Passage => "the passage",
+            CrIn::Replacement => "the replacement",
+        })
+    }
+}
+
+/// A refused or failed write. Messages never quote note content, except the
+/// list of existing headings when a heading is missing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WriteError {
+    /// A path broke the path rule.
+    InvalidPath(PathRule),
+    /// Append, edit and write refuse a path inside an archive folder.
+    Archive,
+    /// The file to append to or edit does not exist.
+    NotFound,
+    /// No heading matches. Lists the headings the file has.
+    HeadingMissing {
+        /// Every heading of the file, in order.
+        existing: Vec<String>,
+    },
+    /// The heading appears more than once.
+    HeadingRepeated {
+        /// How many times.
+        count: usize,
+    },
+    /// The text to append is empty or only whitespace.
+    EmptyText,
+    /// The passage to replace is not in the file.
+    PassageMissing,
+    /// The passage appears more than once, overlaps counted.
+    PassageRepeated {
+        /// How many times.
+        count: usize,
+    },
+    /// The passage to replace is empty.
+    EmptyPassage,
+    /// The file's blob sha is not the expected one.
+    StaleSha,
+    /// Replacing an existing file needs its expected sha.
+    ShaRequired,
+    /// The new content is under half the old length.
+    Shrink {
+        /// Old length in bytes.
+        old_bytes: usize,
+        /// New length in bytes.
+        new_bytes: usize,
+    },
+    /// A carriage return was found.
+    CarriageReturn(CrIn),
+    /// The move destination exists.
+    DestinationExists,
+    /// The move source does not exist, is empty or holds only whitespace.
+    SourceEmpty,
+    /// A commit context field is empty.
+    MissingContext(ContextField),
+    /// A commit context field holds a control character.
+    ContextControlChar(ContextField),
+    /// The branch moved between the read and the commit. Nothing was
+    /// written.
+    BranchMoved,
+    /// The storage failed.
+    Storage(StorageError),
+}
+
+impl fmt::Display for WriteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            WriteError::InvalidPath(rule) => write!(f, "path refused: {rule}"),
+            WriteError::Archive => {
+                f.write_str("files in an archive folder can only be moved, not changed")
+            }
+            WriteError::NotFound => f.write_str("the file does not exist"),
+            WriteError::HeadingMissing { existing } if existing.is_empty() => {
+                f.write_str("heading not found; the file has no headings")
+            }
+            WriteError::HeadingMissing { existing } => {
+                write!(
+                    f,
+                    "heading not found; the file has: {}",
+                    existing.join(" | ")
+                )
+            }
+            WriteError::HeadingRepeated { count } => {
+                write!(f, "the heading appears {count} times; it must appear once")
+            }
+            WriteError::EmptyText => f.write_str("the text to append is empty"),
+            WriteError::PassageMissing => f.write_str("the passage was found 0 times"),
+            WriteError::PassageRepeated { count } => {
+                write!(
+                    f,
+                    "the passage was found {count} times; it must appear once"
+                )
+            }
+            WriteError::EmptyPassage => f.write_str("the passage to replace is empty"),
+            WriteError::StaleSha => {
+                f.write_str("the file changed since it was read; read it again")
+            }
+            WriteError::ShaRequired => {
+                f.write_str("the file exists; replacing it needs its expected sha")
+            }
+            WriteError::Shrink {
+                old_bytes,
+                new_bytes,
+            } => write!(
+                f,
+                "the new content ({new_bytes} bytes) is under half the old ({old_bytes} bytes); set allow_shrink to replace it"
+            ),
+            WriteError::CarriageReturn(place) => {
+                write!(f, "{place} holds Windows line endings; only LF is accepted")
+            }
+            WriteError::DestinationExists => f.write_str("the destination exists"),
+            WriteError::SourceEmpty => f.write_str("the source is missing or empty"),
+            WriteError::MissingContext(field) => write!(f, "the commit {field} is empty"),
+            WriteError::ContextControlChar(field) => {
+                write!(f, "the commit {field} must be one line")
+            }
+            WriteError::BranchMoved => {
+                f.write_str("another change landed first; nothing was written; read again")
+            }
+            WriteError::Storage(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for WriteError {}
+
+impl From<StorageError> for WriteError {
+    fn from(e: StorageError) -> Self {
+        match e {
+            StorageError::BranchMoved => WriteError::BranchMoved,
+            other => WriteError::Storage(other),
+        }
+    }
+}
+
+/// What a successful write produced.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WriteOutcome {
+    /// The new commit.
+    pub commit: CommitId,
+    /// The file written: the path, or the destination of a move.
+    pub path: String,
+    /// The git blob sha of that file at the new commit.
+    pub sha: BlobSha,
+}
+
+/// Adds text at the end of a named section.
+#[derive(Clone, Copy, Debug)]
+pub struct AppendRequest<'a> {
+    /// The file.
+    pub path: &'a str,
+    /// The whole heading line, for example `## Decisions`.
+    pub heading: &'a str,
+    /// The text. It goes on the line after the last non blank line of the
+    /// section. Start it with an empty line to begin a new paragraph.
+    pub text: &'a str,
+}
+
+/// Replaces one exact passage.
+#[derive(Clone, Copy, Debug)]
+pub struct EditRequest<'a> {
+    /// The file.
+    pub path: &'a str,
+    /// The blob sha the caller read. Required.
+    pub expect_sha: &'a str,
+    /// The passage to replace. It must appear exactly once.
+    pub passage: &'a str,
+    /// What replaces it.
+    pub replacement: &'a str,
+}
+
+/// Creates or replaces a whole file.
+#[derive(Clone, Copy, Debug)]
+pub struct WriteRequest<'a> {
+    /// The file.
+    pub path: &'a str,
+    /// The whole new content.
+    pub content: &'a str,
+    /// The blob sha the caller read. Required when the file exists. When it
+    /// is given and the file does not exist, the write is refused as stale.
+    pub expect_sha: Option<&'a str>,
+    /// Allows a result under half the old length.
+    pub allow_shrink: bool,
+}
+
+/// Renames a file in one commit.
+#[derive(Clone, Copy, Debug)]
+pub struct MoveRequest<'a> {
+    /// The file to move.
+    pub from: &'a str,
+    /// The new path. It must not exist.
+    pub to: &'a str,
+}
+
+fn note_path(path: &str, check_off: bool) -> Result<NotePath, WriteError> {
+    match NotePath::parse(path) {
+        Ok(p) => Ok(p),
+        // Only taken when a break_ feature removes this path check.
+        Err(_) if check_off => Ok(NotePath::unchecked(path)),
+        Err(rule) => Err(WriteError::InvalidPath(rule)),
+    }
+}
+
+fn refuse_cr(s: &str, place: CrIn, check_off: bool) -> Result<(), WriteError> {
+    if s.contains('\r') && !check_off {
+        return Err(WriteError::CarriageReturn(place));
+    }
+    Ok(())
+}
+
+/// Counts occurrences of `needle` in `hay`, overlapping ones included, and
+/// returns the byte offset of the first.
+fn occurrences(hay: &str, needle: &str) -> (usize, Option<usize>) {
+    if needle.is_empty() {
+        return (hay.chars().count() + 1, Some(0));
+    }
+    let step = needle.chars().next().map_or(1, char::len_utf8);
+    let mut count = 0;
+    let mut first = None;
+    let mut from = 0;
+    while let Some(p) = hay[from..].find(needle) {
+        count += 1;
+        first.get_or_insert(from + p);
+        from += p + step;
+    }
+    (count, first)
+}
+
+/// Adds text at the end of a named section.
+pub async fn append<S: Storage>(
+    store: &S,
+    ctx: &CommitContext,
+    req: AppendRequest<'_>,
+) -> Result<WriteOutcome, WriteError> {
+    let path = note_path(req.path, cfg!(feature = "break_append_path"))?;
+    if path.is_in_archive() && !cfg!(feature = "break_append_archive") {
+        return Err(WriteError::Archive);
+    }
+    refuse_cr(
+        req.text,
+        CrIn::Text,
+        cfg!(feature = "break_append_crlf_text"),
+    )?;
+    let text = req.text.trim_end();
+    if text.trim().is_empty() && !cfg!(feature = "break_append_empty_text") {
+        return Err(WriteError::EmptyText);
+    }
+    let head = store.head().await?;
+    let file = store
+        .read(&head, path.as_str())
+        .await?
+        .ok_or(WriteError::NotFound)?;
+    refuse_cr(
+        &file.content,
+        CrIn::File,
+        cfg!(feature = "break_append_crlf_file"),
+    )?;
+
+    let body = file.content.strip_suffix('\n').unwrap_or(&file.content);
+    let lines: Vec<&str> = body.split('\n').collect();
+    let headings = markdown::headings(&lines);
+    let wanted = req.heading.trim();
+    let found: Vec<&markdown::Heading> = headings.iter().filter(|h| h.text == wanted).collect();
+    let target = match found.as_slice() {
+        [] if !cfg!(feature = "break_append_missing_heading") => {
+            return Err(WriteError::HeadingMissing {
+                existing: headings.iter().map(|h| h.text.clone()).collect(),
+            });
+        }
+        [] => None,
+        [one] => Some(*one),
+        many if !cfg!(feature = "break_append_repeated_heading") => {
+            return Err(WriteError::HeadingRepeated { count: many.len() });
+        }
+        many => Some(many[0]),
+    };
+
+    let (start, end) = match target {
+        Some(h) => {
+            let end = headings
+                .iter()
+                .find(|n| n.line > h.line && n.level <= h.level)
+                .map_or(lines.len(), |n| n.line);
+            (h.line, end)
+        }
+        None => (lines.len().saturating_sub(1), lines.len()),
+    };
+    let mut insert = end;
+    while insert > start + 1 && lines[insert - 1].trim().is_empty() {
+        insert -= 1;
+    }
+    let mut out: Vec<&str> = Vec::with_capacity(lines.len() + 4);
+    out.extend_from_slice(&lines[..insert]);
+    if insert == start + 1 && target.is_some() {
+        out.push("");
+    }
+    out.extend(text.split('\n'));
+    if insert == end && end < lines.len() {
+        out.push("");
+    }
+    out.extend_from_slice(&lines[insert..]);
+    let content = out.join("\n") + "\n";
+
+    let sha = BlobSha::of(&content);
+    let changes = vec![Change::Put {
+        path: path.as_str().to_owned(),
+        content,
+    }];
+    let commit = commit::commit(store, &head, Action::Append(path.as_str()), changes, ctx).await?;
+    Ok(WriteOutcome {
+        commit,
+        path: path.as_str().to_owned(),
+        sha,
+    })
+}
+
+/// Replaces one exact passage.
+pub async fn edit<S: Storage>(
+    store: &S,
+    ctx: &CommitContext,
+    req: EditRequest<'_>,
+) -> Result<WriteOutcome, WriteError> {
+    let path = note_path(req.path, cfg!(feature = "break_edit_path"))?;
+    if path.is_in_archive() && !cfg!(feature = "break_edit_archive") {
+        return Err(WriteError::Archive);
+    }
+    refuse_cr(
+        req.passage,
+        CrIn::Passage,
+        cfg!(feature = "break_edit_crlf_passage"),
+    )?;
+    refuse_cr(
+        req.replacement,
+        CrIn::Replacement,
+        cfg!(feature = "break_edit_crlf_replacement"),
+    )?;
+    if req.passage.is_empty() && !cfg!(feature = "break_edit_empty_passage") {
+        return Err(WriteError::EmptyPassage);
+    }
+    let head = store.head().await?;
+    let file = store
+        .read(&head, path.as_str())
+        .await?
+        .ok_or(WriteError::NotFound)?;
+    if file.sha.as_str() != req.expect_sha && !cfg!(feature = "break_edit_stale_sha") {
+        return Err(WriteError::StaleSha);
+    }
+    refuse_cr(
+        &file.content,
+        CrIn::File,
+        cfg!(feature = "break_edit_crlf_file"),
+    )?;
+    let (count, first) = occurrences(&file.content, req.passage);
+    let at = match (count, first) {
+        (0, _) if !cfg!(feature = "break_edit_missing_passage") => {
+            return Err(WriteError::PassageMissing);
+        }
+        (1, Some(at)) => Some(at),
+        (n, _) if n > 1 && !cfg!(feature = "break_edit_repeated_passage") => {
+            return Err(WriteError::PassageRepeated { count: n });
+        }
+        (_, at) => at,
+    };
+    let content = match at {
+        Some(at) => format!(
+            "{}{}{}",
+            &file.content[..at],
+            req.replacement,
+            &file.content[at + req.passage.len()..]
+        ),
+        None => file.content.clone(),
+    };
+
+    let sha = BlobSha::of(&content);
+    let changes = vec![Change::Put {
+        path: path.as_str().to_owned(),
+        content,
+    }];
+    let commit = commit::commit(store, &head, Action::Edit(path.as_str()), changes, ctx).await?;
+    Ok(WriteOutcome {
+        commit,
+        path: path.as_str().to_owned(),
+        sha,
+    })
+}
+
+/// Creates or replaces a whole file.
+pub async fn write<S: Storage>(
+    store: &S,
+    ctx: &CommitContext,
+    req: WriteRequest<'_>,
+) -> Result<WriteOutcome, WriteError> {
+    let path = note_path(req.path, cfg!(feature = "break_write_path"))?;
+    if path.is_in_archive() && !cfg!(feature = "break_write_archive") {
+        return Err(WriteError::Archive);
+    }
+    refuse_cr(
+        req.content,
+        CrIn::Content,
+        cfg!(feature = "break_write_crlf"),
+    )?;
+    let head = store.head().await?;
+    let current = store.read(&head, path.as_str()).await?;
+    let stale_off = cfg!(feature = "break_write_stale_sha");
+    match (&current, req.expect_sha) {
+        (Some(_), None) if !cfg!(feature = "break_write_requires_sha") => {
+            return Err(WriteError::ShaRequired);
+        }
+        (Some(file), Some(expect)) if file.sha.as_str() != expect && !stale_off => {
+            return Err(WriteError::StaleSha);
+        }
+        (None, Some(_)) if !stale_off => return Err(WriteError::StaleSha),
+        _ => {}
+    }
+    if let Some(file) = &current {
+        let old_bytes = file.content.len();
+        let new_bytes = req.content.len();
+        if new_bytes * 2 < old_bytes && !req.allow_shrink && !cfg!(feature = "break_write_shrink") {
+            return Err(WriteError::Shrink {
+                old_bytes,
+                new_bytes,
+            });
+        }
+    }
+
+    let sha = BlobSha::of(req.content);
+    let changes = vec![Change::Put {
+        path: path.as_str().to_owned(),
+        content: req.content.to_owned(),
+    }];
+    let commit = commit::commit(store, &head, Action::Write(path.as_str()), changes, ctx).await?;
+    Ok(WriteOutcome {
+        commit,
+        path: path.as_str().to_owned(),
+        sha,
+    })
+}
+
+/// Renames a file in one commit.
+pub async fn move_note<S: Storage>(
+    store: &S,
+    ctx: &CommitContext,
+    req: MoveRequest<'_>,
+) -> Result<WriteOutcome, WriteError> {
+    let from = note_path(req.from, cfg!(feature = "break_move_source_path"))?;
+    let to = note_path(req.to, cfg!(feature = "break_move_destination_path"))?;
+    let head = store.head().await?;
+    let source = store.read(&head, from.as_str()).await?;
+    let content = match source {
+        Some(f) if !f.content.trim().is_empty() => f.content,
+        _ if !cfg!(feature = "break_move_empty_source") => return Err(WriteError::SourceEmpty),
+        Some(f) => f.content,
+        None => String::new(),
+    };
+    if store.read(&head, to.as_str()).await?.is_some()
+        && !cfg!(feature = "break_move_destination_exists")
+    {
+        return Err(WriteError::DestinationExists);
+    }
+
+    let sha = BlobSha::of(&content);
+    let changes = vec![
+        Change::Put {
+            path: to.as_str().to_owned(),
+            content,
+        },
+        Change::Delete {
+            path: from.as_str().to_owned(),
+        },
+    ];
+    let action = Action::Move {
+        from: from.as_str(),
+        to: to.as_str(),
+    };
+    let commit = commit::commit(store, &head, action, changes, ctx).await?;
+    Ok(WriteOutcome {
+        commit,
+        path: to.as_str().to_owned(),
+        sha,
+    })
+}

@@ -1,13 +1,105 @@
 //! Platform independent core of the knowledge base template.
 //!
 //! Routing, rules injection, the seven tools, the write guards and the login
-//! logic will live here. This crate never depends on a platform or provider
+//! logic live here. This crate never depends on a platform or provider
 //! library. `scripts/check.ps1` fails if one appears in its dependency tree.
+//!
+//! The write path: the four writes in [`writes`] apply their guards and go
+//! through the one commit function in [`commit`], which talks to a
+//! [`storage::Storage`] adapter.
 
+#[cfg(all(feature = "guard-removal", not(debug_assertions)))]
+compile_error!(
+    "a break_ feature removes a write guard. It is for the guard removal harness only, never for a release build."
+);
+
+pub mod commit;
+pub(crate) mod markdown;
+pub mod path;
+pub mod storage;
+pub mod writes;
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod guard_suite;
+#[cfg(any(test, feature = "test-support"))]
+pub mod memory;
+
+pub use commit::{CommitContext, ContextField};
+pub use path::{NotePath, PathRule};
+pub use storage::{
+    BlobSha, Change, CommitId, Entry, EntryKind, FileAtCommit, Storage, StorageError,
+};
+pub use writes::{
+    AppendRequest, CrIn, EditRequest, MoveRequest, WriteError, WriteOutcome, WriteRequest, append,
+    edit, move_note, write,
+};
+
+/// The guard suite, run on the in memory store.
 #[cfg(test)]
-mod tests {
+mod memory_guard_suite {
+    crate::guard_suite!(|_test: &str| crate::memory::MemoryStore::new());
+}
+
+/// Keeps the guard list, the features and the suite macro in step.
+#[cfg(test)]
+mod consistency {
+    use std::collections::BTreeSet;
+
+    const CARGO: &str = include_str!("../Cargo.toml");
+    const GUARDS: &str = include_str!("../../../scripts/guards.txt");
+    const SUITE: &str = include_str!("guard_suite.rs");
+
+    fn break_features() -> BTreeSet<&'static str> {
+        CARGO
+            .lines()
+            .filter(|l| l.starts_with("break_"))
+            .map(|l| l.split([' ', '=']).next().unwrap_or(""))
+            .collect()
+    }
+
+    fn guard_lines() -> Vec<Vec<&'static str>> {
+        GUARDS
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(|l| l.split_whitespace().collect())
+            .collect()
+    }
+
     #[test]
-    fn scaffold_runs() {
-        assert_eq!(2 + 2, 4);
+    fn every_break_feature_is_listed_in_guards_txt() {
+        let listed: BTreeSet<&str> = guard_lines()
+            .iter()
+            .filter(|f| f.first() == Some(&"kb-core"))
+            .filter_map(|f| f.get(1).copied())
+            .collect();
+        assert_eq!(break_features(), listed);
+        assert!(!GUARDS.lines().any(|l| l.trim() == "allow-empty"));
+    }
+
+    #[test]
+    fn every_break_feature_enables_guard_removal() {
+        for line in CARGO.lines().filter(|l| l.starts_with("break_")) {
+            assert!(line.ends_with("= [\"guard-removal\"]"), "{line}");
+        }
+    }
+
+    #[test]
+    fn suite_macro_lists_every_suite_test() {
+        let defined: BTreeSet<&str> = SUITE
+            .lines()
+            .filter_map(|l| l.strip_prefix("pub async fn "))
+            .filter_map(|l| l.split('<').next())
+            .collect();
+        let start = SUITE.find("__guard_suite_tests!($make;").expect("macro");
+        let end = start + SUITE[start..].find(");").expect("macro end");
+        let listed: BTreeSet<&str> = SUITE[start..end]
+            .lines()
+            .skip(1)
+            .map(|l| l.trim().trim_end_matches(','))
+            .filter(|l| !l.is_empty())
+            .collect();
+        assert!(defined.len() > 40, "{}", defined.len());
+        assert_eq!(defined, listed);
     }
 }

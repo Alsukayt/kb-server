@@ -1,0 +1,206 @@
+//! The storage interface every storage adapter implements.
+//!
+//! It is the Storage row of the table in docs/ARCHITECTURE.md, "Adapters":
+//! resolve the head commit, read a file at a commit with its blob sha, list a
+//! folder, and commit several file changes at once, refusing when the branch
+//! moved.
+//!
+//! The methods are async without a `Send` bound, because futures on
+//! Cloudflare Workers are not `Send`.
+
+use std::fmt;
+
+/// A commit id as the storage reports it. For git, the commit sha.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CommitId(String);
+
+impl CommitId {
+    /// Wraps an id reported by the storage.
+    pub fn new(id: impl Into<String>) -> Self {
+        Self(id.into())
+    }
+
+    /// The id as text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for CommitId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// The git blob sha of a file's content: lowercase hex sha1 of
+/// `blob <length in bytes>\0<content>`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct BlobSha(String);
+
+impl BlobSha {
+    /// Wraps a sha reported by the storage or sent by a client.
+    pub fn new(sha: impl Into<String>) -> Self {
+        Self(sha.into())
+    }
+
+    /// Computes the git blob sha of `content`, the same value git and GitHub
+    /// report for a file holding exactly these bytes.
+    pub fn of(content: &str) -> Self {
+        let mut h = sha1_smol::Sha1::new();
+        h.update(format!("blob {}\0", content.len()).as_bytes());
+        h.update(content.as_bytes());
+        Self(h.digest().to_string())
+    }
+
+    /// The sha as text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for BlobSha {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// A file read at one commit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileAtCommit {
+    /// The whole content.
+    pub content: String,
+    /// The git blob sha of that content.
+    pub sha: BlobSha,
+}
+
+/// The kind of a folder entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum EntryKind {
+    /// A file.
+    File,
+    /// A folder.
+    Folder,
+}
+
+/// One entry of a folder listing: its name inside the folder, not its path.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Entry {
+    /// The name inside the folder.
+    pub name: String,
+    /// File or folder.
+    pub kind: EntryKind,
+}
+
+/// One file change inside a commit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// Creates the file or replaces its whole content.
+    Put {
+        /// Path from the repository root, no leading slash.
+        path: String,
+        /// The new content.
+        content: String,
+    },
+    /// Deletes the file. Deleting a file that does not exist fails the
+    /// whole commit.
+    Delete {
+        /// Path from the repository root, no leading slash.
+        path: String,
+    },
+}
+
+impl Change {
+    /// The path the change touches.
+    pub fn path(&self) -> &str {
+        match self {
+            Change::Put { path, .. } | Change::Delete { path } => path,
+        }
+    }
+}
+
+/// A storage failure. It never carries note content or credentials: the
+/// adapter error holds only a fixed text chosen in the adapter's code and an
+/// optional status code.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StorageError {
+    /// The branch head is no longer the expected parent. Nothing was
+    /// committed.
+    BranchMoved,
+    /// The commit, folder or file named does not exist.
+    NotFound,
+    /// Any other failure of the adapter.
+    Adapter {
+        /// A fixed description, written in the adapter's source.
+        what: &'static str,
+        /// A status code from the provider, when there is one.
+        status: Option<u16>,
+    },
+}
+
+impl fmt::Display for StorageError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            StorageError::BranchMoved => f.write_str("the branch moved since it was read"),
+            StorageError::NotFound => f.write_str("not found in storage"),
+            StorageError::Adapter {
+                what,
+                status: Some(s),
+            } => write!(f, "storage failed: {what} (status {s})"),
+            StorageError::Adapter { what, status: None } => write!(f, "storage failed: {what}"),
+        }
+    }
+}
+
+impl std::error::Error for StorageError {}
+
+/// The interface between the core and a storage provider.
+///
+/// Every implementation must pass the guard suite in
+/// [`crate::guard_suite`] unchanged.
+// Futures on Cloudflare Workers are not Send, so the trait states no Send
+// bound. That is what the async_fn_in_trait lint warns about.
+#[allow(async_fn_in_trait)]
+pub trait Storage {
+    /// The commit the branch points at now.
+    async fn head(&self) -> Result<CommitId, StorageError>;
+
+    /// One file at a commit, or `None` when the file does not exist there.
+    /// `NotFound` means the commit does not exist.
+    async fn read(&self, at: &CommitId, path: &str) -> Result<Option<FileAtCommit>, StorageError>;
+
+    /// The entries directly inside `folder` at a commit, sorted by name.
+    /// The root folder is `""`. `NotFound` when the folder does not exist.
+    async fn list(&self, at: &CommitId, folder: &str) -> Result<Vec<Entry>, StorageError>;
+
+    /// Commits all `changes` at once on top of `parent` and moves the branch
+    /// to the new commit. Refuses with `BranchMoved`, committing nothing,
+    /// when the branch head is not `parent`. Never forces the branch.
+    async fn commit(
+        &self,
+        parent: &CommitId,
+        changes: &[Change],
+        message: &str,
+    ) -> Result<CommitId, StorageError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BlobSha;
+
+    // Reference values from `git hash-object --stdin`.
+    #[test]
+    fn blob_sha_matches_git() {
+        assert_eq!(
+            BlobSha::of("").as_str(),
+            "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+        );
+        assert_eq!(
+            BlobSha::of("hello\n").as_str(),
+            "ce013625030ba8dba906f756967f9e9ca394464a"
+        );
+        assert_eq!(
+            BlobSha::of("# Title\n\n## Decisions\n").as_str(),
+            "e35127d764d33943f08808954630502e48f08564"
+        );
+    }
+}

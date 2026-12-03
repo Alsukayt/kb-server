@@ -7,10 +7,61 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
-# Used only by scripts/guards.txt entries. A guard feature removes one guard.
-# Never enable a feature from this list in a release build.
+# Exposes the in memory store and the guard suite to the tests of other
+# crates. A storage adapter adds kb-core with this feature as a dev
+# dependency and runs `kb_core::guard_suite!`.
+test-support = []
+
+# Guard removal. Each break_ feature removes exactly one guard, so that the
+# harness scripts/remove-guards.* can check a test notices. Every break_
+# feature has a line in scripts/guards.txt and enables guard-removal. A build
+# with guard-removal and without debug assertions (a release build) refuses
+# to compile. Never enable any of these outside the harness.
+guard-removal = []
+break_path_length = ["guard-removal"]
+break_path_uppercase = ["guard-removal"]
+break_path_charset = ["guard-removal"]
+break_path_empty_segment = ["guard-removal"]
+break_path_dot_segment = ["guard-removal"]
+break_path_markdown = ["guard-removal"]
+break_append_path = ["guard-removal"]
+break_edit_path = ["guard-removal"]
+break_write_path = ["guard-removal"]
+break_move_source_path = ["guard-removal"]
+break_move_destination_path = ["guard-removal"]
+break_append_archive = ["guard-removal"]
+break_edit_archive = ["guard-removal"]
+break_write_archive = ["guard-removal"]
+break_append_missing_heading = ["guard-removal"]
+break_append_repeated_heading = ["guard-removal"]
+break_append_crlf_file = ["guard-removal"]
+break_append_crlf_text = ["guard-removal"]
+break_append_empty_text = ["guard-removal"]
+break_edit_missing_passage = ["guard-removal"]
+break_edit_repeated_passage = ["guard-removal"]
+break_edit_empty_passage = ["guard-removal"]
+break_edit_stale_sha = ["guard-removal"]
+break_edit_crlf_file = ["guard-removal"]
+break_edit_crlf_passage = ["guard-removal"]
+break_edit_crlf_replacement = ["guard-removal"]
+break_write_requires_sha = ["guard-removal"]
+break_write_stale_sha = ["guard-removal"]
+break_write_shrink = ["guard-removal"]
+break_write_crlf = ["guard-removal"]
+break_move_destination_exists = ["guard-removal"]
+break_move_empty_source = ["guard-removal"]
+break_branch_retry = ["guard-removal"]
+break_memory_branch_check = ["guard-removal"]
+break_commit_reason_required = ["guard-removal"]
+break_commit_client_required = ["guard-removal"]
+break_commit_session_required = ["guard-removal"]
+break_commit_control_chars = ["guard-removal"]
+break_commit_message_fields = ["guard-removal"]
 
 [dependencies]
+# Git blob sha1, so blob shas match what git and GitHub report. No
+# dependencies of its own.
+sha1_smol = "1.0.1"
 
 [lints]
 workspace = true
