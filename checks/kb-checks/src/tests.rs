@@ -411,7 +411,7 @@ fn fake_secrets() -> Vec<(&'static str, String)> {
         ),
         (
             "credential-assignment",
-            join(&["api", "_key = ", "Zq8wX3vB5nM2kL"]),
+            join(&["api", "_key = ", "Zq8wX3", "vB5nM2kL"]),
         ),
     ]
 }
@@ -435,7 +435,7 @@ fn placeholders_and_prose_are_not_secrets() {
     let aws_example = join(&["AKIA", "IOSFODNN7", "EXAMPLE"]);
     let text = format!(
         "password: <your password here>\n\
-         token: changeme12345\n\
+         token: changeme_123456\n\
          api_key: ${{API_KEY_VALUE1}}\n\
          {aws_example}\n\
          password: correct\n\
@@ -661,10 +661,14 @@ fn report_is_sorted_and_stable() {
 }
 
 #[test]
-fn unreadable_files_are_skipped_not_fatal() {
+fn non_utf8_note_is_scanned_with_a_warning() {
     let fx = Fx::new(&[("README.md", "- `projects/p/overview.md`\n")]);
-    fx.raw("projects/p/overview.md", &[0xff, 0xfe, 0x00, 0x9f]);
-    assert_eq!(fx.report().findings().len(), 0);
+    fx.raw("projects/p/overview.md", b"caf\xe9\n");
+    let all: Vec<String> = fx.report().render().lines().map(str::to_string).collect();
+    assert_eq!(
+        all,
+        vec![format!("6\twarn\tprojects/p/overview.md\t-\t{W_LOSSY}")]
+    );
 }
 
 #[test]
@@ -682,4 +686,507 @@ fn hidden_folders_and_symlink_free_walk() {
 #[test]
 fn a_missing_folder_is_an_error() {
     assert!(run(Path::new("this-folder-does-not-exist-kb-checks")).is_err());
+}
+
+// ---------------------------------------------------------------- review of 26ae1cc
+
+const W_UTF16: &str = "file is UTF-16 text, scanned after decoding";
+const W_LOSSY: &str = "file is not UTF-8 text, scanned after lossy decoding";
+const W_SYMLINK: &str = "symbolic link, not followed";
+const W_NAME: &str = "name is not UTF-8, not scanned";
+const W_DEPTH: &str = "folder is deeper than the walk limit, not scanned";
+const W_LARGE: &str = "file is larger than the scan limit, not scanned";
+const W_BINARY: &str = "binary file, not scanned";
+const W_BARE: &str = "name in the router is not a file at the root";
+
+fn github_token() -> String {
+    fake_secrets().remove(0).1
+}
+
+/// A value that looks random, put together at test time.
+fn val() -> String {
+    join(&["Zq8wX3", "vB5nM2kL"])
+}
+
+/// Text as UTF-16 with a byte order mark.
+fn utf16(text: &str, little: bool) -> Vec<u8> {
+    let mut out = if little {
+        vec![0xFF, 0xFE]
+    } else {
+        vec![0xFE, 0xFF]
+    };
+    for u in text.encode_utf16() {
+        let b = if little {
+            u.to_le_bytes()
+        } else {
+            u.to_be_bytes()
+        };
+        out.extend_from_slice(&b);
+    }
+    out
+}
+
+/// The line holds exactly one secret of the kind, found on line 3.
+fn assert_secret(line: &str, kind: &str) {
+    let fx = Fx::new(&[("projects/p/overview.md", &format!("# P\n\n{line}\n"))]);
+    assert_eq!(
+        fx.lines(6),
+        vec![format!(
+            "6\tfail\tprojects/p/overview.md\t3\tpossible secret, kind {kind}"
+        )],
+        "kind {kind}"
+    );
+}
+
+/// A file at the path holding a token on line 1 gives exactly one fail line.
+fn assert_secret_in(path: &str) {
+    let fx = Fx::new(&[(path, &format!("{}\n", github_token()))]);
+    assert_eq!(
+        fx.lines(6),
+        vec![format!(
+            "6\tfail\t{path}\t1\tpossible secret, kind github-token"
+        )],
+        "{path}"
+    );
+}
+
+/// Makes `link` point at the folder `target`: a junction on Windows, which
+/// needs no special right, and a symbolic link elsewhere.
+fn link_folder(target: &Path, link: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link).is_ok()
+    }
+}
+
+// Finding 1: files that are not UTF-8 are decoded and scanned, never skipped.
+
+#[test]
+fn secret_in_utf16_le_file_fails() {
+    let fx = Fx::new(&[]);
+    let text = format!("# P\n\nnote: {}\n", github_token());
+    fx.raw("projects/p/overview.md", &utf16(&text, true));
+    assert_eq!(
+        fx.lines(6),
+        vec![
+            format!("6\twarn\tprojects/p/overview.md\t-\t{W_UTF16}"),
+            "6\tfail\tprojects/p/overview.md\t3\tpossible secret, kind github-token".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn secret_in_utf16_be_file_fails() {
+    let fx = Fx::new(&[]);
+    let text = format!("# P\n\nnote: {}\n", github_token());
+    fx.raw("projects/p/overview.md", &utf16(&text, false));
+    assert_eq!(
+        fx.lines(6),
+        vec![
+            format!("6\twarn\tprojects/p/overview.md\t-\t{W_UTF16}"),
+            "6\tfail\tprojects/p/overview.md\t3\tpossible secret, kind github-token".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn secret_in_latin1_file_fails() {
+    let fx = Fx::new(&[]);
+    let mut bytes = b"# P\n\ncaf\xe9 note: ".to_vec();
+    bytes.extend_from_slice(github_token().as_bytes());
+    bytes.push(b'\n');
+    fx.raw("projects/p/overview.md", &bytes);
+    assert_eq!(
+        fx.lines(6),
+        vec![
+            format!("6\twarn\tprojects/p/overview.md\t-\t{W_LOSSY}"),
+            "6\tfail\tprojects/p/overview.md\t3\tpossible secret, kind github-token".to_string(),
+        ]
+    );
+}
+
+// Finding 2: credential names with underscores, one test per kind.
+
+#[test]
+fn secret_cloudflare_api_token_variable_fails() {
+    assert_secret(
+        &join(&["CLOUDFLARE_API", "_TOKEN=", &val()]),
+        "credential-assignment",
+    );
+}
+
+#[test]
+fn secret_github_token_variable_fails() {
+    assert_secret(
+        &join(&["GITHUB", "_TOKEN=", &val()]),
+        "credential-assignment",
+    );
+}
+
+#[test]
+fn secret_aws_secret_access_key_variable_fails() {
+    assert_secret(
+        &join(&["AWS_SECRET", "_ACCESS_KEY=", &val()]),
+        "credential-assignment",
+    );
+}
+
+#[test]
+fn secret_secret_key_variable_fails() {
+    assert_secret(&join(&["SECRET", "_KEY=", &val()]), "credential-assignment");
+}
+
+#[test]
+fn secret_db_password_variable_fails() {
+    assert_secret(
+        &join(&["DB_PASS", "WORD=", &val()]),
+        "credential-assignment",
+    );
+}
+
+#[test]
+fn secret_my_api_key_variable_fails() {
+    assert_secret(&join(&["MY_API", "_KEY=", &val()]), "credential-assignment");
+}
+
+#[test]
+fn secret_private_key_variable_fails() {
+    assert_secret(
+        &join(&["PRIVATE", "_KEY=", &val()]),
+        "credential-assignment",
+    );
+}
+
+#[test]
+fn secret_bold_token_label_fails() {
+    assert_secret(&join(&["**to", "ken**: ", &val()]), "credential-assignment");
+}
+
+#[test]
+fn secret_ghs_token_fails() {
+    assert_secret(
+        &join(&["gh", "s_", &"Ab1Cd2Ef3Gh4".repeat(3)]),
+        "github-token",
+    );
+}
+
+#[test]
+fn secret_gho_token_fails() {
+    assert_secret(
+        &join(&["gh", "o_", &"Ab1Cd2Ef3Gh4".repeat(3)]),
+        "github-token",
+    );
+}
+
+#[test]
+fn secret_ghu_token_fails() {
+    assert_secret(
+        &join(&["gh", "u_", &"Ab1Cd2Ef3Gh4".repeat(3)]),
+        "github-token",
+    );
+}
+
+#[test]
+fn secret_sk_ant_style_key_fails() {
+    assert_secret(
+        &join(&["sk", "-ant-", "api03-", &"Ab1Cd2Ef3Gh4".repeat(8)]),
+        "api-key-sk",
+    );
+}
+
+// Finding 3: check 6 reads every file, and says what it skipped.
+
+#[test]
+fn secret_in_obsidian_json_fails() {
+    assert_secret_in(".obsidian/x.json");
+}
+
+#[test]
+fn secret_in_trash_folder_fails() {
+    assert_secret_in(".trash/y.md");
+}
+
+#[test]
+fn secret_in_env_file_fails() {
+    assert_secret_in(".env");
+}
+
+#[test]
+fn secret_in_yml_file_fails() {
+    assert_secret_in("config/app.yml");
+}
+
+#[test]
+fn git_folder_is_not_scanned() {
+    let fx = Fx::new(&[(".git/config", &format!("{}\n", github_token()))]);
+    assert_eq!(fx.lines(6), Vec::<String>::new());
+}
+
+#[test]
+fn symlink_is_not_followed_and_warns() {
+    let outside = Fx::new(&[("leak.md", &format!("{}\n", github_token()))]);
+    let fx = Fx::new(&[("a.md", "x\n")]);
+    let link = fx.dir.join("linked");
+    assert!(
+        link_folder(&outside.dir, &link),
+        "the test could not make a link"
+    );
+    let got = fx.lines(6);
+    let _ = fs::remove_dir(&link).or_else(|_| fs::remove_file(&link));
+    assert_eq!(got, vec![format!("6\twarn\tlinked\t-\t{W_SYMLINK}")]);
+}
+
+#[test]
+fn name_not_utf8_warns() {
+    let fx = Fx::new(&[]);
+    #[cfg(windows)]
+    let name = {
+        use std::os::windows::ffi::OsStringExt;
+        std::ffi::OsString::from_wide(&[0x61, 0xD800, 0x2E, 0x6D, 0x64])
+    };
+    #[cfg(unix)]
+    let name = {
+        use std::os::unix::ffi::OsStringExt;
+        std::ffi::OsString::from_vec(b"a\xff.md".to_vec())
+    };
+    let wrote = fs::write(fx.dir.join(&name), format!("{}\n", github_token())).is_ok();
+    // APFS refuses names that are not UTF-8, so there is nothing to test.
+    if !wrote && cfg!(target_os = "macos") {
+        return;
+    }
+    assert!(wrote, "the test could not write the file");
+    assert_eq!(
+        fx.lines(6),
+        vec![format!("6\twarn\ta\u{FFFD}.md\t-\t{W_NAME}")]
+    );
+}
+
+#[test]
+fn deep_folder_warns() {
+    let deep = vec!["d"; 65].join("/");
+    let fx = Fx::new(&[(
+        format!("{deep}/s.md").as_str(),
+        format!("{}\n", github_token()).as_str(),
+    )]);
+    assert_eq!(fx.lines(6), vec![format!("6\twarn\t{deep}\t-\t{W_DEPTH}")]);
+}
+
+#[test]
+fn large_file_warns() {
+    let mut body = format!("{}\n", github_token());
+    body.push_str(&"a".repeat(4 * 1024 * 1024));
+    let fx = Fx::new(&[("big.md", &body)]);
+    assert_eq!(fx.lines(6), vec![format!("6\twarn\tbig.md\t-\t{W_LARGE}")]);
+}
+
+#[test]
+fn binary_file_warns() {
+    let fx = Fx::new(&[]);
+    let mut bytes = vec![0x89, b'P', b'N', b'G', 0x00, 0x00, b'\n'];
+    bytes.extend_from_slice(github_token().as_bytes());
+    bytes.push(b'\n');
+    fx.raw("img.png", &bytes);
+    assert_eq!(
+        fx.lines(6),
+        vec![format!("6\twarn\timg.png\t-\t{W_BINARY}")]
+    );
+}
+
+// Finding 4: check 1 and bare names, reference definitions, wikilinks.
+
+#[test]
+fn router_bare_backtick_name_missing_warns() {
+    let fx = Fx::new(&[
+        (
+            "README.md",
+            "Each project holds `overview.md` and `decisions.md`.\n- `glossary.md`\n",
+        ),
+        ("glossary.md", "x\n"),
+    ]);
+    assert_eq!(
+        fx.lines(1),
+        vec![format!("1\twarn\tREADME.md\t1\t{W_BARE}")]
+    );
+}
+
+#[test]
+fn router_bare_name_link_still_fails() {
+    let fx = Fx::new(&[("README.md", "- [Overview](overview.md)\n")]);
+    assert_eq!(
+        fx.lines(1),
+        vec!["1\tfail\tREADME.md\t1\tpath named in the router does not exist"]
+    );
+}
+
+#[test]
+fn router_backtick_path_with_slash_still_fails() {
+    let fx = Fx::new(&[("README.md", "- `projects/gone/overview.md`\n")]);
+    assert_eq!(
+        fx.lines(1),
+        vec!["1\tfail\tREADME.md\t1\tpath named in the router does not exist"]
+    );
+}
+
+#[test]
+fn router_reference_definition_missing_fails() {
+    let fx = Fx::new(&[(
+        "README.md",
+        "See [the plan][plan].\n\n[plan]: projects/gone/overview.md\n",
+    )]);
+    assert_eq!(
+        fx.lines(1),
+        vec!["1\tfail\tREADME.md\t3\tpath named in the router does not exist"]
+    );
+}
+
+#[test]
+fn reference_definition_names_a_note() {
+    let fx = Fx::new(&[
+        ("README.md", "[projects]: projects/README.md\n"),
+        (
+            "projects/README.md",
+            "[a]: <projects/a/overview.md> \"Overview\"\n",
+        ),
+        ("projects/a/overview.md", "x\n"),
+    ]);
+    assert_eq!(fx.lines(1), Vec::<String>::new());
+    assert_eq!(fx.lines(2), Vec::<String>::new());
+}
+
+#[test]
+fn router_wikilink_missing_fails() {
+    let fx = Fx::new(&[("README.md", "- [[projects/gone/overview]]\n")]);
+    assert_eq!(
+        fx.lines(1),
+        vec!["1\tfail\tREADME.md\t1\tpath named in the router does not exist"]
+    );
+}
+
+#[test]
+fn router_wikilink_names_a_note() {
+    let fx = Fx::new(&[
+        ("README.md", "- [[glossary]]\n- [[projects/README]]\n"),
+        ("glossary.md", "x\n"),
+        (
+            "projects/README.md",
+            "- [[projects/a/overview]]\n\
+             - [[projects/a/decisions.md|Decisions]]\n\
+             - ![[projects/a/diagram.png]]\n\
+             - [[projects/a/open-threads#Now]]\n",
+        ),
+        ("projects/a/overview.md", "x\n"),
+        ("projects/a/decisions.md", "x\n"),
+        ("projects/a/open-threads.md", "x\n"),
+    ]);
+    assert_eq!(fx.lines(1), Vec::<String>::new());
+    assert_eq!(fx.lines(2), Vec::<String>::new());
+}
+
+#[test]
+fn router_bare_wikilink_missing_warns() {
+    let fx = Fx::new(&[("README.md", "- [[nowhere]]\n")]);
+    assert_eq!(
+        fx.lines(1),
+        vec![format!("1\twarn\tREADME.md\t1\t{W_BARE}")]
+    );
+}
+
+// Finding 5: a placeholder is a whole value or a whole word, not a substring.
+
+#[test]
+fn placeholder_word_inside_a_real_value_is_found() {
+    for word in ["your", "todo", "Sample", "password"] {
+        assert_secret(
+            &format!("token: {}", join(&[word, &val()])),
+            "credential-assignment",
+        );
+    }
+}
+
+#[test]
+fn url_password_with_a_marker_word_is_found() {
+    assert_secret(
+        &join(&[
+            "postgres://admin:",
+            "password",
+            "123",
+            "@db.example.invalid/x",
+        ]),
+        "url-with-password",
+    );
+}
+
+#[test]
+fn url_password_with_at_or_slash_is_found() {
+    assert_secret(
+        &join(&["https://deploy:", "Zq8w/X3vB5", "@git.example.invalid/r"]),
+        "url-with-password",
+    );
+    assert_secret(
+        &join(&["postgres://admin:", "p@Zq8wX3vB", "@db.example.invalid/x"]),
+        "url-with-password",
+    );
+}
+
+#[test]
+fn url_with_a_port_is_not_a_password() {
+    let fx = Fx::new(&[(
+        "a.md",
+        "see https://example.invalid:8443/a/@b and http://host.invalid:80/x?u=a@b.c\n",
+    )]);
+    assert_eq!(fx.lines(6), Vec::<String>::new());
+}
+
+#[test]
+fn whole_placeholders_stay_quiet() {
+    let text = [
+        "token: your-token-here-1234",
+        "password: xxxxxxxxxxxxxxxx",
+        "api_key: ****************",
+        "secret: <the-secret-value-1>",
+        "password: {{vault_password_1}}",
+        "client_secret: REDACTED-123456789",
+        "postgres://admin:${DB_PASSWORD}@db.example.invalid/x",
+        "postgres://admin:****@db.example.invalid/x",
+        "redis://:<password>@cache.example.invalid",
+        "GITHUB_TOKEN=${{ secrets.GITHUB_TOKEN }}",
+        "AWS_SECRET_ACCESS_KEY=$AWS_SECRET_FROM_VAULT_1",
+    ]
+    .join("\n");
+    let fx = Fx::new(&[("a.md", &text)]);
+    assert_eq!(fx.lines(6), Vec::<String>::new());
+}
+
+// Finding 6: a frontmatter after a UTF-8 byte order mark.
+
+#[test]
+fn bom_frontmatter_extra_field_warns() {
+    let fx = Fx::new(&[("a.md", "\u{FEFF}---\ntitle: A\ntags: x\n---\nbody\n")]);
+    assert_eq!(
+        fx.lines(4),
+        vec!["4\twarn\ta.md\t3\tfrontmatter holds a field other than title and updated"]
+    );
+}
+
+#[test]
+fn bom_frontmatter_stale_updated_warns() {
+    let fx = Fx::new(&[(
+        "a.md",
+        "\u{FEFF}---\ntitle: A\nupdated: 2026-11-01\n---\nbody\n",
+    )]);
+    fx.commit_all("2026-11-20");
+    assert_eq!(
+        fx.lines(3),
+        vec!["3\twarn\ta.md\t3\tupdated is older than the last commit of the file"]
+    );
 }
