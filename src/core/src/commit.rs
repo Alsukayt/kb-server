@@ -80,13 +80,13 @@ impl fmt::Display for Action<'_> {
 
 /// True for U+2028 and U+2029, the only characters of Unicode categories
 /// Zl and Zp.
-fn is_separator(c: char) -> bool {
+pub(crate) fn is_separator(c: char) -> bool {
     matches!(c, '\u{2028}' | '\u{2029}')
 }
 
 /// True for a character of Unicode category Cf (format). The list is the
 /// whole category in Unicode 15.0, checked against Python's unicodedata.
-fn is_format(c: char) -> bool {
+pub(crate) fn is_format(c: char) -> bool {
     matches!(
         c as u32,
         0x00AD

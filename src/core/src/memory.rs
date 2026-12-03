@@ -11,8 +11,9 @@
 //!
 //! It enforces the storage contract of [`Storage::commit`]: a commit needs
 //! at least one change, a Delete of a missing file fails the whole commit,
-//! and no path may be both a file and a folder (`PathIsFolder` or
-//! `ParentIsFile`).
+//! and no path may be both a file and a folder in the parent and the result
+//! taken together (`PathIsFolder` or `ParentIsFile`), the same rule as the
+//! GitHub adapter. Reads and listings compare paths byte for byte.
 
 use crate::storage::{
     BlobSha, Change, CommitId, Entry, EntryKind, FileAtCommit, Storage, StorageError,
@@ -54,44 +55,58 @@ impl fmt::Debug for MemoryStore {
     }
 }
 
-/// True when a path of `tree` lies under another path of `tree`, so that
-/// one path would be both a file and a folder.
-fn file_and_folder(tree: &BTreeMap<String, String>) -> bool {
-    tree.keys().any(|path| {
-        path.match_indices('/')
-            .any(|(i, _)| tree.contains_key(&path[..i]))
-    })
+/// True when some file of `tree` lies under `folder/`.
+fn holds_folder(tree: &BTreeMap<String, String>, folder: &str) -> bool {
+    let prefix = format!("{folder}/");
+    tree.range(prefix.clone()..)
+        .next()
+        .is_some_and(|(p, _)| p.starts_with(&prefix))
 }
 
-/// The typed refusal for a tree where one path is both a file and a folder,
-/// told from the first Put that causes it: a Put over a folder is
-/// `PathIsFolder`, a Put under a file is `ParentIsFile`.
-fn clash(tree: &BTreeMap<String, String>, changes: &[Change]) -> StorageError {
-    if cfg!(feature = "break_memory_conflict_typed") {
-        return StorageError::Adapter {
-            what: "a path would be both a file and a folder",
-            status: None,
-        };
-    }
+/// The typed refusal when a path would be both a file and a folder, in the
+/// parent and the result taken together, as point 3 of
+/// [`Storage::commit`] asks. Each Put is checked in change order: a Put
+/// whose path is a folder is `PathIsFolder`; otherwise a Put with a file on
+/// its way is `ParentIsFile`. With break_memory_kind_change only the result
+/// is checked, so a path may change kind inside one commit.
+fn clash(
+    parent: &BTreeMap<String, String>,
+    result: &BTreeMap<String, String>,
+    changes: &[Change],
+) -> Option<StorageError> {
+    let trees: &[&BTreeMap<String, String>] = if cfg!(feature = "break_memory_kind_change") {
+        &[result]
+    } else {
+        &[parent, result]
+    };
     for change in changes {
         let Change::Put { path, .. } = change else {
             continue;
         };
-        let folder = format!("{path}/");
-        if tree.keys().any(|p| p.starts_with(&folder)) {
-            return StorageError::PathIsFolder;
+        let typed = |e: StorageError| {
+            if cfg!(feature = "break_memory_conflict_typed") {
+                StorageError::Adapter {
+                    what: "a path would be both a file and a folder",
+                    status: None,
+                }
+            } else {
+                e
+            }
+        };
+        if trees.iter().any(|t| holds_folder(t, path)) {
+            return Some(typed(StorageError::PathIsFolder));
         }
         let under_file = path
             .match_indices('/')
-            .any(|(i, _)| tree.contains_key(&path[..i]));
+            .any(|(i, _)| trees.iter().any(|t| t.contains_key(&path[..i])));
         if under_file {
             if cfg!(feature = "break_memory_conflict_kind") {
-                return StorageError::PathIsFolder;
+                return Some(typed(StorageError::PathIsFolder));
             }
-            return StorageError::ParentIsFile;
+            return Some(typed(StorageError::ParentIsFile));
         }
     }
-    StorageError::PathIsFolder
+    None
 }
 
 fn commit_id(counter: u64, parent: Option<&CommitId>, message: &str) -> CommitId {
@@ -164,7 +179,16 @@ impl Storage for MemoryStore {
     async fn read(&self, at: &CommitId, path: &str) -> Result<Option<FileAtCommit>, StorageError> {
         let state = self.state.borrow();
         let commit = state.commits.get(at).ok_or(StorageError::NotFound)?;
-        Ok(commit.tree.get(path).map(|content| FileAtCommit {
+        let found = if cfg!(feature = "break_memory_read_exact") {
+            commit
+                .tree
+                .iter()
+                .find(|(p, _)| p.trim().eq_ignore_ascii_case(path.trim()))
+                .map(|(_, c)| c)
+        } else {
+            commit.tree.get(path)
+        };
+        Ok(found.map(|content| FileAtCommit {
             content: content.clone(),
             sha: BlobSha::of(content),
         }))
@@ -172,7 +196,12 @@ impl Storage for MemoryStore {
 
     async fn list(&self, at: &CommitId, folder: &str) -> Result<Vec<Entry>, StorageError> {
         let state = self.state.borrow();
-        let commit = state.commits.get(at).ok_or(StorageError::NotFound)?;
+        let Some(commit) = state.commits.get(at) else {
+            if cfg!(feature = "break_memory_list_commit") {
+                return Ok(Vec::new());
+            }
+            return Err(StorageError::NotFound);
+        };
         let prefix = if folder.is_empty() {
             String::new()
         } else {
@@ -212,12 +241,12 @@ impl Storage for MemoryStore {
                 status: None,
             });
         }
-        let mut tree = state
+        let before = &state
             .commits
             .get(parent)
             .ok_or(StorageError::NotFound)?
-            .tree
-            .clone();
+            .tree;
+        let mut tree = before.clone();
         for change in changes {
             match change {
                 Change::Put { path, content } => {
@@ -231,8 +260,13 @@ impl Storage for MemoryStore {
                 }
             }
         }
-        if file_and_folder(&tree) && !cfg!(feature = "break_memory_file_folder") {
-            return Err(clash(&tree, changes));
+        let refused = if cfg!(feature = "break_memory_file_folder") {
+            None
+        } else {
+            clash(before, &tree, changes)
+        };
+        if let Some(e) = refused {
+            return Err(e);
         }
         state.counter += 1;
         let id = commit_id(state.counter, Some(parent), message);

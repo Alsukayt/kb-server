@@ -26,7 +26,10 @@
 //! Reads: kb_read takes any path that follows the read rule
 //! ([`ReadPath`]), wider than the write rule, so notes moved in from before
 //! the template can be read. Another person's `users/<folder>/personal/` is
-//! answered exactly like a missing file. See [`Caller::may_read`].
+//! answered exactly like a missing file. See [`Caller::may_read`]. Known
+//! limit: with an old `at`, a note that lived outside `personal/` in that
+//! older commit stays readable at that commit. Real deletion from history
+//! is version 2 work.
 //!
 //! Size: every text argument holds at most [`MAX_TEXT_ARG_BYTES`] bytes,
 //! checked with the schema, before any storage call.

@@ -209,11 +209,21 @@ pub trait Storage {
 
     /// One file at a commit, or `None` when the file does not exist there.
     /// `NotFound` means the commit does not exist.
+    ///
+    /// Paths compare byte for byte: no folding of letter case, no Unicode
+    /// normalization, no trimming. `Users/a.md` and `users/a.md` are two
+    /// different paths, and a path that matches no file exactly reads as
+    /// `None`, even on a provider or a disk that ignores case. The core's
+    /// read privacy rule ([`Caller::may_read`](crate::caller::Caller::may_read))
+    /// is safe only because of this.
     async fn read(&self, at: &CommitId, path: &str) -> Result<Option<FileAtCommit>, StorageError>;
 
     /// The entries directly inside `folder` at a commit, sorted by name.
     /// The root folder is `""`. `NotFound` when the commit or the folder
-    /// does not exist.
+    /// does not exist. For an unknown commit, the answer is the same
+    /// `NotFound` that [`read`](Storage::read) gives, also for the root:
+    /// kb_read relies on it to answer a private path like a missing file.
+    /// `folder` compares byte for byte, as in `read`.
     async fn list(&self, at: &CommitId, folder: &str) -> Result<Vec<Entry>, StorageError>;
 
     /// Commits all `changes` at once as one new commit whose parent is
@@ -227,13 +237,17 @@ pub trait Storage {
     ///    and no change is visible on it. A `Delete` of a file that does not
     ///    exist at `parent` fails the whole commit (`NotFound` or an adapter
     ///    error). An empty `changes` list is refused with an adapter error.
-    /// 3. One path is never both a file and a folder. A change that would
-    ///    put a file where `parent` (or another change) has a folder fails
-    ///    the whole commit with `PathIsFolder`. A change that would put a
-    ///    file under a path that is a file fails it with `ParentIsFile`.
-    ///    When one commit breaks both ways, either answer will do. These two
-    ///    are typed so the model is told plainly what is wrong, whatever
-    ///    text the provider gave.
+    /// 3. One path is never both a file and a folder, in the parent and the
+    ///    result taken together, so a path never changes kind inside one
+    ///    commit. Each `Put` is checked in change order. When its path is a
+    ///    folder in `parent` or in the result (some path starts with
+    ///    `<path>/`), the whole commit fails with `PathIsFolder`. Otherwise,
+    ///    when a folder on its way is a file in `parent` or in the result,
+    ///    it fails with `ParentIsFile`. So a commit that deletes
+    ///    `notes/alpha` and puts `notes/alpha/b.md` is `ParentIsFile`. When
+    ///    one commit breaks both ways, either answer will do. These two are
+    ///    typed so the model is told plainly what is wrong, whatever text
+    ///    the provider gave.
     /// 4. The branch is never forced. The adapter reads the branch head
     ///    immediately before it moves the branch, refuses with
     ///    `BranchMoved` when that head is not `parent`, and moves the branch

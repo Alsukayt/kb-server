@@ -211,6 +211,15 @@ fn adapter(what: &'static str, status: Option<u16>) -> StorageError {
     StorageError::Adapter { what, status }
 }
 
+/// True when a tree entry's name is exactly `name`, byte for byte, as the
+/// Storage contract asks of reads and listings.
+fn same_name(entry: &str, name: &str) -> bool {
+    if cfg!(feature = "break_github_read_exact") {
+        return entry.trim().eq_ignore_ascii_case(name.trim());
+    }
+    entry == name
+}
+
 fn unreadable(status: u16) -> StorageError {
     adapter(
         "GitHub sent an answer the adapter could not read",
@@ -286,17 +295,24 @@ fn folders_of(path: &str) -> impl Iterator<Item = &str> {
     path.match_indices('/').map(move |(i, _)| &path[..i])
 }
 
-/// True when a path is a file in the parent or in the result, and a folder
-/// in the parent or in the result. This covers a file under a file in the
-/// result, and a path that changes kind in one commit (a file deleted and
-/// a folder put at its path, or the reverse).
-fn kind_clash(parent: &[TreeEntry], result: &BTreeMap<String, TreeEntry>) -> bool {
+/// The typed refusal when a path would be a file in the parent or the
+/// result and a folder in the parent or the result, as point 3 of the
+/// Storage contract asks. Each Put is checked in change order: a Put whose
+/// path is a folder is PathIsFolder; otherwise a Put with a file on its way
+/// is ParentIsFile. Checking the parent and the result together also
+/// refuses a path that changes kind in one commit (a file deleted and a
+/// folder put at its path, or the reverse).
+fn kind_clash(
+    parent: &[TreeEntry],
+    result: &BTreeMap<String, TreeEntry>,
+    changes: &[Change],
+) -> Option<StorageError> {
     let mut folders: HashSet<&str> = parent
         .iter()
         .filter(|e| e.kind == Kind::Tree)
         .map(|e| e.path.as_str())
         .collect();
-    let files: Vec<&str> = parent
+    let files: HashSet<&str> = parent
         .iter()
         .filter(|e| e.kind != Kind::Tree)
         .map(|e| e.path.as_str())
@@ -305,7 +321,28 @@ fn kind_clash(parent: &[TreeEntry], result: &BTreeMap<String, TreeEntry>) -> boo
     for f in &files {
         folders.extend(folders_of(f));
     }
-    files.iter().any(|f| folders.contains(f))
+    let typed = |e: StorageError| {
+        if cfg!(feature = "break_github_conflict_typed") {
+            adapter("a path would be both a file and a folder", None)
+        } else {
+            e
+        }
+    };
+    for change in changes {
+        let Change::Put { path, .. } = change else {
+            continue;
+        };
+        if folders.contains(path.as_str()) {
+            return Some(typed(StorageError::PathIsFolder));
+        }
+        if folders_of(path).any(|p| files.contains(p)) {
+            if cfg!(feature = "break_github_conflict_kind") {
+                return Some(typed(StorageError::PathIsFolder));
+            }
+            return Some(typed(StorageError::ParentIsFile));
+        }
+    }
+    None
 }
 
 /// The kb-core storage adapter for one branch of one GitHub repository.
@@ -541,7 +578,7 @@ impl<T: Transport> GitHubStore<T> {
         let root = self.commit_tree(at.as_str()).await?;
         let mut tree = self.tree(&root).await?;
         for seg in segments {
-            let next = match tree.iter().find(|e| e.path == *seg) {
+            let next = match tree.iter().find(|e| same_name(&e.path, seg)) {
                 Some(e) if e.kind == Kind::Tree => e.sha.clone(),
                 // Never into a submodule: its commit belongs to another
                 // repository.
@@ -672,8 +709,13 @@ impl<T: Transport> GitHubStore<T> {
                 }
             }
         }
-        if kind_clash(parent, &files) && !cfg!(feature = "break_github_file_folder") {
-            return Err(adapter("a path would be both a file and a folder", None));
+        let refused = if cfg!(feature = "break_github_file_folder") {
+            None
+        } else {
+            kind_clash(parent, &files, changes)
+        };
+        if let Some(e) = refused {
+            return Err(e);
         }
         let mut entries = Vec::new();
         for (path, content) in last {
@@ -734,7 +776,7 @@ impl<T: Transport> Storage for GitHubStore<T> {
         let Some(tree) = self.folder(at, &segments).await? else {
             return Ok(None);
         };
-        let entry = match tree.iter().find(|e| e.path == name) {
+        let entry = match tree.iter().find(|e| same_name(&e.path, name)) {
             None => return Ok(None),
             Some(e) if e.kind == Kind::Tree => return Ok(None),
             Some(e) => e.clone(),
@@ -754,10 +796,13 @@ impl<T: Transport> Storage for GitHubStore<T> {
         } else {
             folder.split('/').collect()
         };
-        let tree = self
-            .folder(at, &segments)
-            .await?
-            .ok_or(StorageError::NotFound)?;
+        let found = self.folder(at, &segments).await;
+        if cfg!(feature = "break_github_list_commit")
+            && matches!(found, Err(StorageError::NotFound))
+        {
+            return Ok(Vec::new());
+        }
+        let tree = found?.ok_or(StorageError::NotFound)?;
         let mut out: Vec<Entry> = tree
             .iter()
             .map(|e| Entry {

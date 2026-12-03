@@ -179,6 +179,18 @@ impl Caller {
     /// and `users/Sample-User/personal/x.md` are refused for the caller
     /// `sample-user`. kb_read answers a refused path exactly like a missing
     /// file. The answer depends on the path only.
+    ///
+    /// This is safe only because every storage compares paths byte for
+    /// byte (see [`Storage::read`](crate::storage::Storage::read)): a path
+    /// this check lets through in another case never opens the private
+    /// file.
+    ///
+    /// Known limit: the rule looks at the path asked for, at the commit
+    /// asked for. A note that lived outside a `personal/` folder in an
+    /// older commit, and was moved into one later, stays readable at that
+    /// older commit through `at`. Git history keeps every version; removing
+    /// one for real (a history rewrite, or encrypting the file and
+    /// destroying its key) is version 2 work.
     pub fn may_read(&self, path: &str) -> bool {
         if cfg!(feature = "break_read_personal") {
             return true;
@@ -188,7 +200,14 @@ impl Caller {
         let private = segments.len() >= 4
             && folder_is(segments.first().copied(), USERS_FOLDER, exact)
             && folder_is(segments.get(2).copied(), PERSONAL_FOLDER, exact);
-        !private || segments.get(1) == Some(&self.folder.as_str())
+        let own = match segments.get(1) {
+            Some(s) if cfg!(feature = "break_read_personal_owner_case") => {
+                s.eq_ignore_ascii_case(&self.folder)
+            }
+            Some(s) => *s == self.folder,
+            None => false,
+        };
+        !private || own
     }
 
     /// The router of the caller's own area: `users/<folder>/README.md`.

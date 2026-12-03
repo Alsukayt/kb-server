@@ -25,12 +25,17 @@
 //! - has no empty segment, so no leading slash, no trailing slash and no
 //!   `//`;
 //! - has no segment starting with `.`, which also rules out `.` and `..`;
-//! - holds no backslash and no control character;
+//! - holds no backslash, no control character (Cc), no line or paragraph
+//!   separator (U+2028, U+2029) and no format character (Cf, such as bidi
+//!   controls and zero width characters), the same set the commit message
+//!   refuses for the client and the session, so a path never looks like
+//!   another path;
 //! - ends in `.md`, in lowercase, the extension every check of the notes
 //!   reads.
 //!
 //! Capitals, spaces and letters outside ASCII are accepted.
 
+use crate::commit;
 use std::fmt;
 
 /// The longest path accepted, in bytes.
@@ -176,7 +181,8 @@ pub enum ReadRule {
     DotSegment,
     /// The path holds a backslash.
     Backslash,
-    /// The path holds a control character.
+    /// The path holds a control, line separator, paragraph separator or
+    /// format character.
     Control,
     /// The path does not end in `.md`.
     NotMarkdown,
@@ -189,7 +195,7 @@ impl fmt::Display for ReadRule {
             ReadRule::EmptySegment => "a path must be relative, with no empty segment",
             ReadRule::DotSegment => "no path segment may start with a dot",
             ReadRule::Backslash => "a path separates folders with /, never a backslash",
-            ReadRule::Control => "a path must not hold a control character",
+            ReadRule::Control => "a path must not hold a control, separator or format character",
             ReadRule::NotMarkdown => "a path must end in .md",
         })
     }
@@ -211,6 +217,12 @@ impl ReadPath {
             return Err(ReadRule::Backslash);
         }
         if path.chars().any(char::is_control) && !cfg!(feature = "break_read_rule_control") {
+            return Err(ReadRule::Control);
+        }
+        if path.chars().any(commit::is_format) && !cfg!(feature = "break_read_rule_format") {
+            return Err(ReadRule::Control);
+        }
+        if path.chars().any(commit::is_separator) && !cfg!(feature = "break_read_rule_separator") {
             return Err(ReadRule::Control);
         }
         for seg in path.split('/') {
