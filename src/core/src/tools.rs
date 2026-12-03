@@ -234,7 +234,7 @@ pub const TOOLS: &[ToolSpec] = &[
     },
     ToolSpec {
         name: "kb_move",
-        description: "Renames a file in one commit. Refuses a destination that exists and a source that is missing or empty. To retire a note, move it into archive/ and remove its router line.",
+        description: "Renames a file in one commit. Refuses a destination that exists, a source that is missing or empty, and a move out of an encrypted folder into one that is not. To retire a note, move it into archive/ and remove its router line.",
         writes: true,
         fields: &[
             Field {
@@ -698,6 +698,22 @@ async fn status<S: Storage>(
                 "credential".to_owned(),
                 json!(cred.map(|c| c.expose().to_owned())),
             );
+        }
+        if let Some(e) = store.encryption() {
+            let backup = match e.backup {
+                crate::encrypted::Backup::Confirmed => "confirmed",
+                crate::encrypted::Backup::NotSet => "not confirmed: no digest set",
+                crate::encrypted::Backup::Mismatch => {
+                    "not confirmed: the digest is not of this master key"
+                }
+            };
+            // The store gives a status only, never key material.
+            let enc = json!({
+                "master_key_set": e.master_key_set,
+                "backup_confirmed": e.backup == crate::encrypted::Backup::Confirmed,
+                "backup": backup,
+            });
+            m.insert("encryption".to_owned(), enc);
         }
         if cfg!(feature = "break_status_rules_on_success") {
             let rules = Rules::read(store, &head, caller).await?;

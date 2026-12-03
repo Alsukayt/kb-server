@@ -340,3 +340,28 @@ kb-storage-github break_github_conflict_kind write_refuses_file_under_a_plain_fi
 kb-storage-github break_github_conflict_kind move_refuses_destination_under_a_plain_file
 kb-storage-github break_github_conflict_kind change_of_kind_at_a_path_sends_no_write
 kb-storage-github break_github_conflict_kind storage_refuses_change_of_kind_in_one_commit
+
+# slice 8
+# Encryption per folder (src/core/src/encrypted.rs, crypto.rs, seal.rs).
+# Key types never print their bytes.
+kb-core break_key_debug debug_of_keys_is_redacted
+kb-core break_key_debug debug_and_errors_hold_no_key_or_note_text
+# No plain text is written into an encrypted folder, by any write tool.
+kb-core break_seal_plaintext write_into_encrypted_folder_stores_only_ciphertext
+kb-core break_seal_plaintext every_write_tool_stores_only_ciphertext
+# The ciphertext is bound to its path: moved by hand, it does not decrypt.
+kb-core break_seal_path_binding moved_ciphertext_does_not_decrypt
+# A wrong master key is refused, and its marker is never replaced.
+kb-core break_seal_keep_marker wrong_master_key_is_refused
+# Content that is already an encrypted file is refused.
+kb-core break_sealed_content write_of_sealed_text_is_refused
+# An unreadable marker refuses writes instead of writing plain text.
+kb-core break_marker_unreadable unreadable_marker_refuses_writes
+# A move out of an encrypted folder into a plain one is refused.
+kb-core break_move_out_plain move_out_of_encrypted_folder_is_refused
+# Encrypted writes need the backup of the master key confirmed.
+kb-core break_backup_required encrypted_write_needs_backup_confirmation
+kb-core break_backup_required first_encrypted_write_needs_backup_confirmation
+kb-core break_backup_digest_compare wrong_backup_digest_refuses_encrypted_writes
+# Rotation rewraps the data keys under the new master key.
+kb-core break_rotate_new_key rotation_rewraps_without_reencrypting

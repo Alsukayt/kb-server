@@ -182,9 +182,11 @@ pub(crate) async fn commit<S: Storage>(
     ctx: &CommitContext,
 ) -> Result<CommitId, WriteError> {
     let message = message(action, ctx)?;
-    // Slice 8 adds encryption here: Put contents for paths inside an
-    // encrypted folder are encrypted before they reach the storage. Nothing
-    // else in the write path changes.
+    // Encryption happens in the store this commit goes to: the platform
+    // passes an EncryptingStore (crate::encrypted), which encrypts every Put
+    // into an encrypted folder, adds the folder's new key to the same
+    // commit, and refuses plain text there. Nothing else in the write path
+    // changes.
     match store.commit(parent, &changes, &message).await {
         Ok(id) => Ok(id),
         Err(StorageError::BranchMoved) if cfg!(feature = "break_branch_retry") => {

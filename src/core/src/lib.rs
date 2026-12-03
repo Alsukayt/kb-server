@@ -23,10 +23,13 @@ compile_error!(
 
 pub mod caller;
 pub mod commit;
+pub mod crypto;
+pub mod encrypted;
 pub(crate) mod markdown;
 pub mod path;
 pub mod router;
 pub mod rules;
+pub mod seal;
 pub mod server;
 pub mod storage;
 pub mod tools;
@@ -35,6 +38,9 @@ pub mod writes;
 #[cfg(test)]
 mod tools_tests;
 
+#[cfg(test)]
+mod encrypted_tests;
+
 #[cfg(any(test, feature = "test-support"))]
 pub mod guard_suite;
 #[cfg(any(test, feature = "test-support"))]
@@ -42,6 +48,8 @@ pub mod memory;
 
 pub use caller::{Caller, CallerRefused, Scope};
 pub use commit::{CommitContext, ContextField};
+pub use crypto::{Cipher, CryptoError, MasterKey};
+pub use encrypted::{Backup, EncryptingStore, EncryptionError, EncryptionStatus, KeyState};
 pub use path::{NotePath, PathRule};
 pub use rules::{AbsoluteRules, Rules};
 pub use server::{Secret, ServerInfo};
@@ -91,6 +99,79 @@ mod memory_guard_suite_in_folder {
     }
 
     crate::guard_suite!(|test: &str| (store(), format!("suite-runs/{test}")));
+}
+
+/// The guard suite again, each test inside an encrypted folder: every file
+/// it writes and reads is encrypted in the store. The marker starts empty,
+/// so the suite's first write also creates the folder's key.
+#[cfg(test)]
+mod memory_guard_suite_encrypted {
+    use crate::crypto::{MasterKey, RustCipher};
+    use crate::encrypted::{EncryptingStore, KeyState, backup_digest};
+    use crate::memory::MemoryStore;
+    use crate::storage::{Change, Storage};
+
+    pub(crate) fn store(seed: &[(&str, &str)]) -> EncryptingStore<MemoryStore, RustCipher> {
+        let s = MemoryStore::new();
+        let c = RustCipher::counter(3);
+        let m = MasterKey::from_bytes([0x42; 32]);
+        let keys = crate::guard_suite::block_on(async {
+            let h = s.head().await.expect("head");
+            let changes: Vec<Change> = seed
+                .iter()
+                .map(|(p, c)| Change::Put {
+                    path: (*p).to_owned(),
+                    content: (*c).to_owned(),
+                })
+                .collect();
+            s.commit(&h, &changes, "existing notes")
+                .await
+                .expect("seed");
+            let d = backup_digest(&c, &m).await.expect("digest");
+            KeyState::new(&c, Some(m), Some(&d)).await.expect("keys")
+        });
+        EncryptingStore::new(s, RustCipher::counter(4), keys)
+    }
+
+    crate::guard_suite!(|test: &str| (
+        store(&[("README.md", "# Notes\n"), ("sealed-runs/.sensitive", "")]),
+        format!("sealed-runs/{test}")
+    ));
+}
+
+/// The guard suite under an encrypted folder whose key already exists.
+#[cfg(test)]
+mod memory_guard_suite_encrypted_keyed {
+    use crate::storage::Storage;
+
+    fn store()
+    -> crate::encrypted::EncryptingStore<crate::memory::MemoryStore, crate::crypto::RustCipher>
+    {
+        let s = super::memory_guard_suite_encrypted::store(&[("sealed-keyed/.sensitive", "")]);
+        let ctx = crate::guard_suite::context();
+        crate::guard_suite::block_on(async {
+            let req = crate::writes::WriteRequest {
+                path: "sealed-keyed/first.md",
+                content: "# First\n",
+                expect_sha: None,
+                allow_shrink: false,
+            };
+            crate::writes::write(&s, &ctx, req)
+                .await
+                .expect("first write");
+            let h = s.head().await.expect("head");
+            let m = s.inner().read(&h, "sealed-keyed/.sensitive").await;
+            assert!(
+                m.expect("read")
+                    .expect("marker")
+                    .content
+                    .contains("wrapped")
+            );
+        });
+        s
+    }
+
+    crate::guard_suite!(|test: &str| (store(), format!("sealed-keyed/{test}")));
 }
 
 /// Keeps the guard list, the features and the suite macro in step.

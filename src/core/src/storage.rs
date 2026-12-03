@@ -12,6 +12,7 @@
 //! change shows its path, its sha and its length in bytes only, so a log
 //! line made with `{:?}` never holds a note.
 
+use crate::encrypted::{EncryptionError, EncryptionStatus};
 use std::fmt;
 
 /// A commit id as the storage reports it. For git, the commit sha.
@@ -176,6 +177,10 @@ pub enum StorageError {
         /// A status code from the provider, when there is one.
         status: Option<u16>,
     },
+    /// An encrypted read or write was refused
+    /// ([`EncryptingStore`](crate::encrypted::EncryptingStore)). Nothing
+    /// was committed.
+    Encryption(EncryptionError),
 }
 
 impl fmt::Display for StorageError {
@@ -190,6 +195,7 @@ impl fmt::Display for StorageError {
                 status: Some(s),
             } => write!(f, "storage failed: {what} (status {s})"),
             StorageError::Adapter { what, status: None } => write!(f, "storage failed: {what}"),
+            StorageError::Encryption(e) => write!(f, "{e}"),
         }
     }
 }
@@ -269,6 +275,12 @@ pub trait Storage {
         changes: &[Change],
         message: &str,
     ) -> Result<CommitId, StorageError>;
+
+    /// Whether this store encrypts, for kb_status. `None` for a store that
+    /// is not an [`EncryptingStore`](crate::encrypted::EncryptingStore).
+    fn encryption(&self) -> Option<EncryptionStatus> {
+        None
+    }
 }
 
 #[cfg(test)]
