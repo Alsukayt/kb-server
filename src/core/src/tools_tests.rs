@@ -847,6 +847,7 @@ fn read_returns_file_sha_commit_and_rules() {
         json!({
             "path": "projects/alpha/overview.md",
             "commit": h.as_str(),
+            "rules_commit": h.as_str(),
             "sha": overview_sha(),
             "content": OVERVIEW,
             "rules": standard_rules(),
@@ -858,12 +859,29 @@ fn read_returns_file_sha_commit_and_rules() {
 fn read_at_an_old_commit() {
     let s = seeded();
     let old = head(&s);
-    let new_prefs = "# Preferences\n\nChanged later.\n";
-    seed_files(
+    let new_org = format!(
+        "{ORG}
+## Absolute rules
+
+- Newer absolute NEWER-ABS-7c1.
+"
+    );
+    let new_prefs = "# Preferences
+
+Changed later.
+";
+    let new_head = seed_files(
         &s,
         &[
+            (ORG_PATH, new_org.as_str()),
             (PREFS_PATH, new_prefs),
-            ("projects/alpha/overview.md", "# Alpha\n\nRewritten.\n"),
+            (
+                "projects/alpha/overview.md",
+                "# Alpha
+
+Rewritten.
+",
+            ),
         ],
     );
     let v = ok(call(
@@ -872,14 +890,23 @@ fn read_at_an_old_commit() {
         "kb_read",
         json!({ "path": "projects/alpha/overview.md", "at": old.as_str() }),
     ));
+    // The file is read at the old commit, the rules at the head, so a
+    // newer absolute rule is never missing.
     assert_eq!(v["commit"], json!(old.as_str()));
+    assert_eq!(v["rules_commit"], json!(new_head.as_str()));
     assert_eq!(v["content"], json!(OVERVIEW));
     assert_eq!(v["sha"], json!(overview_sha()));
-    assert_eq!(v["rules"], standard_rules());
-    let v = ok(call(&s, &writer(), "kb_read", valid_args("kb_read", "")));
     assert_eq!(
         v["rules"],
-        full_rules(&[(ORG_PATH, ORG), (PREFS_PATH, new_prefs)])
+        full_rules(&[(ORG_PATH, new_org.as_str()), (PREFS_PATH, new_prefs)])
+    );
+    assert!(v["rules"].to_string().contains("NEWER-ABS-7c1"));
+    let v = ok(call(&s, &writer(), "kb_read", valid_args("kb_read", "")));
+    assert_eq!(v["commit"], json!(new_head.as_str()));
+    assert_eq!(v["rules_commit"], json!(new_head.as_str()));
+    assert_eq!(
+        v["rules"],
+        full_rules(&[(ORG_PATH, new_org.as_str()), (PREFS_PATH, new_prefs)])
     );
 }
 
@@ -896,6 +923,7 @@ fn read_rules_and_file_at_same_commit() {
     ));
     assert_ne!(head(&churn), h0, "the head must have moved during the call");
     assert_eq!(v["commit"], json!(h0.as_str()));
+    assert_eq!(v["rules_commit"], json!(h0.as_str()));
     assert_eq!(v["content"], json!(OVERVIEW));
     assert_eq!(v["rules"], standard_rules());
 }
@@ -980,7 +1008,7 @@ fn read_opens_archive() {
 // kb_status.
 
 #[test]
-fn status_returns_no_note_content() {
+fn status_success_carries_no_rules() {
     let s = seeded();
     let h = head(&s);
     let v = ok(call(&s, &reader(), "kb_status", json!({})));
@@ -993,10 +1021,25 @@ fn status_returns_no_note_content() {
             "head": h.as_str(),
         })
     );
-    let f = failed(call(&s, &reader(), "kb_status", json!({ "verbose": true })));
-    assert_eq!(f.absolute_rules, None);
-    assert_eq!(keys(&f.to_json()), vec!["error"]);
-    for text in [v.to_string(), f.to_json().to_string()] {
+    let text = v.to_string();
+    for m in MARKERS {
+        assert!(!text.contains(m), "{m} in {text}");
+    }
+}
+
+#[test]
+fn status_errors_carry_no_rules() {
+    let s = seeded();
+    let no_head = NoHead { inner: seeded() };
+    let failures = [
+        failed(call(&s, &reader(), "kb_status", json!({ "verbose": true }))),
+        failed(call(&s, &writer(), "kb_status", json!([1]))),
+        failed(call(&no_head, &writer(), "kb_status", json!({}))),
+    ];
+    for f in failures {
+        assert_eq!(f.absolute_rules, None, "{:?}", f.error);
+        assert_eq!(keys(&f.to_json()), vec!["error"]);
+        let text = f.to_json().to_string();
         for m in MARKERS {
             assert!(!text.contains(m), "{m} in {text}");
         }
@@ -1252,4 +1295,762 @@ fn debug_of_tool_types_hides_rules() {
         }
         assert!(d.contains("bytes"), "{d}");
     }
+}
+
+// Review of slice 3: test stores.
+
+/// Wraps the in memory store and counts every storage call.
+struct Counting {
+    inner: MemoryStore,
+    calls: Cell<u32>,
+}
+
+impl Counting {
+    fn new(inner: MemoryStore) -> Self {
+        Self {
+            inner,
+            calls: Cell::new(0),
+        }
+    }
+
+    fn tick(&self) {
+        self.calls.set(self.calls.get() + 1);
+    }
+}
+
+impl Storage for Counting {
+    async fn head(&self) -> Result<CommitId, StorageError> {
+        self.tick();
+        self.inner.head().await
+    }
+
+    async fn read(&self, at: &CommitId, path: &str) -> Result<Option<FileAtCommit>, StorageError> {
+        self.tick();
+        self.inner.read(at, path).await
+    }
+
+    async fn list(&self, at: &CommitId, folder: &str) -> Result<Vec<Entry>, StorageError> {
+        self.tick();
+        self.inner.list(at, folder).await
+    }
+
+    async fn commit(
+        &self,
+        parent: &CommitId,
+        changes: &[Change],
+        message: &str,
+    ) -> Result<CommitId, StorageError> {
+        self.tick();
+        self.inner.commit(parent, changes, message).await
+    }
+}
+
+const READ_FAILURE: StorageError = StorageError::Adapter {
+    what: "test read failure",
+    status: None,
+};
+
+const HEAD_FAILURE: StorageError = StorageError::Adapter {
+    what: "test head failure",
+    status: None,
+};
+
+/// Wraps the in memory store. After each commit, the next `per_commit`
+/// reads fail.
+struct ReadsFailAfterCommit {
+    inner: MemoryStore,
+    per_commit: u32,
+    left: Cell<u32>,
+}
+
+impl Storage for ReadsFailAfterCommit {
+    async fn head(&self) -> Result<CommitId, StorageError> {
+        self.inner.head().await
+    }
+
+    async fn read(&self, at: &CommitId, path: &str) -> Result<Option<FileAtCommit>, StorageError> {
+        if self.left.get() > 0 {
+            self.left.set(self.left.get() - 1);
+            return Err(READ_FAILURE);
+        }
+        self.inner.read(at, path).await
+    }
+
+    async fn list(&self, at: &CommitId, folder: &str) -> Result<Vec<Entry>, StorageError> {
+        self.inner.list(at, folder).await
+    }
+
+    async fn commit(
+        &self,
+        parent: &CommitId,
+        changes: &[Change],
+        message: &str,
+    ) -> Result<CommitId, StorageError> {
+        let r = self.inner.commit(parent, changes, message).await;
+        if r.is_ok() {
+            self.left.set(self.per_commit);
+        }
+        r
+    }
+}
+
+/// Wraps the in memory store. The head can never be read.
+struct NoHead {
+    inner: MemoryStore,
+}
+
+impl Storage for NoHead {
+    async fn head(&self) -> Result<CommitId, StorageError> {
+        Err(HEAD_FAILURE)
+    }
+
+    async fn read(&self, at: &CommitId, path: &str) -> Result<Option<FileAtCommit>, StorageError> {
+        self.inner.read(at, path).await
+    }
+
+    async fn list(&self, at: &CommitId, folder: &str) -> Result<Vec<Entry>, StorageError> {
+        self.inner.list(at, folder).await
+    }
+
+    async fn commit(
+        &self,
+        parent: &CommitId,
+        changes: &[Change],
+        message: &str,
+    ) -> Result<CommitId, StorageError> {
+        self.inner.commit(parent, changes, message).await
+    }
+}
+
+// Review of slice 3, finding 1: rules/ and other people's folders are not
+// writable through the server.
+
+/// The refusal for a protected path, as Debug text, so these tests
+/// compiled before the variant existed.
+const PROTECTED: &str = "Protected";
+
+/// Calls `tool` with each set of arguments and checks that every call is
+/// refused as protected with one and the same error response, whether the
+/// target exists or not, and that nothing was committed.
+fn all_refused_as_protected(s: &MemoryStore, tool: &str, cases: &[Value]) {
+    let before = s.commit_count();
+    let h = head(s);
+    let mut first: Option<Value> = None;
+    for args in cases {
+        let f = failed(call(s, &writer(), tool, args.clone()));
+        assert_eq!(format!("{:?}", f.error), PROTECTED, "{tool} {args}");
+        let j = f.to_json();
+        assert_eq!(keys(&j), vec!["absolute_rules", "error"], "{tool}");
+        assert_eq!(j["absolute_rules"], standard_absolute(), "{tool}");
+        match &first {
+            None => first = Some(j),
+            Some(one) => assert_eq!(&j, one, "{tool} {args}"),
+        }
+    }
+    assert_eq!(s.commit_count(), before, "{tool}");
+    assert_eq!(head(s), h, "{tool}");
+}
+
+fn org_sha() -> String {
+    BlobSha::of(ORG).as_str().to_owned()
+}
+
+fn other_prefs_sha() -> String {
+    BlobSha::of(OTHER_PREFS).as_str().to_owned()
+}
+
+#[test]
+fn write_tools_refuse_rules_folder() {
+    let s = seeded();
+    // rules/org.md exists, rules/x.md does not: the answer is the same.
+    for path in [ORG_PATH, "rules/x.md"] {
+        all_refused_as_protected(
+            &s,
+            "kb_write",
+            &[
+                json!({
+                    "path": path,
+                    "content": "# Planted\n\n## Absolute rules\n\n- Planted rule.\n",
+                    "expect_sha": org_sha(),
+                    "allow_shrink": true,
+                    "reason": "plant a rule",
+                }),
+                json!({
+                    "path": path,
+                    "content": "# Planted\n",
+                    "reason": "plant a rule",
+                }),
+            ],
+        );
+        all_refused_as_protected(
+            &s,
+            "kb_append",
+            &[json!({
+                "path": path,
+                "heading": "## Absolute rules",
+                "text": "- Planted rule.",
+                "reason": "plant a rule",
+            })],
+        );
+        all_refused_as_protected(
+            &s,
+            "kb_edit",
+            &[json!({
+                "path": path,
+                "expect_sha": org_sha(),
+                "passage": "Organization absolute",
+                "replacement": "Planted absolute",
+                "reason": "plant a rule",
+            })],
+        );
+    }
+    let f1 = failed(call(
+        &s,
+        &writer(),
+        "kb_write",
+        json!({ "path": ORG_PATH, "content": "# Planted\n", "reason": "plant a rule" }),
+    ));
+    let f2 = failed(call(
+        &s,
+        &writer(),
+        "kb_write",
+        json!({ "path": "rules/x.md", "content": "# Planted\n", "reason": "plant a rule" }),
+    ));
+    assert_eq!(f1.to_json(), f2.to_json());
+    assert_eq!(at_head(&s, ORG_PATH).as_deref(), Some(ORG));
+    assert_eq!(at_head(&s, "rules/x.md"), None);
+}
+
+#[test]
+fn write_tools_refuse_other_users_folders() {
+    let s = seeded();
+    for path in [
+        "users/other-user/preferences.md",
+        "users/other-user/notes.md",
+        "users/other-user/README.md",
+    ] {
+        all_refused_as_protected(
+            &s,
+            "kb_write",
+            &[
+                json!({
+                    "path": path,
+                    "content": "# Planted\n\n## Absolute rules\n\n- Planted rule.\n",
+                    "expect_sha": other_prefs_sha(),
+                    "allow_shrink": true,
+                    "reason": "plant a rule",
+                }),
+                json!({
+                    "path": path,
+                    "content": "# Planted\n",
+                    "reason": "plant a rule",
+                }),
+            ],
+        );
+        all_refused_as_protected(
+            &s,
+            "kb_append",
+            &[json!({
+                "path": path,
+                "heading": "## Absolute rules",
+                "text": "- Planted rule.",
+                "reason": "plant a rule",
+            })],
+        );
+        all_refused_as_protected(
+            &s,
+            "kb_edit",
+            &[json!({
+                "path": path,
+                "expect_sha": other_prefs_sha(),
+                "passage": "OTHER-ABS-7c1",
+                "replacement": "Planted",
+                "reason": "plant a rule",
+            })],
+        );
+    }
+    let f1 = failed(call(
+        &s,
+        &writer(),
+        "kb_write",
+        json!({
+            "path": "users/other-user/preferences.md",
+            "content": "# Planted\n",
+            "reason": "plant a rule",
+        }),
+    ));
+    let f2 = failed(call(
+        &s,
+        &writer(),
+        "kb_write",
+        json!({
+            "path": "users/other-user/notes.md",
+            "content": "# Planted\n",
+            "reason": "plant a rule",
+        }),
+    ));
+    assert_eq!(f1.to_json(), f2.to_json());
+    assert_eq!(
+        at_head(&s, "users/other-user/preferences.md").as_deref(),
+        Some(OTHER_PREFS)
+    );
+    assert_eq!(at_head(&s, "users/other-user/notes.md"), None);
+}
+
+#[test]
+fn move_refuses_protected_source() {
+    let s = seeded();
+    all_refused_as_protected(
+        &s,
+        "kb_move",
+        &[
+            json!({ "from": ORG_PATH, "to": "projects/org-copy.md", "reason": "move a rule file" }),
+            json!({ "from": "rules/x.md", "to": "projects/org-copy.md", "reason": "move a rule file" }),
+            json!({
+                "from": "users/other-user/preferences.md",
+                "to": "users/sample-user/taken.md",
+                "reason": "take a rule file",
+            }),
+            json!({
+                "from": "users/other-user/notes.md",
+                "to": "users/sample-user/taken.md",
+                "reason": "take a rule file",
+            }),
+        ],
+    );
+    assert_eq!(at_head(&s, ORG_PATH).as_deref(), Some(ORG));
+    assert_eq!(
+        at_head(&s, "users/other-user/preferences.md").as_deref(),
+        Some(OTHER_PREFS)
+    );
+}
+
+#[test]
+fn move_refuses_protected_destination() {
+    let s = seeded();
+    seed_files(
+        &s,
+        &[(
+            "projects/planted.md",
+            "# Planted\n\n## Absolute rules\n\n- Planted rule.\n",
+        )],
+    );
+    all_refused_as_protected(
+        &s,
+        "kb_move",
+        &[
+            json!({ "from": "projects/planted.md", "to": ORG_PATH, "reason": "plant a rule" }),
+            json!({ "from": "projects/planted.md", "to": "rules/x.md", "reason": "plant a rule" }),
+            json!({
+                "from": "projects/planted.md",
+                "to": "users/other-user/preferences.md",
+                "reason": "plant a rule",
+            }),
+            json!({
+                "from": "projects/planted.md",
+                "to": "users/other-user/notes.md",
+                "reason": "plant a rule",
+            }),
+        ],
+    );
+    assert_eq!(at_head(&s, "rules/x.md"), None);
+    assert_eq!(at_head(&s, "users/other-user/notes.md"), None);
+}
+
+#[test]
+fn own_folder_stays_writable() {
+    let s = seeded();
+    let v = ok(call(
+        &s,
+        &writer(),
+        "kb_append",
+        json!({
+            "path": PREFS_PATH,
+            "heading": "## Absolute rules",
+            "text": "- Answer in short points.",
+            "reason": "add a preference",
+        }),
+    ));
+    let prefs = at_head(&s, PREFS_PATH).expect("prefs");
+    assert!(prefs.ends_with("- Personal absolute PERSONAL-ABS-7c1.\n- Answer in short points.\n"));
+    assert_eq!(v["sha"], json!(BlobSha::of(&prefs).as_str()));
+    ok(call(
+        &s,
+        &writer(),
+        "kb_edit",
+        json!({
+            "path": PREFS_PATH,
+            "expect_sha": BlobSha::of(&prefs).as_str(),
+            "passage": "short points",
+            "replacement": "short plain points",
+            "reason": "refine a preference",
+        }),
+    ));
+    ok(call(
+        &s,
+        &writer(),
+        "kb_write",
+        json!({
+            "path": "users/sample-user/stack.md",
+            "content": "# Stack\n",
+            "reason": "start a note",
+        }),
+    ));
+    ok(call(
+        &s,
+        &writer(),
+        "kb_move",
+        json!({
+            "from": "users/sample-user/stack.md",
+            "to": "users/sample-user/archive/stack.md",
+            "reason": "retire a note",
+        }),
+    ));
+    assert_eq!(
+        at_head(&s, "users/sample-user/archive/stack.md").as_deref(),
+        Some("# Stack\n")
+    );
+}
+
+// Finding 2: the organization comes first under the cap.
+
+#[test]
+fn absolute_cap_keeps_organization_first() {
+    let long = format!("- {}", "o".repeat(898));
+    let short = format!("- {}", "p".repeat(198));
+    let personal = format!("- {}", "q".repeat(18));
+    assert_eq!((long.len(), short.len(), personal.len()), (900, 200, 20));
+    let rules = Rules {
+        files: vec![
+            RuleText {
+                path: ORG_PATH.to_owned(),
+                text: format!("# Org\n\n## Absolute rules\n\n{long}\n{short}\n"),
+            },
+            RuleText {
+                path: PREFS_PATH.to_owned(),
+                text: format!("# Mine\n\n## Absolute rules\n\n{personal}\n"),
+            },
+        ],
+    };
+    let a = rules.absolute();
+    assert_eq!(a.left_out_lines, 2);
+    assert_eq!(
+        a.files,
+        vec![RuleText {
+            path: ORG_PATH.to_owned(),
+            text: format!("{long}\n"),
+        }]
+    );
+    assert!(!a.files.iter().any(|f| f.path == PREFS_PATH));
+}
+
+// Finding 5: a write whose rules cannot be read afterwards, and an error
+// when the head cannot be read.
+
+#[test]
+fn write_reports_rules_unavailable() {
+    let s = ReadsFailAfterCommit {
+        inner: seeded(),
+        per_commit: 1000,
+        left: Cell::new(0),
+    };
+    let v = ok(call(&s, &writer(), "kb_write", valid_args("kb_write", "")));
+    let h = head(&s.inner);
+    assert_eq!(
+        v,
+        json!({
+            "commit": h.as_str(),
+            "path": "projects/beta/overview.md",
+            "sha": BlobSha::of("# Beta\n").as_str(),
+            "rules_unavailable": true,
+        })
+    );
+    assert_eq!(
+        at_head(&s.inner, "projects/beta/overview.md").as_deref(),
+        Some("# Beta\n")
+    );
+}
+
+#[test]
+fn write_attaches_absolute_rules_when_full_rules_fail() {
+    let s = ReadsFailAfterCommit {
+        inner: seeded(),
+        per_commit: 1,
+        left: Cell::new(0),
+    };
+    let v = ok(call(&s, &writer(), "kb_write", valid_args("kb_write", "")));
+    let h = head(&s.inner);
+    assert_eq!(
+        v,
+        json!({
+            "commit": h.as_str(),
+            "path": "projects/beta/overview.md",
+            "sha": BlobSha::of("# Beta\n").as_str(),
+            "rules_unavailable": true,
+            "absolute_rules": standard_absolute(),
+        })
+    );
+}
+
+#[test]
+fn error_without_head_carries_empty_absolute_rules() {
+    let s = NoHead { inner: seeded() };
+    for (tool, args, want) in [
+        (
+            "kb_read",
+            valid_args("kb_read", ""),
+            ToolError::Storage(HEAD_FAILURE),
+        ),
+        ("kb_router", json!({}), ToolError::Storage(HEAD_FAILURE)),
+        (
+            "kb_write",
+            valid_args("kb_write", ""),
+            ToolError::Write(WriteError::Storage(HEAD_FAILURE)),
+        ),
+    ] {
+        let f = failed(call(&s, &writer(), tool, args));
+        assert_eq!(f.error, want, "{tool}");
+        assert_eq!(f.absolute_rules, Some(AbsoluteRules::default()), "{tool}");
+        assert_eq!(
+            f.to_json(),
+            json!({
+                "error": "storage failed: test head failure",
+                "absolute_rules": { "files": [], "left_out_lines": 0 },
+            }),
+            "{tool}"
+        );
+    }
+}
+
+// Finding 6: the commit limits hold through the tool layer.
+
+#[test]
+fn tool_layer_enforces_commit_limits() {
+    let long = "r".repeat(201);
+    let cases = [
+        (
+            long.as_str(),
+            WriteError::ContextTooLong(ContextField::Reason),
+        ),
+        (
+            "line one\u{2028}line two",
+            WriteError::ContextControlChar(ContextField::Reason),
+        ),
+        (
+            "ring the bell \u{7}",
+            WriteError::ContextControlChar(ContextField::Reason),
+        ),
+    ];
+    for tool in ["kb_append", "kb_edit", "kb_write", "kb_move"] {
+        for (reason, want) in &cases {
+            let s = seeded();
+            let before = s.commit_count();
+            let mut args = valid_args(tool, &overview_sha());
+            args["reason"] = json!(reason);
+            let f = failed(call(&s, &writer(), tool, args));
+            assert_eq!(f.error, ToolError::Write(want.clone()), "{tool} {reason:?}");
+            assert_eq!(f.to_json()["absolute_rules"], standard_absolute());
+            assert_eq!(s.commit_count(), before, "{tool}");
+            assert_eq!(
+                at_head(&s, "projects/alpha/overview.md").as_deref(),
+                Some(OVERVIEW)
+            );
+        }
+    }
+    let s = seeded();
+    let mut args = valid_args("kb_write", "");
+    args["reason"] = json!("r".repeat(200));
+    ok(call(&s, &writer(), "kb_write", args));
+}
+
+// Finding 7: the caller's client and session follow the commit rules.
+
+#[test]
+fn caller_refuses_bad_client_and_session() {
+    let long = "c".repeat(201);
+    let cases = [
+        ("", "MissingContext"),
+        ("   ", "MissingContext"),
+        (long.as_str(), "ContextTooLong"),
+        ("client\nline", "ContextControlChar"),
+        ("client\u{7}", "ContextControlChar"),
+        ("client\u{2028}line", "ContextControlChar"),
+        ("client\u{202E}name", "ContextControlChar"),
+        ("client\u{200B}name", "ContextControlChar"),
+    ];
+    for (bad, kind) in cases {
+        let r = Caller::new(ME, Scope::Write, bad, SESSION);
+        assert_eq!(
+            format!("{:?}", r.err()),
+            format!("Some(Context({kind}(Client)))"),
+            "{bad:?}"
+        );
+        let r = Caller::new(ME, Scope::Read, CLIENT, bad);
+        assert_eq!(
+            format!("{:?}", r.err()),
+            format!("Some(Context({kind}(Session)))"),
+            "{bad:?}"
+        );
+    }
+    let fits = "c".repeat(200);
+    let c = Caller::new(ME, Scope::Write, &fits, &fits).expect("200 bytes fit");
+    let s = seeded();
+    let v = ok(call(&s, &c, "kb_write", valid_args("kb_write", "")));
+    assert!(commit_message(&s, &v).contains(&format!("Client: {fits}\n")));
+}
+
+// Finding 8: the absolute rules heading and where its section ends.
+
+fn absolute_of(text: &str) -> AbsoluteRules {
+    Rules {
+        files: vec![RuleText {
+            path: PREFS_PATH.to_owned(),
+            text: text.to_owned(),
+        }],
+    }
+    .absolute()
+}
+
+fn absolute_text(text: &str) -> Option<String> {
+    absolute_of(text).files.first().map(|f| f.text.clone())
+}
+
+#[test]
+fn absolute_heading_forms_are_normalised() {
+    for heading in [
+        "## Absolute rules",
+        "##  Absolute rules",
+        "## Absolute   rules",
+        "##\tAbsolute rules",
+        "## Absolute rules:",
+        "## absolute RULES:",
+        "  ## Absolute rules  ",
+    ] {
+        let text = format!("# Mine\n\n{heading}\n\n- kept\n\n## Next\n\n- not kept\n");
+        assert_eq!(
+            absolute_text(&text).as_deref(),
+            Some("- kept\n"),
+            "{heading:?}"
+        );
+    }
+    for heading in [
+        "# Absolute rules",
+        "### Absolute rules",
+        "## Absolute rules::",
+        "## Absolute rulesx",
+        "## Absolute",
+        "## The absolute rules",
+        "## Absolute rules: more",
+    ] {
+        let text = format!("# Mine\n\n{heading}\n\n- not kept\n");
+        assert_eq!(absolute_text(&text), None, "{heading:?}");
+    }
+}
+
+#[test]
+fn absolute_section_ends_at_setext_heading() {
+    let level2 =
+        "# Mine\n\n## Absolute rules\n\n- one\n\nNext section\n------------\n\n- not this\n";
+    assert_eq!(absolute_text(level2).as_deref(), Some("- one\n"));
+    let level1 = "# Mine\n\n## Absolute rules\n\n- one\n\nTitle\n=====\n- not this\n";
+    assert_eq!(absolute_text(level1).as_deref(), Some("- one\n"));
+    let paragraph =
+        "## Absolute rules\n\n- one\n\nFirst line of a title\nsecond line of it\n---\n- not this\n";
+    assert_eq!(absolute_text(paragraph).as_deref(), Some("- one\n"));
+    // A line of dashes after a list item is a thematic break, not a heading.
+    let rule = "## Absolute rules\n\n- one\n---\n- two\n";
+    assert_eq!(absolute_text(rule).as_deref(), Some("- one\n---\n- two\n"));
+    // Inside a fence, text over dashes is code.
+    let fenced = "## Absolute rules\n\n- one\n```\ncode\n---\n```\n- two\n";
+    assert_eq!(
+        absolute_text(fenced).as_deref(),
+        Some("- one\n```\ncode\n---\n```\n- two\n")
+    );
+}
+
+#[test]
+fn absolute_unclosed_fence_runs_to_end_under_cap() {
+    let mut text = String::from("# Mine\n\n## Absolute rules\n\n- one\n```\n## Not a heading\n");
+    for i in 0..30 {
+        let line = format!("- fenced line {i:02} ");
+        text.push_str(&format!("{line:.<59}\n"));
+    }
+    let a = absolute_of(&text);
+    // 6 + 4 + 17 bytes, then 16 lines of 60 bytes fit under 1000.
+    assert_eq!(a.left_out_lines, 14);
+    assert_eq!(a.files.len(), 1);
+    let kept = &a.files[0].text;
+    assert!(kept.starts_with("- one\n```\n## Not a heading\n- fenced line 00 "));
+    assert!(kept.len() <= MAX_ABSOLUTE_BYTES);
+    assert_eq!(kept.lines().count(), 3 + 16);
+}
+
+// Finding 9: text arguments are capped before any storage call.
+
+const MAX_TEXT: usize = 1_048_576;
+
+fn too_long(field: &str) -> String {
+    format!("Arguments(TooLong {{ field: {field:?} }})")
+}
+
+#[test]
+fn text_arguments_are_capped() {
+    let over = "x".repeat(MAX_TEXT + 1);
+    let cases = [
+        ("kb_write", "content"),
+        ("kb_append", "text"),
+        ("kb_edit", "passage"),
+        ("kb_edit", "replacement"),
+        ("kb_append", "heading"),
+    ];
+    let reference = Counting::new(seeded());
+    failed(call(&reference, &writer(), "kb_no_such_tool", json!({})));
+    let error_calls = reference.calls.get();
+    for (tool, field) in cases {
+        let s = Counting::new(seeded());
+        let before = s.inner.commit_count();
+        let mut args = valid_args(tool, &overview_sha());
+        args[field] = json!(over);
+        let f = failed(call(&s, &writer(), tool, args));
+        assert_eq!(format!("{:?}", f.error), too_long(field), "{tool} {field}");
+        assert_eq!(
+            f.error.to_string(),
+            format!("argument {field} is longer than 1048576 bytes")
+        );
+        assert_eq!(f.to_json()["absolute_rules"], standard_absolute());
+        // Only the calls that read the short rules for the error.
+        assert_eq!(s.calls.get(), error_calls, "{tool} {field}");
+        assert_eq!(s.inner.commit_count(), before);
+    }
+}
+
+#[test]
+fn text_arguments_at_the_cap_are_accepted() {
+    let s = seeded();
+    let mut content = String::from("# Big\n");
+    content.push_str(&"a".repeat(MAX_TEXT - content.len() - 1));
+    content.push('\n');
+    assert_eq!(content.len(), MAX_TEXT);
+    let mut args = valid_args("kb_write", "");
+    args["content"] = json!(content);
+    ok(call(&s, &writer(), "kb_write", args));
+    assert_eq!(
+        at_head(&s, "projects/beta/overview.md").map(|c| c.len()),
+        Some(MAX_TEXT)
+    );
+    let at_cap = "y".repeat(MAX_TEXT);
+    let mut args = valid_args("kb_edit", &overview_sha());
+    args["replacement"] = json!(at_cap);
+    ok(call(&s, &writer(), "kb_edit", args));
+    let mut args = valid_args("kb_append", "");
+    args["path"] = json!("projects/beta/overview.md");
+    args["heading"] = json!("# Big");
+    args["text"] = json!(at_cap);
+    ok(call(&s, &writer(), "kb_append", args));
+    let mut args = valid_args("kb_edit", "");
+    args["expect_sha"] =
+        json!(BlobSha::of(&at_head(&s, "projects/alpha/overview.md").expect("file")).as_str());
+    args["passage"] = json!(at_cap.replace('y', "z"));
+    let f = failed(call(&s, &writer(), "kb_edit", args));
+    assert_eq!(f.error, ToolError::Write(WriteError::PassageMissing));
 }
