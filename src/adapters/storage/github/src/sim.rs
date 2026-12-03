@@ -59,6 +59,8 @@ pub struct SimCommit {
     pub tree: String,
     pub parents: Vec<String>,
     pub message: String,
+    /// The author sent in the create commit request, if any.
+    pub author: Option<(String, String)>,
 }
 
 /// A folder being edited while a tree is created.
@@ -224,16 +226,22 @@ impl State {
         sha
     }
 
-    fn write_commit(&mut self, tree: &str, parents: &[String], message: &str) -> String {
+    fn write_commit(
+        &mut self,
+        tree: &str,
+        parents: &[String],
+        message: &str,
+        author: Option<(String, String)>,
+    ) -> String {
         self.clock += 1;
         let mut text = format!("tree {tree}\n");
         for p in parents {
             text.push_str(&format!("parent {p}\n"));
         }
-        let who = format!(
-            "Sim Writer <sim@example.invalid> {} +0000",
-            1_800_000_000 + self.clock
-        );
+        let (name, email) = author
+            .clone()
+            .unwrap_or(("Sim Writer".to_owned(), "sim@example.invalid".to_owned()));
+        let who = format!("{name} <{email}> {} +0000", 1_800_000_000 + self.clock);
         text.push_str(&format!("author {who}\ncommitter {who}\n\n{message}"));
         let sha = sha1_hex("commit", text.as_bytes());
         self.commits.insert(
@@ -242,6 +250,7 @@ impl State {
                 tree: tree.to_owned(),
                 parents: parents.to_vec(),
                 message: message.to_owned(),
+                author,
             },
         );
         sha
@@ -345,7 +354,11 @@ impl State {
 
     fn commit_json(&self, sha: &str) -> Value {
         let c = &self.commits[sha];
-        let person = json!({"name": "Sim Writer", "email": "sim@example.invalid", "date": "2027-01-15T08:00:00Z"});
+        let (name, email) = c
+            .author
+            .clone()
+            .unwrap_or(("Sim Writer".to_owned(), "sim@example.invalid".to_owned()));
+        let person = json!({"name": name, "email": email, "date": "2027-01-15T08:00:00Z"});
         json!({
             "sha": sha,
             "node_id": "C_sim0001",
@@ -484,14 +497,18 @@ impl State {
                 ok(200, &self.commit_json(sha))
             }
             (Method::Get, ["git", "trees", sha]) => {
-                if !self.trees.contains_key(*sha) {
-                    return error(404, "Not Found");
-                }
+                // A commit sha names its tree, as git resolves a tree-ish.
+                let resolved: String = match self.commits.get(*sha) {
+                    Some(c) => c.tree.clone(),
+                    None if self.trees.contains_key(*sha) => (*sha).to_owned(),
+                    None => return error(404, "Not Found"),
+                };
+                let sha = resolved.as_str();
                 let mut entries = Vec::new();
                 if query.split('&').any(|q| q.starts_with("recursive=")) {
                     self.flatten(sha, "", &mut entries);
                 } else {
-                    for e in &self.trees[*sha] {
+                    for e in &self.trees[sha] {
                         entries.push(self.entry_json(e, &e.name));
                     }
                 }
@@ -567,7 +584,14 @@ impl State {
                 if parents.iter().any(|p| !self.commits.contains_key(p)) {
                     return error(422, "Parent SHA does not exist or is not a commit object");
                 }
-                let sha = self.write_commit(tree, &parents, message);
+                let author = match body.get("author") {
+                    None => None,
+                    Some(a) => match (a["name"].as_str(), a["email"].as_str()) {
+                        (Some(n), Some(e)) => Some((n.to_owned(), e.to_owned())),
+                        _ => return error(422, "author needs name and email"),
+                    },
+                };
+                let sha = self.write_commit(tree, &parents, message, author);
                 ok(201, &self.commit_json(&sha))
             }
             (Method::Patch, ["git", "refs", "heads", branch @ ..]) => {
@@ -595,16 +619,22 @@ impl State {
     /// Commits files straight into the model on top of the branch, as a
     /// writer outside the adapter would. Each file is (path, mode, content).
     pub fn commit_files(&mut self, files: &[(&str, &str, &str)], message: &str) -> String {
-        let parent = self.head.clone().expect("a branch");
-        let base = self.commits[&parent].tree.clone();
-        let mut root = self.load(&base);
         let entries: Vec<Value> = files
             .iter()
             .map(|(p, m, c)| json!({"path": p, "mode": m, "type": "blob", "content": c}))
             .collect();
-        self.apply(&mut root, &entries).expect("seed entries");
+        self.commit_entries(&entries, message)
+    }
+
+    /// Commits raw create tree entries straight into the model on top of
+    /// the branch, for example a submodule entry.
+    pub fn commit_entries(&mut self, entries: &[Value], message: &str) -> String {
+        let parent = self.head.clone().expect("a branch");
+        let base = self.commits[&parent].tree.clone();
+        let mut root = self.load(&base);
+        self.apply(&mut root, entries).expect("seed entries");
         let tree = self.store(&root);
-        let sha = self.write_commit(&tree, &[parent], message);
+        let sha = self.write_commit(&tree, &[parent], message, None);
         self.head = Some(sha.clone());
         sha
     }
@@ -640,7 +670,7 @@ impl Sim {
         };
         let empty = s.write_tree(Vec::new());
         assert_eq!(empty, "4b825dc642cb6eb9a060e54bf8d69288fbee4904");
-        let first = s.write_commit(&empty, &[], "initial commit");
+        let first = s.write_commit(&empty, &[], "initial commit", None);
         s.head = Some(first);
         Sim(Rc::new(RefCell::new(s)))
     }

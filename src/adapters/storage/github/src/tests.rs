@@ -297,37 +297,217 @@ fn file_and_folder_clash_sends_no_write() {
     }
 }
 
-/// A link or a submodule is never read as a note, and never replaced or
-/// deleted by a change.
-#[test]
-fn links_and_submodules_are_refused() {
+/// A repository holding notes/a.md and notes/b.md, a link notes/link.md
+/// and a submodule vendor/lib. The submodule points at an older commit of
+/// the same repository, so a store that descended into it would find
+/// files there.
+fn with_links() -> (Sim, GitHubStore<Sim>, CommitId) {
     let (sim, s) = seeded();
+    let older = sim.head();
     sim.0.borrow_mut().commit_files(
         &[("notes/link.md", "120000", "../secret/target.md")],
         "a link",
     );
-    let h = CommitId::new(sim.head());
-    let got = block_on(s.read(&h, "notes/link.md"));
-    assert_eq!(
-        got,
-        Err(StorageError::Adapter {
-            what: "the path is a link or a submodule, not a regular file",
-            status: None
-        })
+    sim.0.borrow_mut().commit_entries(
+        &[serde_json::json!({"path": "vendor/lib", "mode": "160000", "type": "commit", "sha": older})],
+        "a submodule",
     );
-    for change in [
-        put("notes/link.md", "x\n"),
-        Change::Delete {
-            path: "notes/link.md".to_owned(),
-        },
-    ] {
-        sim.clear_log();
-        let got = block_on(s.commit(&h, &[change], "m"));
-        assert!(matches!(got, Err(StorageError::Adapter { .. })), "{got:?}");
-        assert!(!sim.wrote());
+    let h = CommitId::new(sim.head());
+    (sim, s, h)
+}
+
+/// A link or a submodule is never read as a note, and never followed.
+#[test]
+fn links_and_submodules_are_not_read() {
+    let (_sim, s, h) = with_links();
+    for path in ["notes/link.md", "vendor/lib"] {
+        assert_eq!(
+            block_on(s.read(&h, path)),
+            Err(StorageError::Adapter {
+                what: "the path is a link or a submodule, not a regular file",
+                status: None
+            }),
+            "{path}"
+        );
     }
 }
 
+/// A change never replaces or deletes a link or a submodule.
+#[test]
+fn writes_over_links_and_submodules_are_refused() {
+    let (sim, s, h) = with_links();
+    for path in ["notes/link.md", "vendor/lib"] {
+        for change in [
+            put(path, "x\n"),
+            Change::Delete {
+                path: path.to_owned(),
+            },
+        ] {
+            sim.clear_log();
+            let got = block_on(s.commit(&h, &[change], "m"));
+            assert!(
+                matches!(got, Err(StorageError::Adapter { .. })),
+                "{path}: {got:?}"
+            );
+            assert!(!sim.wrote(), "{path}");
+        }
+    }
+    assert_eq!(sim.head(), h.as_str());
+}
+
+/// A change never writes or deletes under a link or a submodule.
+#[test]
+fn writes_under_links_and_submodules_are_refused() {
+    let (sim, s, h) = with_links();
+    for change in [
+        put("notes/link.md/x.md", "x\n"),
+        put("vendor/lib/notes/new.md", "x\n"),
+        Change::Delete {
+            path: "vendor/lib/notes/a.md".to_owned(),
+        },
+    ] {
+        sim.clear_log();
+        let got = block_on(s.commit(&h, std::slice::from_ref(&change), "m"));
+        assert_eq!(
+            got,
+            Err(StorageError::Adapter {
+                what: "a change would write under a link or a submodule",
+                status: None
+            }),
+            "{change:?}"
+        );
+        assert!(!sim.wrote(), "{change:?}");
+    }
+    assert_eq!(sim.head(), h.as_str());
+}
+
+/// A listing or a read never descends into a submodule.
+#[test]
+fn listing_does_not_descend_into_a_submodule() {
+    let (_sim, s, h) = with_links();
+    assert_eq!(
+        block_on(s.list(&h, "vendor/lib")),
+        Err(StorageError::NotFound)
+    );
+    assert_eq!(
+        block_on(s.list(&h, "vendor/lib/notes")),
+        Err(StorageError::NotFound)
+    );
+    assert_eq!(block_on(s.read(&h, "vendor/lib/notes/a.md")), Ok(None));
+    assert_eq!(
+        block_on(s.list(&h, "vendor")),
+        Ok(vec![kb_core::Entry {
+            name: "lib".to_owned(),
+            kind: kb_core::EntryKind::File
+        }])
+    );
+}
+
+fn commit_body(sim: &Sim) -> serde_json::Value {
+    let log = sim.0.borrow().log.clone();
+    let post = log
+        .iter()
+        .rev()
+        .find(|r| r.method == Method::Post && r.path.ends_with("git/commits"))
+        .expect("a create commit request");
+    serde_json::from_str(post.body.as_deref().unwrap()).unwrap()
+}
+
+/// Without an author set, no author is sent and GitHub picks its default.
+#[test]
+fn commit_without_author_sends_none() {
+    let (sim, s) = seeded();
+    let h = CommitId::new(sim.head());
+    let new = block_on(s.commit(&h, &[put("notes/c.md", "c\n")], "m")).unwrap();
+    assert!(commit_body(&sim).get("author").is_none());
+    assert_eq!(sim.0.borrow().commits[new.as_str()].author, None);
+}
+
+/// A configured author is sent with every commit, and never appears in an
+/// error or in Debug output.
+#[test]
+fn commit_with_author_sends_it() {
+    const NAME: &str = "Sample Writer";
+    const EMAIL: &str = "sample-writer@example.invalid";
+    let (sim, s) = seeded();
+    let s = s.with_author(NAME, EMAIL).unwrap();
+    let h = CommitId::new(sim.head());
+    let new = block_on(s.commit(&h, &[put("notes/c.md", "c\n")], "m")).unwrap();
+    assert_eq!(
+        commit_body(&sim)["author"],
+        serde_json::json!({"name": NAME, "email": EMAIL})
+    );
+    assert_eq!(
+        sim.0.borrow().commits[new.as_str()].author,
+        Some((NAME.to_owned(), EMAIL.to_owned()))
+    );
+    let d = format!("{s:?}");
+    assert!(!d.contains(NAME) && !d.contains(EMAIL), "{d}");
+    for status in [401, 422, 500] {
+        sim.hook(
+            Hook::on(Method::Post, "git/commits")
+                .answer(status, &format!("{{\"message\":\"{NAME} {EMAIL}\"}}")),
+        );
+        let e = block_on(s.commit(&new, &[put("notes/d.md", "d\n")], "m")).expect_err("an error");
+        let text = format!("{e} {e:?}");
+        assert!(!text.contains(NAME) && !text.contains(EMAIL), "{text}");
+    }
+}
+
+#[test]
+fn config_refuses_bad_author() {
+    let author = |name: &str, email: &str| {
+        let (_sim, s) = seeded();
+        s.with_author(name, email).map(|_| ())
+    };
+    assert_eq!(author("Sample Writer", "sample@example.invalid"), Ok(()));
+    assert_eq!(
+        author(
+            "S\u{e9}verine Exemple",
+            "12345+sample@users.noreply.example"
+        ),
+        Ok(())
+    );
+    let long = "x".repeat(101);
+    for name in [
+        "",
+        " lead",
+        "trail ",
+        "a\nb",
+        "a\tb",
+        "a<b",
+        "a>b",
+        long.as_str(),
+        "a\u{202e}b",
+        "a\u{200b}b",
+        "a\u{2028}b",
+    ] {
+        assert_eq!(
+            author(name, "a@b.example"),
+            Err(ConfigError::Author),
+            "{name:?}"
+        );
+    }
+    let long = format!("{}@b.example", "a".repeat(250));
+    for email in [
+        "",
+        "ab",
+        "a b@c",
+        "a@b@c",
+        "@b",
+        "a@",
+        "<a@b>",
+        "a@b\n",
+        "a\u{e9}@b",
+        long.as_str(),
+    ] {
+        assert_eq!(
+            author("Sample Writer", email),
+            Err(ConfigError::Author),
+            "{email:?}"
+        );
+    }
+}
 #[test]
 fn truncated_trees_are_refused() {
     let (sim, s) = seeded();

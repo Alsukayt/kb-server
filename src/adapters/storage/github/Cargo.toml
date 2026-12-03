@@ -32,6 +32,10 @@ break_github_size_cap = ["guard-removal"]
 break_github_commit_response = ["guard-removal"]
 break_github_config_check = ["guard-removal"]
 break_github_debug_redaction = ["guard-removal"]
+break_github_link_overwrite = ["guard-removal"]
+break_github_link_under = ["guard-removal"]
+break_github_submodule_descend = ["guard-removal"]
+break_github_author_check = ["guard-removal"]
 
 [dependencies]
 kb-core.workspace = true

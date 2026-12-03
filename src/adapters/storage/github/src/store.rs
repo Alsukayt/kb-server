@@ -9,7 +9,16 @@
 //! 1,000 entries of a folder. Trees and blobs have none of these problems,
 //! and they are the same API the commit uses. Trees and the tree of each
 //! commit are cached by sha inside one store, which is always correct
-//! because git objects never change.
+//! because git objects never change. The platform makes one store per
+//! incoming request, so a cache lives for one request only.
+//!
+//! Links and submodules are refused, never followed: reading one is an
+//! adapter error, a read or a listing never descends into a submodule, and
+//! a commit that would replace, delete or write under one is refused
+//! before anything is written.
+//!
+//! Commits carry the author set with [`GitHubStore::with_author`], or no
+//! author at all, and then GitHub uses the token's account.
 //!
 //! The commit, in this order. Nothing is written before every check passed.
 //!
@@ -78,6 +87,9 @@ pub enum ConfigError {
     /// The token is empty, too long, or holds a character that is not
     /// visible ASCII.
     Token,
+    /// The commit author's name or email is empty, too long, or holds a
+    /// control character, a format character or an angle bracket.
+    Author,
 }
 
 impl fmt::Display for ConfigError {
@@ -87,6 +99,7 @@ impl fmt::Display for ConfigError {
             ConfigError::Repository => "the repository name is not a valid GitHub repository name",
             ConfigError::Branch => "the branch name is not a plain branch name",
             ConfigError::Token => "the repository token is empty or malformed",
+            ConfigError::Author => "the commit author name or email is empty or malformed",
         })
     }
 }
@@ -116,6 +129,37 @@ fn valid_branch(s: &str) -> bool {
         && s.split('/')
             .all(|seg| !seg.is_empty() && !seg.starts_with('.') && !seg.ends_with('.'))
         && !s.contains("..")
+}
+
+/// The Unicode format characters a name must not hide: soft hyphen, bidi
+/// marks, overrides and isolates, zero width characters, the byte order
+/// mark, interlinear annotation and tag characters.
+fn is_format_char(c: char) -> bool {
+    matches!(c,
+        '\u{00ad}' | '\u{061c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+        | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}'
+        | '\u{2066}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}'
+        | '\u{e0000}'..='\u{e007f}')
+}
+
+/// A name git can hold in a commit header: 1 to 100 characters, no space
+/// around it, no control, separator or format character, no angle bracket.
+fn valid_author_name(s: &str) -> bool {
+    s.trim() == s
+        && (1..=100).contains(&s.chars().count())
+        && !s.chars().any(|c| {
+            c.is_control() || matches!(c, '<' | '>' | '\u{2028}' | '\u{2029}') || is_format_char(c)
+        })
+}
+
+/// An email git can hold: 3 to 254 bytes of visible ASCII, exactly one @
+/// with text on both sides, no angle bracket.
+fn valid_author_email(s: &str) -> bool {
+    (3..=254).contains(&s.len())
+        && s.bytes()
+            .all(|b| (0x21..=0x7e).contains(&b) && b != b'<' && b != b'>')
+        && s.split_once('@')
+            .is_some_and(|(a, b)| !a.is_empty() && !b.is_empty() && !b.contains('@'))
 }
 
 fn valid_token(t: &Secret) -> bool {
@@ -248,6 +292,7 @@ pub struct GitHubStore<T> {
     repo: String,
     branch: String,
     token: Secret,
+    author: Option<(String, String)>,
     commit_trees: RefCell<HashMap<String, String>>,
     trees: RefCell<HashMap<String, Rc<Vec<TreeEntry>>>>,
 }
@@ -262,6 +307,11 @@ impl<T> fmt::Debug for GitHubStore<T> {
             d.field("token", &self.token.expose());
         } else {
             d.field("token", &self.token);
+        }
+        if cfg!(feature = "break_github_debug_redaction") {
+            d.field("author", &self.author);
+        } else {
+            d.field("author_set", &self.author.is_some());
         }
         d.finish()
     }
@@ -299,9 +349,23 @@ impl<T: Transport> GitHubStore<T> {
             repo: repo.to_owned(),
             branch: branch.to_owned(),
             token,
+            author: None,
             commit_trees: RefCell::new(HashMap::new()),
             trees: RefCell::new(HashMap::new()),
         })
+    }
+
+    /// Sets the author of every commit this store makes. Without it no
+    /// author is sent, and GitHub uses the token's account. The name and
+    /// email are checked, and they never appear in an error or in `Debug`
+    /// output.
+    pub fn with_author(mut self, name: &str, email: &str) -> Result<Self, ConfigError> {
+        let check = !cfg!(feature = "break_github_author_check");
+        if check && (!valid_author_name(name) || !valid_author_email(email)) {
+            return Err(ConfigError::Author);
+        }
+        self.author = Some((name.to_owned(), email.to_owned()));
+        Ok(self)
     }
 
     fn repo_path(&self, rest: &str) -> String {
@@ -446,6 +510,14 @@ impl<T: Transport> GitHubStore<T> {
         for seg in segments {
             let next = match tree.iter().find(|e| e.path == *seg) {
                 Some(e) if e.kind == Kind::Tree => e.sha.clone(),
+                // Never into a submodule: its commit belongs to another
+                // repository.
+                Some(e)
+                    if e.kind == Kind::Commit
+                        && cfg!(feature = "break_github_submodule_descend") =>
+                {
+                    e.sha.clone()
+                }
                 _ => return Ok(None),
             };
             tree = self.tree(&next).await?;
@@ -497,10 +569,21 @@ impl<T: Transport> GitHubStore<T> {
                     None,
                 ));
             }
+            let path = change.path();
+            let under_link = path
+                .match_indices('/')
+                .any(|(i, _)| before.get(&path[..i]).is_some_and(|e| !e.regular()));
+            if under_link && !cfg!(feature = "break_github_link_under") {
+                return Err(adapter(
+                    "a change would write under a link or a submodule",
+                    None,
+                ));
+            }
+            let overwrite = !cfg!(feature = "break_github_link_overwrite");
             match change {
                 Change::Put { path, content } => {
                     let mode = match files.get(path) {
-                        Some(e) if !e.regular() => {
+                        Some(e) if !e.regular() && overwrite => {
                             return Err(adapter(
                                 "a change would replace a link or a submodule",
                                 None,
@@ -526,7 +609,7 @@ impl<T: Transport> GitHubStore<T> {
                         None if !cfg!(feature = "break_github_delete_check") => {
                             return Err(StorageError::NotFound);
                         }
-                        Some(e) if !e.regular() => {
+                        Some(e) if !e.regular() && overwrite => {
                             return Err(adapter("a deleted path is not a regular file", None));
                         }
                         _ => {}
@@ -653,7 +736,10 @@ impl<T: Transport> Storage for GitHubStore<T> {
             sha_field(&v["sha"], status)?
         };
 
-        let body = json!({"message": message, "tree": new_tree, "parents": [parent]});
+        let mut body = json!({"message": message, "tree": new_tree, "parents": [parent]});
+        if let Some((name, email)) = &self.author {
+            body["author"] = json!({"name": name, "email": email});
+        }
         let path = self.repo_path("git/commits");
         let (status, v) = self
             .call(Step::CreateCommit, Method::Post, path, Some(body))
