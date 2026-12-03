@@ -1,0 +1,3 @@
+# One guard per line: crate, cargo feature that removes the guard, name of the
+# test that must fail when the feature is on. Separate the three fields with
+# spaces. Blank lines and lines starting with # are ignored.
