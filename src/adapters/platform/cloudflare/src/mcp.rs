@@ -15,7 +15,8 @@
 
 use crate::grant::Grant;
 use crate::limits::MAX_BODY_BYTES;
-use kb_core::{Caller, CallerRefused, Scope};
+use kb_core::commit::check_context;
+use kb_core::{Caller, CallerRefused, ContextField};
 
 /// What a client or session that cannot be recorded becomes.
 pub const UNKNOWN: &str = "unknown";
@@ -27,16 +28,21 @@ pub const SESSION_RANDOM_CHARS: usize = 24;
 /// The most bytes of a client name kept in a session id.
 const MAX_NAME_BYTES: usize = 200;
 
-/// True when `value` may go into a commit message as a client or session.
-fn recordable(value: &str) -> bool {
-    Caller::new("check", Scope::Read, value, value).is_ok()
+/// True when `value` may go into a commit message as the client.
+fn recordable_client(value: &str) -> bool {
+    check_context(ContextField::Client, value).is_ok()
+}
+
+/// True when `value` may go into a commit message as the session.
+fn recordable_session(value: &str) -> bool {
+    check_context(ContextField::Session, value).is_ok()
 }
 
 /// The client name to record for a `clientInfo.name`, or `unknown`.
 pub fn client_name(raw: Option<&str>) -> String {
     match raw.map(str::trim) {
         Some(n) if cfg!(feature = "break_mcp_client_name") => n.to_owned(),
-        Some(n) if n.len() <= MAX_NAME_BYTES && recordable(n) => n.to_owned(),
+        Some(n) if n.len() <= MAX_NAME_BYTES && recordable_client(n) => n.to_owned(),
         _ => UNKNOWN.to_owned(),
     }
 }
@@ -77,7 +83,7 @@ pub fn session_from_header(header: Option<&str>) -> (String, String) {
         return unknown();
     }
     let client = client_name(unhex(name).as_deref());
-    let session = if recordable(random) {
+    let session = if recordable_session(random) {
         random.to_owned()
     } else {
         UNKNOWN.to_owned()
@@ -88,7 +94,7 @@ pub fn session_from_header(header: Option<&str>) -> (String, String) {
 /// The caller of a tool call.
 pub fn caller(grant: &Grant, session: &str, client: &str) -> Result<Caller, CallerRefused> {
     let client = client_name(Some(client));
-    let session = if recordable(session) {
+    let session = if recordable_session(session) {
         session
     } else {
         UNKNOWN
@@ -144,6 +150,7 @@ impl CappedBody {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kb_core::Scope;
 
     #[test]
     fn client_name_maps_to_unknown() {

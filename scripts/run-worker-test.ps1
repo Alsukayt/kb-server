@@ -97,31 +97,42 @@ try {
     $line = Select-String -Path $sizeLog -Pattern 'Total Upload: [\d.]+ KiB / gzip: [\d.]+ KiB' | Select-Object -First 1
     if ($line) { Note "size: $($line.Matches[0].Value) (limit 64 MiB uncompressed)" } else { Note 'size: not measured (see size.log)' }
 
-    # 3. Settings. The secrets go in env files, the variables as --var.
-    $mainEnv = Join-Path $LogDir 'main.env'
-    "GITHUB_CLIENT_SECRET=local-test-client-secret`nNOTES_TOKEN=local-test-notes-token`n" | Set-Content -Encoding ascii -NoNewline $mainEnv
-    $missingEnv = Join-Path $LogDir 'missing.env'
-    "GITHUB_CLIENT_SECRET=local-test-client-secret`n" | Set-Content -Encoding ascii -NoNewline $missingEnv
+    # 3. Settings. The six required settings are secrets (wrangler.toml
+    # [secrets] required), so they go in an env file per Worker; the
+    # optional variables and local switches go as --var.
+    function Write-EnvFile([string]$name, [string]$base, [switch]$NoToken) {
+        $lines = @(
+            "BASE_URL=$base",
+            'GITHUB_CLIENT_ID=Iv1.localtestclient',
+            'GITHUB_CLIENT_SECRET=local-test-client-secret',
+            'ALLOWED_ACCOUNTS=github:1000001,github:1000003',
+            'NOTES_REPOSITORY=example-owner/example-notes'
+        )
+        if (-not $NoToken) { $lines += 'NOTES_TOKEN=local-test-notes-token' }
+        $path = Join-Path $LogDir "$name.env"
+        (($lines -join "`n") + "`n") | Set-Content -Encoding ascii -NoNewline $path
+        return $path
+    }
+    $mainEnv = Write-EnvFile 'main' 'http://127.0.0.1:8787'
+    $missingEnv = Write-EnvFile 'missing' 'http://127.0.0.1:8788' -NoToken
+    $remoteEnv = Write-EnvFile 'remote' 'https://kb.example.test'
     $bytes = New-Object byte[] 32
     [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
     $revokeKey = ([BitConverter]::ToString($bytes) -replace '-', '').ToLower()
     $sha = [System.Security.Cryptography.SHA256]::Create()
     $revokeHash = ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::ASCII.GetBytes($revokeKey))) -replace '-', '').ToLower()
     $common = @(
-        'GITHUB_CLIENT_ID:Iv1.localtestclient',
-        'ALLOWED_ACCOUNTS:github:1000001,github:1000003',
-        'NOTES_REPOSITORY:example-owner/example-notes',
         'NOTES_BRANCH:main',
         'COMMIT_AUTHOR_NAME:Example Author',
         'COMMIT_AUTHOR_EMAIL:author@example.test',
         'LOCAL_GITHUB:http://127.0.0.1:8793',
         'LOCAL_CIMD_MAP:https://client.kb-local.test=http://127.0.0.1:8790'
     )
-    $main = Start-Wrangler 8787 9231 'main' $mainEnv ($common + @('BASE_URL:http://127.0.0.1:8787', "REVOKE_KEY_SHA256:$revokeHash", 'LOCAL_LOGIN_STORE_PROXY:on'))
+    $main = Start-Wrangler 8787 9231 'main' $mainEnv ($common + @("REVOKE_KEY_SHA256:$revokeHash", 'LOCAL_LOGIN_STORE_PROXY:on'))
     $started += $main
-    $missing = Start-Wrangler 8788 9232 'missing' $missingEnv ($common + @('BASE_URL:http://127.0.0.1:8788'))
+    $missing = Start-Wrangler 8788 9232 'missing' $missingEnv $common
     $started += $missing
-    $remote = Start-Wrangler 8789 9233 'remote' $mainEnv ($common + @('BASE_URL:https://kb.example.test'))
+    $remote = Start-Wrangler 8789 9233 'remote' $remoteEnv $common
     $started += $remote
     foreach ($w in $started) { if (-not (Wait-Wrangler $w)) { Note "wrangler on $($w.Port) did not start (see $($w.Log))" } }
 

@@ -61,9 +61,10 @@ pub const REQUIRED: [&str; 6] = [
     NOTES_TOKEN,
 ];
 
-/// The required settings that are secrets. wrangler.toml declares them
-/// under `[secrets] required`, so a deploy fails when one is missing.
-pub const REQUIRED_SECRETS: [&str; 2] = [GITHUB_CLIENT_SECRET, NOTES_TOKEN];
+/// The settings worker/wrangler.toml declares under `[secrets] required`:
+/// all of [`REQUIRED`], so a deploy fails early and names the missing one
+/// (inbox 007, item 9).
+pub const REQUIRED_SECRETS: [&str; 6] = REQUIRED;
 
 /// Every local only switch.
 pub const LOCAL_SWITCHES: [&str; 3] = [LOCAL_CIMD_MAP, LOCAL_GITHUB, LOCAL_LOGIN_STORE_PROXY];
@@ -463,6 +464,26 @@ pub(crate) mod tests {
         assert_eq!(load(&m).unwrap_err().setting, COMMIT_AUTHOR_EMAIL);
         let m = with(m, COMMIT_AUTHOR_EMAIL, "author@example.test");
         assert!(load(&m).unwrap().author.is_some());
+    }
+
+    #[test]
+    fn wrangler_declares_every_required_setting_as_a_secret() {
+        let w: toml::Table = toml::from_str(include_str!("../worker/wrangler.toml")).unwrap();
+        let declared: Vec<&str> = w["secrets"]["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        let mut want = REQUIRED_SECRETS.to_vec();
+        let mut got = declared.clone();
+        want.sort_unstable();
+        got.sort_unstable();
+        assert_eq!(got, want);
+        let vars = w["vars"].as_table().unwrap();
+        for name in REQUIRED.iter().chain(LOCAL_SWITCHES.iter()) {
+            assert!(!vars.contains_key(*name), "{name} is in [vars]");
+        }
     }
 
     #[test]
