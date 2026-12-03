@@ -70,6 +70,7 @@ url = "2.5"
 # Feature flags only, no patches: randomness and the clock come from the
 # JavaScript host. The cfg getrandom_backend is set in .cargo/config.toml.
 getrandom = { version = "0.3", features = ["wasm_js"] }
+uuid = { version = "1", features = ["js"] }
 chrono = { version = "0.4", default-features = false, features = ["wasmbind"] }
 
 [dev-dependencies]

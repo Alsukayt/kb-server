@@ -437,6 +437,17 @@ item(7, "Tokens, tools per scope, a tool call, a write landing as a commit", asy
     check(JSON.stringify(r.value?.rules ?? "").includes("Never invent a fact"), "no rules in the answer");
     return `kb_router at ${r.value.commit.slice(0, 8)} with the rules`;
   });
+  await sub("7.status_marker_and_credential", async () => {
+    const sid = await session(ctx.read.access_token);
+    const r = await call(ctx.read.access_token, sid, "kb_status", {});
+    const v = r.value ?? {};
+    check(r.status === 200 && !r.isError, r.text.slice(0, 200));
+    check(typeof v.build === "string" && v.build.length > 0, `build ${JSON.stringify(v.build)}`);
+    check(v.credential_set === true && v.credential_bytes === "local-test-notes-token".length, JSON.stringify(v));
+    check(!r.text.includes("local-test-notes-token"), "the credential value is in the answer");
+    check(v.head === sim.repo.head, `head ${v.head}`);
+    return `build "${v.build}", credential ${v.credential_bytes} bytes, value not shown`;
+  });
   await sub("7.write_lands_as_commit", async () => {
     const sid = await session(ctx.write.access_token);
     const before = sim.repo.head;

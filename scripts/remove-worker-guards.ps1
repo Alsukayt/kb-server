@@ -20,6 +20,7 @@ $root = Join-Path $repo 'logs\worker-guards'
 New-Item -ItemType Directory -Force $root | Out-Null
 $table = Join-Path $root 'table.txt'
 "remove-worker-guards $(Get-Date -Format o)" | Out-File -Encoding utf8 $table
+function Log([string]$s) { $s | Out-File -Append -Encoding utf8 $table; Write-Output $s }
 
 # feature, expected failed sub checks (comma separated). The budget line
 # breaks nothing in the code: it runs the test with a budget of one
@@ -59,16 +60,16 @@ try {
         & powershell @run | Out-Null
         $results = Join-Path $dir 'client-results.json'
         if (-not (Test-Path $results)) {
-            "NOT NOTICED $feature (no client results: the build or a Worker failed, see $dir)" | Tee-Object -Append -FilePath $table
+            Log "NOT NOTICED $feature (no client results: the build or a Worker failed, see $dir)"
             $bad++
             continue
         }
         $failed = @((Get-Content $results -Raw | ConvertFrom-Json).results | ForEach-Object { $_.failed } | Where-Object { $_ })
         $missing = @($expected | Where-Object { $failed -notcontains $_ })
         if ($missing.Count -eq 0) {
-            "noticed $feature ($($expected -join ', '))" | Tee-Object -Append -FilePath $table
+            Log "noticed $feature ($($expected -join ', '))"
         } else {
-            "NOT NOTICED $feature (passed: $($missing -join ', '))" | Tee-Object -Append -FilePath $table
+            Log "NOT NOTICED $feature (passed: $($missing -join ', '))"
             $bad++
         }
     }
@@ -80,8 +81,8 @@ try {
 if (-not $Only) {
     $dir = Join-Path $root 'restored'
     & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'run-worker-test.ps1') -LogDir $dir -Profile guard | Out-Null
-    if ($LASTEXITCODE -eq 0) { "restored: all sub checks pass" | Tee-Object -Append -FilePath $table }
-    else { "RESTORED BUILD FAILS (see $dir)" | Tee-Object -Append -FilePath $table; $bad++ }
+    if ($LASTEXITCODE -eq 0) { Log "restored: all sub checks pass" }
+    else { Log "RESTORED BUILD FAILS (see $dir)"; $bad++ }
 }
-"$count worker guards, $bad not noticed or failing" | Tee-Object -Append -FilePath $table
+Log "$count worker guards, $bad not noticed or failing"
 exit [int]($bad -gt 0)
