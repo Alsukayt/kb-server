@@ -41,8 +41,10 @@ pub const DYNAMIC_REGISTRATION: &str = "DYNAMIC_REGISTRATION";
 /// route (404).
 pub const REVOKE_KEY_SHA256: &str = "REVOKE_KEY_SHA256";
 /// The master key of encrypted folders: `kbmk1_` and 43 base64url
-/// characters. Required, a secret. It wraps each encrypted folder's data
-/// key; without it those notes cannot be read again.
+/// characters. A secret. Optional, but required as soon as
+/// KB_ENCRYPTED_FOLDERS lists a folder. It wraps each encrypted folder's
+/// data key; without it those notes cannot be read again. When set, its
+/// form is checked whether or not a folder is listed.
 pub const KB_MASTER_KEY: &str = "KB_MASTER_KEY";
 /// The owner's confirmation of a backup of the master key: the lowercase
 /// hex SHA-256 of the key's text, computed from the backed up copy.
@@ -51,7 +53,9 @@ pub const KB_MASTER_KEY: &str = "KB_MASTER_KEY";
 pub const KB_MASTER_KEY_BACKUP_SHA256: &str = "KB_MASTER_KEY_BACKUP_SHA256";
 /// The encrypted folders: folder paths separated by commas, for example
 /// `users/sample-user/personal`. Optional: unset or empty, no folder is
-/// encrypted.
+/// encrypted (encryption is off by default). Each listed folder needs its
+/// `.sensitive` marker in git. Set it as a secret or a variable of the
+/// Worker, never in the repository's wrangler.toml.
 pub const KB_ENCRYPTED_FOLDERS: &str = "KB_ENCRYPTED_FOLDERS";
 
 /// Local only: `on` makes the cipher self test fail, so the scripted
@@ -69,23 +73,27 @@ pub const LOCAL_GITHUB: &str = "LOCAL_GITHUB";
 pub const LOCAL_LOGIN_STORE_PROXY: &str = "LOCAL_LOGIN_STORE_PROXY";
 
 /// Every setting the server refuses to run without.
-pub const REQUIRED: [&str; 7] = [
+pub const REQUIRED: [&str; 6] = [
     BASE_URL,
     GITHUB_CLIENT_ID,
     GITHUB_CLIENT_SECRET,
     ALLOWED_ACCOUNTS,
     NOTES_REPOSITORY,
     NOTES_TOKEN,
-    KB_MASTER_KEY,
 ];
 
 /// The settings worker/wrangler.toml declares under `[secrets] required`:
 /// all of [`REQUIRED`], so a deploy fails early and names the missing one
 /// (inbox 007, item 9).
-pub const REQUIRED_SECRETS: [&str; 7] = REQUIRED;
+pub const REQUIRED_SECRETS: [&str; 6] = REQUIRED;
 
 /// Every local only switch.
-pub const LOCAL_SWITCHES: [&str; 3] = [LOCAL_CIMD_MAP, LOCAL_GITHUB, LOCAL_LOGIN_STORE_PROXY];
+pub const LOCAL_SWITCHES: [&str; 4] = [
+    LOCAL_CIMD_MAP,
+    LOCAL_GITHUB,
+    LOCAL_LOGIN_STORE_PROXY,
+    LOCAL_BREAK_SELF_TEST,
+];
 
 /// Why the settings were refused. Names the setting, never its value.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -280,6 +288,12 @@ impl Settings {
             }
             local.login_store_proxy = true;
         }
+        if let Some(v) = get(LOCAL_BREAK_SELF_TEST) {
+            if v != "on" {
+                return refuse(LOCAL_BREAK_SELF_TEST, "must be on or unset");
+            }
+            local.break_self_test = true;
+        }
 
         let mut allowed = Vec::new();
         for a in value(ALLOWED_ACCOUNTS)
@@ -339,10 +353,28 @@ impl Settings {
             Some(_) => return refuse(REVOKE_KEY_SHA256, "must be 64 lowercase hex digits"),
         };
 
-        let master_key = match MasterKey::parse(&value(KB_MASTER_KEY)) {
-            Ok(k) => k,
-            Err(_) if cfg!(feature = "break_settings_master_key") => MasterKey::from_bytes([0; 32]),
-            Err(_) => {
+        let encrypted_folders = match get(KB_ENCRYPTED_FOLDERS) {
+            None => EncryptedFolders::none(),
+            Some(v) => match EncryptedFolders::parse(&v) {
+                Ok(f) => f,
+                Err(e) => return refuse(KB_ENCRYPTED_FOLDERS, e.0),
+            },
+        };
+        let master_key = match get(KB_MASTER_KEY).map(|v| MasterKey::parse(&v)) {
+            None if !encrypted_folders.is_empty()
+                && !cfg!(feature = "break_settings_master_key_needed") =>
+            {
+                return refuse(
+                    KB_MASTER_KEY,
+                    "is missing while KB_ENCRYPTED_FOLDERS lists folders",
+                );
+            }
+            None => None,
+            Some(Ok(k)) => Some(k),
+            Some(Err(_)) if cfg!(feature = "break_settings_master_key_form") => {
+                Some(MasterKey::from_bytes([0; 32]))
+            }
+            Some(Err(_)) => {
                 return refuse(
                     KB_MASTER_KEY,
                     "is not a master key: kbmk1_ followed by 43 base64url characters",
@@ -356,7 +388,7 @@ impl Settings {
             {
                 Some(h)
             }
-            Some(_) if cfg!(feature = "break_settings_master_key") => None,
+            Some(_) if cfg!(feature = "break_settings_master_key_digest") => None,
             Some(_) => {
                 return refuse(
                     KB_MASTER_KEY_BACKUP_SHA256,
@@ -378,8 +410,8 @@ impl Settings {
             author,
             dynamic_registration,
             revoke_key_sha256,
-            master_key: Some(master_key),
-            encrypted_folders: EncryptedFolders::none(),
+            master_key,
+            encrypted_folders,
             master_key_backup_sha256,
             local,
         })

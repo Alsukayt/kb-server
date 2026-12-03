@@ -29,10 +29,15 @@ new_sqlite_classes = ["LoginStore"]
 #                         github:<number>, comma separated
 #   NOTES_REPOSITORY      owner/name of the notes repository
 #   NOTES_TOKEN           fine grained token for that repository only
+# Optional, encryption per folder, off by default. Set each with wrangler
+# secret put, never in this file:
+#   KB_ENCRYPTED_FOLDERS  the encrypted folders, comma separated, for
+#                         example users/<folder>/personal. Each needs its
+#                         .sensitive marker in git.
 #   KB_MASTER_KEY         the master key of encrypted folders, kbmk1_...
-#                         (kb-keys new). Back it up first: without it the
-#                         encrypted notes cannot be read again.
-# Optional, also set with wrangler secret put:
+#                         (kb-keys new). Required once a folder is listed.
+#                         Back it up first: without it the encrypted notes
+#                         cannot be read again.
 #   KB_MASTER_KEY_BACKUP_SHA256  SHA-256 of the backed up key (kb-keys
 #                         digest). Until it is set and matches, every write
 #                         into an encrypted folder is refused.
@@ -47,7 +52,6 @@ required = [
   "ALLOWED_ACCOUNTS",
   "NOTES_REPOSITORY",
   "NOTES_TOKEN",
-  "KB_MASTER_KEY",
 ]
 
 # Optional settings. An empty value counts as unset.

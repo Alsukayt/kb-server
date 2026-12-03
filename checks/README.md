@@ -36,7 +36,7 @@ or message are replaced by `?`.
 | 4 | warn | Frontmatter holds only `title` and `updated`, and is closed. |
 | 5 | warn | No note outside a person's own folder points into `users/<login>/personal/`. |
 | 6 | fail | No secrets. |
-| 7 | warn | No personal data outside folders marked sensitive. |
+| 7 | warn | No personal data outside folders marked sensitive. Markers and encrypted files agree. |
 | 8 | warn | No text aimed at instructing the assistant. |
 
 ### Routers and how a path is recognised (checks 1 and 2)
@@ -92,7 +92,9 @@ the newest commit.
   `kb-checks/src/notes.rs` recognises exactly the server's format (see
   `src/core/src/seal.rs`): a first line `kb-sealed 1 <32 lowercase hex>`,
   then standard base64 in lines of 76 characters, the last one 1 to 76,
-  decoding to at least 28 bytes, and a final line break. Every check skips
+  decoding to at least 28 bytes, and a final line break. The same file with
+  every line ending in CRLF, as a clone on Windows may hold it, counts too;
+  mixed line endings do not. Every check skips
   such a file and check 6 warns that it was not scanned. A note that only
   starts with the same words is read as text.
 
@@ -163,9 +165,23 @@ the body of a private key whose `-----BEGIN` line was removed.
 
 A folder is marked sensitive by a file named `.sensitive` inside it. The file
 may be empty. The mark covers every note below that folder. Check 7 skips
-those notes. A `.sensitive` file at the root marks everything. The server
-encrypts every note it writes below a marked folder, and keeps the folder's
-wrapped key in the same file (see `src/core/src/seal.rs`).
+those notes. A `.sensitive` file at the root marks everything.
+
+An empty marker only allows personal data. Encryption is a separate choice:
+the server encrypts a folder only when the owner lists it in the setting
+`KB_ENCRYPTED_FOLDERS`. Its first encrypted write then puts the folder's
+wrapped key into the same marker file (see `src/core/src/seal.rs`). A
+marker with a line `wrapped = ...` holds a key: its folder is encrypted.
+A byte order mark and CRLF line endings in the marker are allowed.
+
+Check 7 also warns, with no line number, when the markers and the files do
+not agree:
+
+| Message | When |
+| --- | --- |
+| encrypted file with no folder key on its path | a note in the encrypted format, and no marker on its path holds a key: it was moved, or its marker was deleted or emptied |
+| plain note in an encrypted folder | a note that is not encrypted, below a marker that holds a key: written before the folder was encrypted, or by hand. The server encrypts it on its next write; its plain text stays in git history |
+| file named like the .sensitive marker but not exactly .sensitive, it marks nothing | a file such as `.Sensitive` or `.sensitive.txt` |
 
 ### Text aimed at the assistant (check 8)
 

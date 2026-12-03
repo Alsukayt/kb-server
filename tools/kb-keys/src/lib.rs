@@ -9,6 +9,9 @@
 //!   key from the old master key to the new one and commits the changed
 //!   marker files in one commit. No note is opened or changed: the data
 //!   keys stay the same, so the encrypted files stay byte for byte the same.
+//!   It runs only on a clean clone with an upstream branch it is not behind
+//!   (pull first; it never fetches), and when a write fails it puts back
+//!   every marker it already rewrote.
 //!
 //! What rotation does not do: git history keeps the old markers, and the
 //! data keys do not change. Someone who holds the old master key and a copy
@@ -242,16 +245,76 @@ fn git(opts: &RotateOptions, args: &[&str]) -> Result<String, String> {
     }
 }
 
+/// Refuses a clone that is not safe to rotate in: changes that are not
+/// committed (untracked files included), no upstream branch, or a branch
+/// behind its upstream as last fetched. A clone behind the repository
+/// could miss a folder keyed since, which would stay on the old key. The
+/// tool never fetches: the owner pulls first, as docs/SETUP.md says.
+fn check_clone(opts: &RotateOptions) -> Result<(), Refusal> {
+    let git_err = |what: &str, e: String| Refusal::Io(format!("git {what} failed: {e}"));
+    if !cfg!(feature = "break_rotate_clean_tree") {
+        let status = git(opts, &["status", "--porcelain", "--untracked-files=all"])
+            .map_err(|e| git_err("status", e))?;
+        if !status.is_empty() {
+            return Err(Refusal::DirtyTree);
+        }
+    }
+    if !cfg!(feature = "break_rotate_upstream") {
+        if git(
+            opts,
+            &[
+                "rev-parse",
+                "--abbrev-ref",
+                "--symbolic-full-name",
+                "@{upstream}",
+            ],
+        )
+        .is_err()
+        {
+            return Err(Refusal::NoUpstream);
+        }
+        let behind = git(opts, &["rev-list", "--count", "HEAD..@{upstream}"])
+            .map_err(|e| git_err("rev-list", e))?;
+        let n: u64 = behind
+            .parse()
+            .map_err(|_| Refusal::Io("git rev-list gave no count".to_owned()))?;
+        if n > 0 {
+            return Err(Refusal::Behind(n));
+        }
+    }
+    Ok(())
+}
+
+/// Puts back the text each marker had before the rotation. Returns the
+/// markers that could not be put back.
+fn restore(originals: &[(PathBuf, String)]) -> Vec<String> {
+    let mut failed = Vec::new();
+    for (full, text) in originals {
+        let same = fs::read_to_string(full).is_ok_and(|t| &t == text);
+        if !same && fs::write(full, text).is_err() {
+            failed.push(full.display().to_string());
+        }
+    }
+    failed
+}
+
 /// Rewraps every keyed marker under the folder from the old master key to
 /// the new one, then commits them in one commit. All or nothing: every
 /// marker is rewrapped in memory first, and when one fails, no file is
-/// written. No note is opened.
+/// written; when a write fails, every marker already rewritten is put back.
+/// In a git work tree it runs only on a clean clone that has an upstream
+/// branch and is not behind it. No note is opened.
 pub fn rotate(cipher: &RustCipher, opts: &RotateOptions) -> Result<Rotation, Refusal> {
     if opts.old == opts.new {
         return Err(Refusal::SameKey);
     }
+    let in_git = git(opts, &["rev-parse", "--is-inside-work-tree"]).as_deref() == Ok("true");
+    if in_git {
+        check_clone(opts)?;
+    }
     let mut done = Rotation::default();
-    let mut writes: Vec<(String, String)> = Vec::new();
+    // Path, new text, old text.
+    let mut writes: Vec<(String, String, String)> = Vec::new();
     for path in find_markers(&opts.folder)? {
         let full = opts.folder.join(&path);
         let text = fs::read_to_string(&full).map_err(|e| io_err("cannot read", &full, &e))?;
@@ -263,14 +326,31 @@ pub fn rotate(cipher: &RustCipher, opts: &RotateOptions) -> Result<Rotation, Ref
                 if cfg!(feature = "break_rotate_all_or_nothing") {
                     fs::write(&full, &t).map_err(|e| io_err("cannot write", &full, &e))?;
                 }
-                writes.push((path, t));
+                writes.push((path, t, text));
             }
             Err(error) => return Err(Refusal::Marker { path, error }),
         }
     }
-    for (path, text) in &writes {
+    let mut originals: Vec<(PathBuf, String)> = Vec::new();
+    for (path, text, old) in &writes {
         let full = opts.folder.join(path);
-        fs::write(&full, text).map_err(|e| io_err("cannot write", &full, &e))?;
+        if let Err(e) = fs::write(&full, text) {
+            let what = io_err("cannot write", &full, &e);
+            if cfg!(feature = "break_rotate_restore") {
+                return Err(what);
+            }
+            originals.push((full, old.clone()));
+            let failed = restore(&originals);
+            return Err(Refusal::Io(if failed.is_empty() {
+                format!("{what}. Every marker already rewritten was put back: nothing was changed.")
+            } else {
+                format!(
+                    "{what}. These markers could not be put back; restore them with git checkout: {}",
+                    failed.join(", ")
+                )
+            }));
+        }
+        originals.push((full, old.clone()));
         done.changed.push(path.clone());
     }
     if cfg!(feature = "break_rotate_files") {

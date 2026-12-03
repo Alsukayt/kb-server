@@ -13,10 +13,13 @@
 //! shorter or equal, and the file ends with a line break. The associated
 //! data binds the ciphertext to its path and its key id
 //! ([`file_aad`]), so a ciphertext copied or moved to another path does not
-//! decrypt there. checks/kb-checks recognises exactly this format.
+//! decrypt there. checks/kb-checks recognises exactly this format. The same
+//! file with every line ending in CRLF, as a clone on Windows may hold it,
+//! reads the same; mixed line endings do not.
 //!
-//! A folder marker, `<folder>/.sensitive`, marks the folder and everything
-//! below it as encrypted. It is empty until the server's first encrypted
+//! A folder marker, `<folder>/.sensitive`, sits in every encrypted folder,
+//! that is every folder listed in KB_ENCRYPTED_FOLDERS (see
+//! [`crate::encrypted`]). It is empty until the server's first encrypted
 //! write into the folder, which writes the folder's data key into it,
 //! wrapped by the master key:
 //!
@@ -29,7 +32,9 @@
 //! ```
 //!
 //! A marker that holds only blank lines and lines starting with `#` has no
-//! key yet. Any other text that is not exactly these four fields makes the
+//! key yet; a leading byte order mark and CRLF endings are ignored. In a
+//! folder that is not listed, such an empty marker only allows personal
+//! data there (check 7). Any other text that is not exactly these four fields makes the
 //! marker unreadable, and the server then refuses every encrypted write and
 //! read in that folder rather than guess.
 
@@ -83,6 +88,19 @@ pub fn parse_file(text: &str) -> FileForm {
 }
 
 fn parse_sealed(text: &str) -> Option<SealedFile> {
+    // A clone on Windows may end every line with CRLF: the same file. Mixed
+    // line endings are not the format.
+    let normalized;
+    let text = if text.contains('\r') {
+        let pairs = text.matches("\r\n").count();
+        if pairs != text.matches('\r').count() || pairs != text.matches('\n').count() {
+            return None;
+        }
+        normalized = text.replace("\r\n", "\n");
+        normalized.as_str()
+    } else {
+        text
+    };
     let body = text.strip_suffix('\n')?;
     let mut lines = body.split('\n');
     let first = lines.next()?;
@@ -168,6 +186,9 @@ pub struct WrappedKey {
 
 /// Reads a marker's text.
 pub fn parse_marker(text: &str) -> Marker {
+    // An editor may add a UTF-8 byte order mark; CRLF endings are read by
+    // lines() and trim().
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let lines: Vec<&str> = text
         .lines()
         .map(str::trim)

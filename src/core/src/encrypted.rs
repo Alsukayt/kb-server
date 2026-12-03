@@ -24,14 +24,25 @@
 //! - A marker it cannot read, and a marker the master key does not open. It
 //!   never replaces such a marker with a new key, because that would lose
 //!   the files encrypted under the old one.
+//! - Any write into a listed folder whose marker is missing: a deleted
+//!   marker never turns writes plain.
+//! - Any write into a folder that is not listed but whose marker holds a
+//!   key: it is never written plain and never given a new key.
 //!
-//! Marking: a folder is encrypted when it, or a folder above it, holds the
-//! marker file `.sensitive` (see [`crate::seal`]). The outermost marker on
-//! a path governs writes: its data key encrypts every new file below it. A
-//! marker nested inside an encrypted folder adds nothing for writes. Reads
+//! Marking: encryption is opted in. A folder is encrypted when it, or a
+//! folder above it, is listed in the setting KB_ENCRYPTED_FOLDERS
+//! ([`EncryptedFolders`]); the listed folder holds the marker file
+//! `.sensitive` (see [`crate::seal`]), whose data key encrypts every new
+//! file below it. A marker nested inside a listed folder adds nothing for
+//! writes. An empty marker in a folder that is not listed only allows
+//! personal data there (check 7 of kb-checks): writes stay plain. Reads
 //! look for the key named in the file's header among every marker on the
-//! path, so adding a marker above an encrypted folder later does not lock
-//! its files.
+//! path, listed or not, so a folder taken off the list stays readable.
+//!
+//! Commit messages: the reason a client gives is withheld for any commit
+//! that touches an encrypted folder ([`WITHHELD_REASON`]); the action line
+//! with its paths, the client and the session stay. Paths are not secret
+//! by design.
 //!
 //! Blob shas: for an encrypted file, the sha the core sees, returns and
 //! takes as `expect_sha` is the git blob sha of the decrypted text, not of
@@ -110,10 +121,36 @@ impl EncryptedFolders {
         Self::default()
     }
 
-    /// Reads the setting.
+    /// Reads the setting: folder paths from the repository root, separated
+    /// by commas, spaces around each ignored. Empty or only spaces: no
+    /// folder. Each folder follows the path rule for folders (lowercase a
+    /// to z, 0 to 9, hyphen, underscore and dot, no segment starting with a
+    /// dot, no folder name ending in .md, no leading, trailing or double
+    /// slash). The root cannot be listed, a folder cannot be listed twice,
+    /// and no listed folder may sit inside another.
     pub fn parse(text: &str) -> Result<Self, FoldersError> {
-        let _ = text;
-        Ok(Self::default())
+        if text.trim().is_empty() {
+            return Ok(Self::default());
+        }
+        let mut out: Vec<String> = Vec::new();
+        for entry in text.split(',') {
+            let f = entry.trim();
+            if !cfg!(feature = "break_folders_validation") {
+                check_folder(f)?;
+                for other in &out {
+                    if other == f {
+                        return Err(FoldersError("names a folder twice"));
+                    }
+                    if f.starts_with(&format!("{other}/")) || other.starts_with(&format!("{f}/")) {
+                        return Err(FoldersError(
+                            "names a folder inside another listed folder; list the outer one only",
+                        ));
+                    }
+                }
+            }
+            out.push(f.to_owned());
+        }
+        Ok(Self(out))
     }
 
     /// True when no folder is listed.
@@ -128,9 +165,64 @@ impl EncryptedFolders {
 
     /// The listed folder that `folder` is, or sits in.
     pub fn listing(&self, folder: &str) -> Option<&str> {
-        let _ = folder;
-        None
+        self.0
+            .iter()
+            .find(|l| folder == l.as_str() || folder.starts_with(&format!("{l}/")))
+            .map(String::as_str)
     }
+}
+
+/// One listed folder against the path rule for folders.
+fn check_folder(f: &str) -> Result<(), FoldersError> {
+    if f.is_empty() {
+        return Err(FoldersError(
+            "names an empty folder: folder paths are separated by single commas",
+        ));
+    }
+    if f.len() > crate::path::MAX_PATH_BYTES {
+        return Err(FoldersError("names a folder longer than 255 bytes"));
+    }
+    for seg in f.split('/') {
+        if seg.is_empty() {
+            return Err(FoldersError(
+                "must hold folder paths from the repository root, with no leading, trailing or double slash",
+            ));
+        }
+        if seg.starts_with('.') {
+            return Err(FoldersError(
+                "names a folder with a segment that starts with a dot",
+            ));
+        }
+        let allowed =
+            |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.');
+        if !seg.chars().all(allowed) {
+            return Err(FoldersError(
+                "may hold only a to z, 0 to 9, hyphen, underscore, dot, slash and commas",
+            ));
+        }
+        if seg.ends_with(".md") {
+            return Err(FoldersError("names a folder ending in .md"));
+        }
+    }
+    Ok(())
+}
+
+/// The commit message with the reason replaced by [`WITHHELD_REASON`]. The
+/// action line, with its paths, and the client and session lines stay.
+fn withhold_reason(message: &str) -> String {
+    let mut out = String::with_capacity(message.len());
+    for line in message.split_inclusive('\n') {
+        if line.starts_with("Reason: ") {
+            out.push_str("Reason: ");
+            out.push_str(WITHHELD_REASON);
+            if line.ends_with('\n') {
+                out.push('\n');
+            }
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
 }
 
 impl fmt::Display for EncryptionError {
@@ -355,9 +447,11 @@ pub async fn wrap_key<C: Cipher>(
     key: &DataKey,
 ) -> Result<WrappedKey, EncryptionError> {
     let mut nonce = [0u8; NONCE_BYTES];
-    cipher
-        .fill_random(&mut nonce)
-        .map_err(|_| EncryptionError::Cipher)?;
+    if !cfg!(feature = "break_wrap_fixed_nonce") {
+        cipher
+            .fill_random(&mut nonce)
+            .map_err(|_| EncryptionError::Cipher)?;
+    }
     let body = cipher
         .seal(
             master.expose(),
@@ -384,10 +478,14 @@ pub async fn seal_text<C: Cipher>(
     key: &DataKey,
     plain: &str,
 ) -> Result<String, EncryptionError> {
+    // A new random nonce for every seal: one key encrypts many files and
+    // every version of each, and AES-GCM must never see a nonce twice.
     let mut nonce = [0u8; NONCE_BYTES];
-    cipher
-        .fill_random(&mut nonce)
-        .map_err(|_| EncryptionError::Cipher)?;
+    if !cfg!(feature = "break_seal_fixed_nonce") {
+        cipher
+            .fill_random(&mut nonce)
+            .map_err(|_| EncryptionError::Cipher)?;
+    }
     let body = cipher
         .seal(
             key.expose(),
@@ -459,7 +557,11 @@ pub async fn rewrap_marker<C: Cipher>(
         .await
         .map_err(|_| EncryptionError::Cipher)?;
     if w.master == new_id && old_id != new_id {
-        unwrap_key(cipher, new, &new_id, folder, &w).await?;
+        // It names the new key: it must also open with it, or the marker
+        // was changed by hand and the rotation would report a key it lost.
+        if !cfg!(feature = "break_rotate_already_new_unwrap") {
+            unwrap_key(cipher, new, &new_id, folder, &w).await?;
+        }
         return Ok(Rewrapped::AlreadyNew);
     }
     let key = unwrap_key(cipher, old, &old_id, folder, &w).await?;
@@ -472,16 +574,66 @@ pub async fn rewrap_marker<C: Cipher>(
     Ok(Rewrapped::Changed(seal::format_marker(&again)))
 }
 
-/// The marker that governs writes on a path, and the keys every marker on
-/// the path holds.
-struct PathKeys {
-    /// The outermost marker's folder and its state, when the path is in an
-    /// encrypted folder.
-    governing: Option<(String, Marker)>,
-    /// Every keyed marker on the path, outermost first, with its folder.
-    keyed: Vec<(String, WrappedKey)>,
-    /// True when any marker on the path is unreadable.
-    unreadable: bool,
+/// Every marker on a path, outermost first, with its folder.
+type PathMarkers = Vec<(String, Marker)>;
+
+/// How a commit treats the changes in one folder.
+#[derive(Clone, Debug)]
+enum Policy {
+    /// No listed folder and no key on the path: stored as given.
+    Plain,
+    /// Inside a listed folder: encrypted with the data key in the marker of
+    /// `folder`, the listed folder.
+    Encrypted {
+        /// The listed folder.
+        folder: String,
+        /// Its marker.
+        marker: Marker,
+    },
+    /// Every change in the folder is refused with this error.
+    Refused(EncryptionError),
+}
+
+/// The policy for a folder, from the listing and the markers on its path.
+///
+/// - Inside a listed folder: encrypted under the listed folder's own
+///   marker. Its marker missing, or any marker on the path unreadable,
+///   refuses. A marker nested inside adds nothing for writes.
+/// - Not inside a listed folder: a marker that holds a key refuses (the
+///   folder was encrypted and must be listed again, never written plain or
+///   newly keyed); an unreadable marker refuses (it may be a damaged key);
+///   an empty marker only allows personal data there (check 7): plain.
+fn policy(folders: &EncryptedFolders, folder: &str, markers: &PathMarkers) -> Policy {
+    let unreadable = markers.iter().any(|(_, m)| matches!(m, Marker::Unreadable))
+        && !cfg!(feature = "break_marker_unreadable");
+    let Some(listed) = folders.listing(folder) else {
+        let keyed = markers.iter().any(|(_, m)| matches!(m, Marker::Keyed(_)));
+        if keyed && !cfg!(feature = "break_unlisted_keyed") {
+            return Policy::Refused(EncryptionError::NotListed);
+        }
+        if unreadable {
+            return Policy::Refused(EncryptionError::MarkerUnreadable);
+        }
+        return Policy::Plain;
+    };
+    if unreadable {
+        return Policy::Refused(EncryptionError::MarkerUnreadable);
+    }
+    let governing = if cfg!(feature = "break_outermost_marker") {
+        // Removed guard: the innermost marker at or below the listed
+        // folder governs.
+        markers.iter().rev().find(|(f, _)| f.len() >= listed.len())
+    } else {
+        markers.iter().find(|(f, _)| f == listed)
+    };
+    match governing {
+        Some((f, m)) => Policy::Encrypted {
+            folder: f.clone(),
+            marker: m.clone(),
+        },
+        None if cfg!(feature = "break_listed_marker_missing") => Policy::Plain,
+        None => Policy::Refused(EncryptionError::MarkerMissing),
+    }
 }
 
 /// A storage that encrypts and decrypts the files of encrypted folders.
@@ -519,24 +671,12 @@ impl<S: Storage, C: Cipher> EncryptingStore<S, C> {
         &self.inner
     }
 
-    async fn path_keys(&self, at: &CommitId, folder: &str) -> Result<PathKeys, StorageError> {
-        let mut out = PathKeys {
-            governing: None,
-            keyed: Vec::new(),
-            unreadable: false,
-        };
+    async fn path_markers(&self, at: &CommitId, folder: &str) -> Result<PathMarkers, StorageError> {
+        let mut out = Vec::new();
         for f in seal::ancestors(folder) {
-            let Some(file) = self.inner.read(at, &seal::marker_path(&f)).await? else {
-                continue;
-            };
-            let m = seal::parse_marker(&file.content);
-            match &m {
-                Marker::Keyed(w) => out.keyed.push((f.clone(), w.clone())),
-                Marker::Unreadable => out.unreadable = true,
-                Marker::Empty => {}
-            }
-            if out.governing.is_none() {
-                out.governing = Some((f, m));
+            if let Some(file) = self.inner.read(at, &seal::marker_path(&f)).await? {
+                let m = seal::parse_marker(&file.content);
+                out.push((f, m));
             }
         }
         Ok(out)
@@ -549,9 +689,13 @@ impl<S: Storage, C: Cipher> EncryptingStore<S, C> {
         f: &SealedFile,
     ) -> Result<String, StorageError> {
         let master = self.keys.master()?;
-        let keys = self.path_keys(at, seal::folder_of(path)).await?;
-        let Some((folder, w)) = keys.keyed.iter().find(|(_, w)| w.key == f.key) else {
-            if keys.unreadable {
+        let markers = self.path_markers(at, seal::folder_of(path)).await?;
+        let found = markers.iter().find_map(|(folder, m)| match m {
+            Marker::Keyed(w) if w.key == f.key => Some((folder, w)),
+            _ => None,
+        });
+        let Some((folder, w)) = found else {
+            if markers.iter().any(|(_, m)| matches!(m, Marker::Unreadable)) {
                 return Err(EncryptionError::MarkerUnreadable.into());
             }
             return Err(EncryptionError::KeyNotFound.into());
@@ -627,7 +771,7 @@ impl<S: Storage, C: Cipher> Storage for EncryptingStore<S, C> {
         message: &str,
     ) -> Result<CommitId, StorageError> {
         for c in changes {
-            if seal::is_marker_path(c.path()) {
+            if seal::is_marker_path(c.path()) && !cfg!(feature = "break_marker_path") {
                 return Err(EncryptionError::MarkerPath.into());
             }
             if let Change::Put { content, .. } = c
@@ -637,27 +781,26 @@ impl<S: Storage, C: Cipher> Storage for EncryptingStore<S, C> {
                 return Err(EncryptionError::SealedContent.into());
             }
         }
-        // The governing marker of every folder the commit touches, at the
-        // parent the core read from.
-        let mut governing: HashMap<String, Option<(String, Marker)>> = HashMap::new();
+        // The policy of every folder the commit touches, from the listing
+        // and the markers at the parent the core read from. A refusal for
+        // any change refuses the whole commit, deletes included.
+        let mut policies: HashMap<String, Policy> = HashMap::new();
         for c in changes {
             let folder = seal::folder_of(c.path());
-            if !governing.contains_key(folder) {
-                let keys = self.path_keys(parent, folder).await?;
-                // Any unreadable marker on the path refuses the write: the
-                // server never guesses which key or which folder is meant.
-                let g = match (keys.unreadable, keys.governing) {
-                    (true, _) if cfg!(feature = "break_marker_unreadable") => None,
-                    (true, Some((f, _))) => Some((f, Marker::Unreadable)),
-                    (_, other) => other,
-                };
-                governing.insert(folder.to_owned(), g);
+            if !policies.contains_key(folder) {
+                let markers = self.path_markers(parent, folder).await?;
+                let p = policy(&self.folders, folder, &markers);
+                if let Policy::Refused(e) = p {
+                    return Err(e.into());
+                }
+                policies.insert(folder.to_owned(), p);
             }
         }
         let encrypted = |p: &str| {
-            governing
-                .get(seal::folder_of(p))
-                .is_some_and(Option::is_some)
+            matches!(
+                policies.get(seal::folder_of(p)),
+                Some(Policy::Encrypted { .. })
+            )
         };
         let deletes_encrypted = changes
             .iter()
@@ -668,6 +811,15 @@ impl<S: Storage, C: Cipher> Storage for EncryptingStore<S, C> {
         if deletes_encrypted && puts_plain && !cfg!(feature = "break_move_out_plain") {
             return Err(EncryptionError::MoveOut.into());
         }
+        // The reason a client gives is stored in plain git history. For a
+        // commit that touches an encrypted folder it is withheld; the
+        // action line with its paths, the client and the session stay.
+        let touches_encrypted = changes.iter().any(|c| encrypted(c.path()));
+        let message = if touches_encrypted && !cfg!(feature = "break_reason_withheld") {
+            withhold_reason(message)
+        } else {
+            message.to_owned()
+        };
 
         let mut keys: HashMap<String, (KeyId, DataKey)> = HashMap::new();
         let mut markers: Vec<Change> = Vec::new();
@@ -677,7 +829,8 @@ impl<S: Storage, C: Cipher> Storage for EncryptingStore<S, C> {
                 out.push(c.clone());
                 continue;
             };
-            let Some(Some((folder, marker))) = governing.get(seal::folder_of(path)) else {
+            let Some(Policy::Encrypted { folder, marker }) = policies.get(seal::folder_of(path))
+            else {
                 out.push(c.clone());
                 continue;
             };
@@ -705,7 +858,7 @@ impl<S: Storage, C: Cipher> Storage for EncryptingStore<S, C> {
             });
         }
         out.extend(markers);
-        self.inner.commit(parent, &out, message).await
+        self.inner.commit(parent, &out, &message).await
     }
 
     fn encryption(&self) -> Option<EncryptionStatus> {

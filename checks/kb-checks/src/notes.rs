@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 pub struct Note {
     pub path: String,
     pub text: Option<String>,
+    /// True when the file is in the server's encrypted file format.
+    pub encrypted: bool,
 }
 
 /// The notes of one folder, in path order.
@@ -19,10 +21,35 @@ pub struct Notes {
     pub notes: Vec<Note>,
     paths: HashSet<String>,
     sensitive: Vec<String>,
+    /// The folders whose marker holds a wrapped key: encrypted folders.
+    keyed: Vec<String>,
+    /// Files named like the marker, but not exactly `.sensitive`.
+    pub misnamed_markers: Vec<String>,
 }
 
 /// The file that marks a folder as sensitive. It may be empty.
 pub const SENSITIVE_MARKER: &str = ".sensitive";
+
+/// True when a marker's text holds a wrapped key, the line
+/// `wrapped = "..."` the server writes (src/core/src/seal.rs). Such a
+/// folder is encrypted. A byte order mark and CRLF line endings are allowed.
+pub fn marker_has_key(bytes: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(bytes);
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    text.lines().any(|l| {
+        l.trim()
+            .strip_prefix("wrapped")
+            .is_some_and(|rest| rest.trim_start().starts_with('='))
+    })
+}
+
+/// True for a file name that looks like the marker but is not exactly
+/// `.sensitive`: another letter case, or an extension (`.Sensitive`,
+/// `.sensitive.txt`). Such a file marks nothing.
+pub fn is_misnamed_marker(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    name != SENSITIVE_MARKER && (lower == SENSITIVE_MARKER || lower.starts_with(".sensitive."))
+}
 
 /// How deep both walks go. A folder below this depth is not read.
 const MAX_DEPTH: usize = 64;
@@ -55,6 +82,19 @@ pub fn looks_encrypted(bytes: &[u8]) -> bool {
     }
     let Ok(text) = std::str::from_utf8(bytes) else {
         return false;
+    };
+    // A clone on Windows may end every line with CRLF. Mixed endings are
+    // not the format.
+    let normalized;
+    let text = if text.contains('\r') {
+        let pairs = text.matches("\r\n").count();
+        if pairs != text.matches('\r').count() || pairs != text.matches('\n').count() {
+            return false;
+        }
+        normalized = text.replace("\r\n", "\n");
+        normalized.as_str()
+    } else {
+        text
     };
     let Some(body) = text.strip_suffix('\n') else {
         return false;
@@ -148,24 +188,28 @@ pub fn decode(bytes: &[u8], encrypted: bool) -> Decoded {
     }
 }
 
-fn read_text(bytes: &[u8]) -> Option<String> {
-    decode(bytes, looks_encrypted(bytes)).text()
-}
-
 impl Notes {
     /// Reads every `.md` file under `root`. Folders whose name starts with a
     /// dot are skipped (`.git`, `.github`). Symbolic links are skipped.
     /// Check 6 does not rely on this walk: it has its own, see [`scan`].
     pub fn load(root: &Path) -> io::Result<Notes> {
-        let mut notes = Vec::new();
-        let mut sensitive = Vec::new();
-        walk(root, "", 0, &mut notes, &mut sensitive)?;
+        let mut found = Found::default();
+        walk(root, "", 0, &mut found)?;
+        let Found {
+            mut notes,
+            sensitive,
+            keyed,
+            mut misnamed_markers,
+        } = found;
         notes.sort_by(|a: &Note, b: &Note| a.path.cmp(&b.path));
+        misnamed_markers.sort();
         let paths = notes.iter().map(|n| n.path.clone()).collect();
         Ok(Notes {
             notes,
             paths,
             sensitive,
+            keyed,
+            misnamed_markers,
         })
     }
 
@@ -182,15 +226,25 @@ impl Notes {
             .iter()
             .any(|d| d.is_empty() || path.starts_with(&format!("{d}/")))
     }
+
+    /// True when the note sits under a folder whose marker holds a key.
+    pub fn in_keyed_folder(&self, path: &str) -> bool {
+        self.keyed
+            .iter()
+            .any(|d| d.is_empty() || path.starts_with(&format!("{d}/")))
+    }
 }
 
-fn walk(
-    dir: &Path,
-    rel: &str,
-    depth: usize,
-    notes: &mut Vec<Note>,
-    sensitive: &mut Vec<String>,
-) -> io::Result<()> {
+/// What the walk of [`Notes::load`] collects.
+#[derive(Default)]
+struct Found {
+    notes: Vec<Note>,
+    sensitive: Vec<String>,
+    keyed: Vec<String>,
+    misnamed_markers: Vec<String>,
+}
+
+fn walk(dir: &Path, rel: &str, depth: usize, found: &mut Found) -> io::Result<()> {
     if depth > MAX_DEPTH {
         return Ok(());
     }
@@ -207,14 +261,25 @@ fn walk(
         let child = join(rel, &name);
         if kind.is_dir() {
             if !name.starts_with('.') {
-                walk(&e.path(), &child, depth + 1, notes, sensitive)?;
+                walk(&e.path(), &child, depth + 1, found)?;
             }
         } else if kind.is_file() {
             if name == SENSITIVE_MARKER {
-                sensitive.push(rel.to_string());
+                found.sensitive.push(rel.to_string());
+                if marker_has_key(&fs::read(e.path())?) {
+                    found.keyed.push(rel.to_string());
+                }
+            } else if is_misnamed_marker(&name) {
+                found.misnamed_markers.push(child);
             } else if name.ends_with(".md") {
-                let text = read_text(&fs::read(e.path())?);
-                notes.push(Note { path: child, text });
+                let bytes = fs::read(e.path())?;
+                let encrypted = looks_encrypted(&bytes);
+                let text = decode(&bytes, encrypted).text();
+                found.notes.push(Note {
+                    path: child,
+                    text,
+                    encrypted,
+                });
             }
         }
     }

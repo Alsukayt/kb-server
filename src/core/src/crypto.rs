@@ -12,7 +12,19 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use std::fmt;
+
+/// Reads a master key's base64url. It accepts unused bits set in the last
+/// character on purpose: the one text per key rule is the round trip check
+/// in [`MasterKey::parse`], a single guard that a test can see removed.
+const KEY_TEXT_DECODER: GeneralPurpose = GeneralPurpose::new(
+    &base64::alphabet::URL_SAFE,
+    GeneralPurposeConfig::new()
+        .with_encode_padding(false)
+        .with_decode_allow_trailing_bits(true)
+        .with_decode_padding_mode(DecodePaddingMode::RequireNone),
+);
 
 /// A key length in bytes: AES-256.
 pub const KEY_BYTES: usize = 32;
@@ -130,12 +142,12 @@ impl MasterKey {
         if rest.len() != 43 {
             return Err(KeyTextError::Encoding);
         }
-        let bytes = URL_SAFE_NO_PAD
+        let bytes = KEY_TEXT_DECODER
             .decode(rest)
             .map_err(|_| KeyTextError::Encoding)?;
         let key: [u8; KEY_BYTES] = bytes.try_into().map_err(|_| KeyTextError::Encoding)?;
         let k = Self(key);
-        if k.to_text() != t {
+        if k.to_text() != t && !cfg!(feature = "break_master_key_canonical") {
             return Err(KeyTextError::Encoding);
         }
         Ok(k)
@@ -238,7 +250,7 @@ pub fn unhex(s: &str) -> Option<Vec<u8>> {
 /// The pure Rust [`Cipher`]: RustCrypto `aes-gcm` and `sha2`. Randomness
 /// comes from the function given, so this crate needs no randomness source
 /// of its own: a tool passes the operating system's
-/// (`getrandom::fill`), a test passes [`RustCipher::counter`].
+/// (`getrandom::fill`), a test passes `RustCipher::counter` (tests and test-support only).
 #[cfg(any(test, feature = "rust-cipher"))]
 pub struct RustCipher {
     random: Box<RandomSource>,
@@ -259,7 +271,11 @@ impl RustCipher {
 
     /// For tests only: random bytes that are the SHA-256 of a seed and a
     /// counter. Different on every call, the same in every run. Never use
-    /// it for a real key.
+    /// it for a real key. It exists only in this crate's tests and with the
+    /// feature test-support, so a tool built with rust-cipher alone, such
+    /// as a release build of kb-keys, cannot call it (tools/kb-keys checks
+    /// this at compile time).
+    #[cfg(any(test, feature = "test-support"))]
     pub fn counter(seed: u64) -> Self {
         use sha2::Digest as _;
         let n = std::cell::Cell::new(0u64);

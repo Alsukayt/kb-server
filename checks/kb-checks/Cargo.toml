@@ -36,6 +36,9 @@ break_url_password_span = ["guard-removal"]
 break_strip_bom = ["guard-removal"]
 break_router_link_forms = ["guard-removal"]
 break_encrypted_format = ["guard-removal"]
+break_check_sealed_without_key = ["guard-removal"]
+break_check_plain_in_encrypted = ["guard-removal"]
+break_check_marker_name = ["guard-removal"]
 
 [dependencies]
 # Pattern matching for the secret, personal data and instruction checks.

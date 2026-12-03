@@ -145,9 +145,52 @@ impl Cipher for WebCipher {
     }
 }
 
+/// Web Crypto with every ciphertext changed in its last byte: a cipher
+/// that is wrong, for the local only switch LOCAL_BREAK_SELF_TEST.
+struct WrongCipher;
+
+impl Cipher for WrongCipher {
+    async fn seal(
+        &self,
+        key: &[u8; KEY_BYTES],
+        nonce: &[u8; NONCE_BYTES],
+        aad: &[u8],
+        plain: &[u8],
+    ) -> Result<Vec<u8>, CryptoError> {
+        let mut out = WebCipher.seal(key, nonce, aad, plain).await?;
+        if let Some(last) = out.last_mut() {
+            *last ^= 1;
+        }
+        Ok(out)
+    }
+
+    async fn open(
+        &self,
+        key: &[u8; KEY_BYTES],
+        nonce: &[u8; NONCE_BYTES],
+        aad: &[u8],
+        sealed: &[u8],
+    ) -> Result<Vec<u8>, CryptoError> {
+        WebCipher.open(key, nonce, aad, sealed).await
+    }
+
+    async fn sha256(&self, data: &[u8]) -> Result<[u8; 32], CryptoError> {
+        WebCipher.sha256(data).await
+    }
+
+    fn fill_random(&self, out: &mut [u8]) -> Result<(), CryptoError> {
+        WebCipher.fill_random(out)
+    }
+}
+
 /// Runs the published vectors through Web Crypto once per isolate. True
-/// when every one passed.
-pub async fn self_test() -> bool {
+/// when every one passed. `broken` (the local only switch
+/// LOCAL_BREAK_SELF_TEST) runs them through a wrong cipher instead, every
+/// time, so the scripted client test can see the endpoint close.
+pub async fn self_test(broken: bool) -> bool {
+    if broken {
+        return vectors::check(&WrongCipher).await.is_ok();
+    }
     if let Some(done) = TESTED.with(Cell::get) {
         return done;
     }

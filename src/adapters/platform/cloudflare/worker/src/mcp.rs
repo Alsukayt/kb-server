@@ -172,7 +172,7 @@ pub async fn serve(mut req: Request, env: &Env, s: &Settings) -> Result<Response
     // Every tool goes through the encrypting store: reads of encrypted
     // folders decrypt, writes into them encrypt. Web Crypto must first pass
     // the published vectors in this isolate.
-    if !crypto::self_test().await {
+    if !crypto::self_test(s.local.break_self_test).await && !cfg!(feature = "break_selftest_gate") {
         return Response::error("Encryption is not available on this server", 503);
     }
     let backup = match &s.master_key {

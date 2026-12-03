@@ -15,6 +15,9 @@ guard-removal = []
 break_rotate_files = ["guard-removal"]
 break_rotate_all_or_nothing = ["guard-removal"]
 break_rotate_one_commit = ["guard-removal"]
+break_rotate_clean_tree = ["guard-removal"]
+break_rotate_upstream = ["guard-removal"]
+break_rotate_restore = ["guard-removal"]
 
 [dependencies]
 # The formats and the pure Rust AES-256-GCM of the core.
@@ -25,6 +28,9 @@ kb-core = { workspace = true, features = ["rust-cipher"] }
 getrandom = "0.3"
 
 [dev-dependencies]
+# The test only random source of the core (RustCipher::counter), for the
+# tests. Never a normal dependency: a release build must not hold it.
+kb-core = { workspace = true, features = ["test-support"] }
 # The checks, to show they recognise what the core writes.
 kb-checks = { path = "../../checks/kb-checks" }
 

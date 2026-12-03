@@ -334,6 +334,43 @@ pub fn check_personal_data(notes: &Notes, report: &mut Report) {
     }
 }
 
+/// An encrypted file under no folder whose marker holds a key.
+pub const W_SEALED_NO_KEY: &str = "encrypted file with no folder key on its path";
+/// A readable note under a folder whose marker holds a key.
+pub const W_PLAIN_IN_ENCRYPTED: &str = "plain note in an encrypted folder";
+/// A file named like the marker that is not the marker.
+pub const W_MARKER_NAME: &str =
+    "file named like the .sensitive marker but not exactly .sensitive, it marks nothing";
+
+/// Check 7, the markers of encrypted folders (review of slice 8). Warns
+/// for an encrypted file whose path has no marker with a key (it was moved,
+/// or its marker was deleted or emptied), for a plain note in a folder
+/// whose marker holds a key (written before the folder was encrypted, or
+/// by hand), and for a file named like the marker that marks nothing.
+pub fn check_encrypted_folders(notes: &Notes, report: &mut Report) {
+    for n in &notes.notes {
+        if skipped_as_archive(&n.path) {
+            continue;
+        }
+        let keyed = notes.in_keyed_folder(&n.path);
+        if n.encrypted && !keyed && !cfg!(feature = "break_check_sealed_without_key") {
+            report.push(7, Level::Warn, &n.path, 0, W_SEALED_NO_KEY);
+        }
+        if !n.encrypted
+            && n.text.is_some()
+            && keyed
+            && !cfg!(feature = "break_check_plain_in_encrypted")
+        {
+            report.push(7, Level::Warn, &n.path, 0, W_PLAIN_IN_ENCRYPTED);
+        }
+    }
+    if !cfg!(feature = "break_check_marker_name") {
+        for p in &notes.misnamed_markers {
+            report.push(7, Level::Warn, p, 0, W_MARKER_NAME);
+        }
+    }
+}
+
 // ---------------------------------------------------------------- check 8
 
 /// Phrases aimed at the assistant, matched on a lower case line with

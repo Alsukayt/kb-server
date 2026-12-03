@@ -113,7 +113,7 @@ const REASON: Field = Field {
     name: "reason",
     kind: Kind::Text,
     required: !cfg!(feature = "break_args_reason_required"),
-    description: "Why the change is made, in one line. Recorded in the commit message.",
+    description: "Why the change is made, in one line. Recorded in the commit message, which is kept in plain git history; for a change in an encrypted folder the reason is withheld and not recorded.",
 };
 
 const PATH: Field = Field {

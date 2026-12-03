@@ -38,6 +38,7 @@ pub fn run(root: &Path) -> io::Result<Report> {
     links::check_personal_links(&notes, &mut report);
     content::check_secrets(root, &mut report)?;
     content::check_personal_data(&notes, &mut report);
+    content::check_encrypted_folders(&notes, &mut report);
     content::check_instructions(&notes, &mut report);
     report.sort();
     Ok(report)

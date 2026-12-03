@@ -140,6 +140,17 @@ break_move_out_plain = ["guard-removal"]
 break_backup_required = ["guard-removal"]
 break_backup_digest_compare = ["guard-removal"]
 break_rotate_new_key = ["guard-removal"]
+# Review of slice 8.
+break_folders_validation = ["guard-removal"]
+break_listed_marker_missing = ["guard-removal"]
+break_unlisted_keyed = ["guard-removal"]
+break_reason_withheld = ["guard-removal"]
+break_seal_fixed_nonce = ["guard-removal"]
+break_wrap_fixed_nonce = ["guard-removal"]
+break_marker_path = ["guard-removal"]
+break_outermost_marker = ["guard-removal"]
+break_rotate_already_new_unwrap = ["guard-removal"]
+break_master_key_canonical = ["guard-removal"]
 
 [dependencies]
 # Git blob sha1, so blob shas match what git and GitHub report. No
