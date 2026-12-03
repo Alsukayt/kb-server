@@ -2,3 +2,4 @@
 * text=auto
 *.sh text eol=lf
 *.ps1 text eol=crlf
+scripts/guards.txt text eol=lf
