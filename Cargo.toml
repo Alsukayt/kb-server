@@ -5,6 +5,7 @@ members = [
     "src/adapters/storage/github",
     "src/adapters/platform/cloudflare",
     "checks/kb-checks",
+    "tools/kb-keys",
 ]
 # trial/ is a git ignored folder with its own Cargo project. The Worker
 # crate and its build tool have their own Cargo.lock files: they build for

@@ -324,6 +324,30 @@ impl Cipher for RustCipher {
     }
 }
 
+/// Runs a future to completion on the current thread, for a tool that
+/// calls the core's async encryption functions with a [`RustCipher`]. It
+/// parks the thread while the future is pending.
+#[cfg(any(test, feature = "rust-cipher"))]
+pub fn block_on<F: std::future::Future>(fut: F) -> F::Output {
+    use std::sync::Arc;
+    use std::task::{Context, Poll, Wake, Waker};
+    struct ThreadWaker(std::thread::Thread);
+    impl Wake for ThreadWaker {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let waker = Waker::from(Arc::new(ThreadWaker(std::thread::current())));
+    let mut cx = Context::from_waker(&waker);
+    let mut fut = std::pin::pin!(fut);
+    loop {
+        match fut.as_mut().poll(&mut cx) {
+            Poll::Ready(v) => return v,
+            Poll::Pending => std::thread::park(),
+        }
+    }
+}
+
 /// Published test vectors, run by the tests of every [`Cipher`]: the
 /// AES-256 cases 13, 14 and 16 of McGrew and Viega, "The Galois/Counter
 /// Mode of Operation (GCM)", and SHA-256 of "abc" from FIPS 180-2.

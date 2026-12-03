@@ -102,6 +102,7 @@ rust-version.workspace = true
 # Other workspace crates ask kb-core for this feature, as the GitHub
 # adapter does for its tests. The fake must offer it to resolve.
 test-support = []
+rust-cipher = []
 g = []
 
 [dependencies]

@@ -522,6 +522,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kb-keys"
+version = "0.1.0"
+dependencies = [
+ "getrandom",
+ "kb-checks",
+ "kb-core",
+]
+
+[[package]]
 name = "kb-platform-cloudflare"
 version = "0.1.0"
 dependencies = [
