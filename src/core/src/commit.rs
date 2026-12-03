@@ -12,12 +12,19 @@
 //!
 //! `<action>` is `append`, `edit`, `write` or `move`. `<target>` is the path,
 //! or `<from> to <to>` for a move. The three values are trimmed. Each must be
-//! non empty and hold no control character (no line break), so a value can
-//! never forge another line of the message.
+//! non empty, at most [`MAX_CONTEXT_BYTES`] bytes long, and hold no control
+//! character (Unicode category Cc, which includes every line break), no line
+//! or paragraph separator (Zl, Zp) and no format character (Cf, such as bidi
+//! overrides and zero width characters). So a value can never forge another
+//! line of the message, nor hide or reorder text where the log is shown.
 
 use crate::storage::{Change, CommitId, Storage, StorageError};
 use crate::writes::WriteError;
 use std::fmt;
+
+/// The longest client, session or reason accepted, in bytes, after
+/// trimming.
+pub const MAX_CONTEXT_BYTES: usize = 200;
 
 /// Who wrote, in which session, and why. Recorded in every commit message.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,18 +78,63 @@ impl fmt::Display for Action<'_> {
     }
 }
 
+/// True for U+2028 and U+2029, the only characters of Unicode categories
+/// Zl and Zp.
+fn is_separator(c: char) -> bool {
+    matches!(c, '\u{2028}' | '\u{2029}')
+}
+
+/// True for a character of Unicode category Cf (format). The list is the
+/// whole category in Unicode 15.0, checked against Python's unicodedata.
+fn is_format(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x00AD
+            | 0x0600..=0x0605
+            | 0x061C
+            | 0x06DD
+            | 0x070F
+            | 0x0890..=0x0891
+            | 0x08E2
+            | 0x180E
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x2064
+            | 0x2066..=0x206F
+            | 0xFEFF
+            | 0xFFF9..=0xFFFB
+            | 0x110BD
+            | 0x110CD
+            | 0x13430..=0x1343F
+            | 0x1BCA0..=0x1BCA3
+            | 0x1D173..=0x1D17A
+            | 0xE0001
+            | 0xE0020..=0xE007F
+    )
+}
+
 fn checked(field: ContextField, value: &str, required_off: bool) -> Result<&str, WriteError> {
     let v = value.trim();
     if v.is_empty() && !required_off {
         return Err(WriteError::MissingContext(field));
     }
+    if v.len() > MAX_CONTEXT_BYTES && !cfg!(feature = "break_commit_length") {
+        return Err(WriteError::ContextTooLong(field));
+    }
     if v.chars().any(char::is_control) && !cfg!(feature = "break_commit_control_chars") {
+        return Err(WriteError::ContextControlChar(field));
+    }
+    if v.chars().any(is_separator) && !cfg!(feature = "break_commit_line_separators") {
+        return Err(WriteError::ContextControlChar(field));
+    }
+    if v.chars().any(is_format) && !cfg!(feature = "break_commit_format_chars") {
         return Err(WriteError::ContextControlChar(field));
     }
     Ok(v)
 }
 
-/// Builds the commit message. Refuses an empty or multi line value.
+/// Builds the commit message. Refuses an empty, long or multi line value,
+/// and one holding a format character.
 pub(crate) fn message(action: Action<'_>, ctx: &CommitContext) -> Result<String, WriteError> {
     let reason = checked(
         ContextField::Reason,

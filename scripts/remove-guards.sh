@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# For each guard in scripts/guards.txt: run the tests with the feature that
-# removes the guard and check the named test fails. Then run without features
+# For each guard in scripts/guards.txt: run the crate's lib unit tests with
+# the feature that removes the guard and check the named test fails. A
+# break_ feature compiles only under cargo test --lib. Then run without features
 # and check everything passes. An empty list fails unless the file holds the
 # line allow-empty. A bad line fails the run.
 set -u -o pipefail
@@ -22,7 +23,7 @@ while IFS= read -r line || [ -n "$line" ]; do
     echo "BAD LINE (unexpected characters): $line"; bad=1; continue
   fi
   count=$((count + 1))
-  out=$(cargo test -p "$crate" --features "$feature" 2>&1 < /dev/null); code=$?
+  out=$(cargo test -p "$crate" --lib --features "$feature" 2>&1 < /dev/null); code=$?
   if [ "$code" -ne 0 ] && printf '%s\n' "$out" | grep -Eq "^test (.*::)?${test} \.\.\. FAILED"; then
     echo "noticed: $crate $feature ($test)"
   else

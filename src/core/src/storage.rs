@@ -7,6 +7,10 @@
 //!
 //! The methods are async without a `Send` bound, because futures on
 //! Cloudflare Workers are not `Send`.
+//!
+//! No type here prints note content in its `Debug` output: a file or a
+//! change shows its path, its sha and its length in bytes only, so a log
+//! line made with `{:?}` never holds a note.
 
 use std::fmt;
 
@@ -64,13 +68,26 @@ impl fmt::Display for BlobSha {
     }
 }
 
-/// A file read at one commit.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A file read at one commit. Its `Debug` output shows the sha and the
+/// length, never the content.
+#[derive(Clone, PartialEq, Eq)]
 pub struct FileAtCommit {
     /// The whole content.
     pub content: String,
     /// The git blob sha of that content.
     pub sha: BlobSha,
+}
+
+impl fmt::Debug for FileAtCommit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut d = f.debug_struct("FileAtCommit");
+        d.field("sha", &self.sha)
+            .field("bytes", &self.content.len());
+        if cfg!(feature = "break_debug_redaction") {
+            d.field("content", &self.content);
+        }
+        d.finish()
+    }
 }
 
 /// The kind of a folder entry.
@@ -91,8 +108,9 @@ pub struct Entry {
     pub kind: EntryKind,
 }
 
-/// One file change inside a commit.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// One file change inside a commit. Its `Debug` output shows the path and
+/// the length, never the content.
+#[derive(Clone, PartialEq, Eq)]
 pub enum Change {
     /// Creates the file or replaces its whole content.
     Put {
@@ -107,6 +125,22 @@ pub enum Change {
         /// Path from the repository root, no leading slash.
         path: String,
     },
+}
+
+impl fmt::Debug for Change {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Change::Put { path, content } => {
+                let mut d = f.debug_struct("Put");
+                d.field("path", path).field("bytes", &content.len());
+                if cfg!(feature = "break_debug_redaction") {
+                    d.field("content", content);
+                }
+                d.finish()
+            }
+            Change::Delete { path } => f.debug_struct("Delete").field("path", path).finish(),
+        }
+    }
 }
 
 impl Change {
@@ -172,9 +206,36 @@ pub trait Storage {
     /// The root folder is `""`. `NotFound` when the folder does not exist.
     async fn list(&self, at: &CommitId, folder: &str) -> Result<Vec<Entry>, StorageError>;
 
-    /// Commits all `changes` at once on top of `parent` and moves the branch
-    /// to the new commit. Refuses with `BranchMoved`, committing nothing,
-    /// when the branch head is not `parent`. Never forces the branch.
+    /// Commits all `changes` at once as one new commit whose parent is
+    /// `parent`, and moves the branch to it.
+    ///
+    /// What an adapter must guarantee:
+    ///
+    /// 1. The new commit's only parent is `parent`, and its tree is the tree
+    ///    of `parent` with every change applied.
+    /// 2. All or nothing. When any change fails, the branch does not move
+    ///    and no change is visible on it. A `Delete` of a file that does not
+    ///    exist at `parent` fails the whole commit (`NotFound` or an adapter
+    ///    error). An empty `changes` list is refused with an adapter error.
+    /// 3. One path is never both a file and a folder. A change that would
+    ///    put a file where `parent` (or another change) has a folder, or a
+    ///    file under a path that is a file, fails the whole commit with an
+    ///    adapter error.
+    /// 4. The branch is never forced. The adapter reads the branch head
+    ///    immediately before it moves the branch, refuses with
+    ///    `BranchMoved` when that head is not `parent`, and moves the branch
+    ///    only as a fast forward from that head to the new commit.
+    ///
+    /// Point 4 is stronger than a ref update with force set to false, which
+    /// refuses only a move that is not a fast forward. If the branch was
+    /// reset to an ancestor of `parent`, such an update would still be a
+    /// fast forward and would bring back the commits the reset dropped; the
+    /// head check refuses it. An adapter that cannot make the check and the
+    /// move one atomic step keeps a narrow race between them: a reset of
+    /// the branch to an ancestor of `parent` landing in that gap is not
+    /// caught. A writer that only adds commits is always caught, because
+    /// the move is then not a fast forward. Each adapter states this limit
+    /// in its own documentation.
     async fn commit(
         &self,
         parent: &CommitId,

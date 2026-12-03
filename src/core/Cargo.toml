@@ -14,9 +14,10 @@ test-support = []
 
 # Guard removal. Each break_ feature removes exactly one guard, so that the
 # harness scripts/remove-guards.* can check a test notices. Every break_
-# feature has a line in scripts/guards.txt and enables guard-removal. A build
-# with guard-removal and without debug assertions (a release build) refuses
-# to compile. Never enable any of these outside the harness.
+# feature has a line in scripts/guards.txt and enables guard-removal.
+# guard-removal compiles only under cfg(test), that is in
+# `cargo test -p kb-core --lib`; any build with it refuses to compile. Never
+# enable any of these outside the harness.
 guard-removal = []
 break_path_length = ["guard-removal"]
 break_path_uppercase = ["guard-removal"]
@@ -24,6 +25,8 @@ break_path_charset = ["guard-removal"]
 break_path_empty_segment = ["guard-removal"]
 break_path_dot_segment = ["guard-removal"]
 break_path_markdown = ["guard-removal"]
+break_path_folder_markdown = ["guard-removal"]
+break_path_router_name = ["guard-removal"]
 break_append_path = ["guard-removal"]
 break_edit_path = ["guard-removal"]
 break_write_path = ["guard-removal"]
@@ -46,17 +49,25 @@ break_edit_crlf_passage = ["guard-removal"]
 break_edit_crlf_replacement = ["guard-removal"]
 break_write_requires_sha = ["guard-removal"]
 break_write_stale_sha = ["guard-removal"]
+break_write_sha_for_absent = ["guard-removal"]
 break_write_shrink = ["guard-removal"]
 break_write_crlf = ["guard-removal"]
 break_move_destination_exists = ["guard-removal"]
 break_move_empty_source = ["guard-removal"]
 break_branch_retry = ["guard-removal"]
 break_memory_branch_check = ["guard-removal"]
+break_memory_empty_commit = ["guard-removal"]
+break_memory_delete_missing = ["guard-removal"]
+break_memory_file_folder = ["guard-removal"]
 break_commit_reason_required = ["guard-removal"]
 break_commit_client_required = ["guard-removal"]
 break_commit_session_required = ["guard-removal"]
 break_commit_control_chars = ["guard-removal"]
 break_commit_message_fields = ["guard-removal"]
+break_commit_line_separators = ["guard-removal"]
+break_commit_format_chars = ["guard-removal"]
+break_commit_length = ["guard-removal"]
+break_debug_redaction = ["guard-removal"]
 
 [dependencies]
 # Git blob sha1, so blob shas match what git and GitHub report. No

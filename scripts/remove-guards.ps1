@@ -1,5 +1,6 @@
-# For each guard in scripts/guards.txt: run the tests with the feature that
-# removes the guard and check the named test fails. Then run without features
+# For each guard in scripts/guards.txt: run the crate's lib unit tests with
+# the feature that removes the guard and check the named test fails. A
+# break_ feature compiles only under cargo test --lib. Then run without features
 # and check everything passes. An empty list fails unless the file holds the
 # line allow-empty. A bad line fails the run.
 $ErrorActionPreference = 'Continue'
@@ -19,7 +20,7 @@ foreach ($line in [System.IO.File]::ReadAllLines((Resolve-Path 'scripts/guards.t
         Write-Output "BAD LINE (unexpected characters): $t"; $bad = $true; continue
     }
     $count++
-    $out = (& cargo test -p $crate --features $feature 2>&1 | ForEach-Object { "$_" }) -join "`n"
+    $out = (& cargo test -p $crate --lib --features $feature 2>&1 | ForEach-Object { "$_" }) -join "`n"
     $code = $LASTEXITCODE
     if ($code -ne 0 -and $out -match "(?m)^test (.*::)?$([regex]::Escape($test)) \.\.\. FAILED") {
         Write-Output "noticed: $crate $feature ($test)"

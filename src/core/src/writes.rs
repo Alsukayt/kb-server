@@ -44,8 +44,10 @@ impl fmt::Display for CrIn {
 }
 
 /// A refused or failed write. Messages never quote note content, except the
-/// list of existing headings when a heading is missing.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// list of existing headings when a heading is missing. The `Debug` output
+/// gives only the number of those headings, so a log line made with `{:?}`
+/// never holds note text.
+#[derive(Clone, PartialEq, Eq)]
 pub enum WriteError {
     /// A path broke the path rule.
     InvalidPath(PathRule),
@@ -93,8 +95,12 @@ pub enum WriteError {
     SourceEmpty,
     /// A commit context field is empty.
     MissingContext(ContextField),
-    /// A commit context field holds a control character.
+    /// A commit context field holds a control character, a line or
+    /// paragraph separator, or a format character.
     ContextControlChar(ContextField),
+    /// A commit context field is longer than
+    /// [`MAX_CONTEXT_BYTES`](crate::commit::MAX_CONTEXT_BYTES).
+    ContextTooLong(ContextField),
     /// The branch moved between the read and the commit. Nothing was
     /// written.
     BranchMoved,
@@ -151,13 +157,74 @@ impl fmt::Display for WriteError {
             WriteError::DestinationExists => f.write_str("the destination exists"),
             WriteError::SourceEmpty => f.write_str("the source is missing or empty"),
             WriteError::MissingContext(field) => write!(f, "the commit {field} is empty"),
-            WriteError::ContextControlChar(field) => {
-                write!(f, "the commit {field} must be one line")
-            }
+            WriteError::ContextControlChar(field) => write!(
+                f,
+                "the commit {field} must be one line of plain text, with no control or format character"
+            ),
+            WriteError::ContextTooLong(field) => write!(
+                f,
+                "the commit {field} is longer than {} bytes",
+                crate::commit::MAX_CONTEXT_BYTES
+            ),
             WriteError::BranchMoved => {
                 f.write_str("another change landed first; nothing was written; read again")
             }
             WriteError::Storage(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl fmt::Debug for WriteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            WriteError::InvalidPath(rule) => f.debug_tuple("InvalidPath").field(rule).finish(),
+            WriteError::Archive => f.write_str("Archive"),
+            WriteError::NotFound => f.write_str("NotFound"),
+            WriteError::HeadingMissing { existing } => {
+                let mut d = f.debug_struct("HeadingMissing");
+                d.field("headings", &existing.len());
+                if cfg!(feature = "break_debug_redaction") {
+                    d.field("existing", existing);
+                }
+                d.finish()
+            }
+            WriteError::HeadingRepeated { count } => f
+                .debug_struct("HeadingRepeated")
+                .field("count", count)
+                .finish(),
+            WriteError::EmptyText => f.write_str("EmptyText"),
+            WriteError::PassageMissing => f.write_str("PassageMissing"),
+            WriteError::PassageRepeated { count } => f
+                .debug_struct("PassageRepeated")
+                .field("count", count)
+                .finish(),
+            WriteError::EmptyPassage => f.write_str("EmptyPassage"),
+            WriteError::StaleSha => f.write_str("StaleSha"),
+            WriteError::ShaRequired => f.write_str("ShaRequired"),
+            WriteError::Shrink {
+                old_bytes,
+                new_bytes,
+            } => f
+                .debug_struct("Shrink")
+                .field("old_bytes", old_bytes)
+                .field("new_bytes", new_bytes)
+                .finish(),
+            WriteError::CarriageReturn(place) => {
+                f.debug_tuple("CarriageReturn").field(place).finish()
+            }
+            WriteError::DestinationExists => f.write_str("DestinationExists"),
+            WriteError::SourceEmpty => f.write_str("SourceEmpty"),
+            WriteError::MissingContext(field) => {
+                f.debug_tuple("MissingContext").field(field).finish()
+            }
+            WriteError::ContextControlChar(field) => {
+                f.debug_tuple("ContextControlChar").field(field).finish()
+            }
+            WriteError::ContextTooLong(field) => {
+                f.debug_tuple("ContextTooLong").field(field).finish()
+            }
+            WriteError::BranchMoved => f.write_str("BranchMoved"),
+            WriteError::Storage(e) => f.debug_tuple("Storage").field(e).finish(),
         }
     }
 }
@@ -184,8 +251,9 @@ pub struct WriteOutcome {
     pub sha: BlobSha,
 }
 
-/// Adds text at the end of a named section.
-#[derive(Clone, Copy, Debug)]
+/// Adds text at the end of a named section. Its `Debug` output shows the
+/// path and lengths only.
+#[derive(Clone, Copy)]
 pub struct AppendRequest<'a> {
     /// The file.
     pub path: &'a str,
@@ -196,8 +264,9 @@ pub struct AppendRequest<'a> {
     pub text: &'a str,
 }
 
-/// Replaces one exact passage.
-#[derive(Clone, Copy, Debug)]
+/// Replaces one exact passage. Its `Debug` output shows the path, the sha
+/// and lengths only.
+#[derive(Clone, Copy)]
 pub struct EditRequest<'a> {
     /// The file.
     pub path: &'a str,
@@ -209,8 +278,9 @@ pub struct EditRequest<'a> {
     pub replacement: &'a str,
 }
 
-/// Creates or replaces a whole file.
-#[derive(Clone, Copy, Debug)]
+/// Creates or replaces a whole file. Its `Debug` output shows the path,
+/// the sha and the length only.
+#[derive(Clone, Copy)]
 pub struct WriteRequest<'a> {
     /// The file.
     pub path: &'a str,
@@ -230,6 +300,48 @@ pub struct MoveRequest<'a> {
     pub from: &'a str,
     /// The new path. It must not exist.
     pub to: &'a str,
+}
+
+/// Adds a note text field to a `Debug` struct: its length, and the text
+/// itself only when a break_ feature removes the redaction.
+fn text_field(d: &mut fmt::DebugStruct<'_, '_>, name: &str, text: &str) {
+    if cfg!(feature = "break_debug_redaction") {
+        d.field(name, &text);
+    } else {
+        d.field(name, &format_args!("{} bytes", text.len()));
+    }
+}
+
+impl fmt::Debug for AppendRequest<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut d = f.debug_struct("AppendRequest");
+        d.field("path", &self.path);
+        text_field(&mut d, "heading", self.heading);
+        text_field(&mut d, "text", self.text);
+        d.finish()
+    }
+}
+
+impl fmt::Debug for EditRequest<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut d = f.debug_struct("EditRequest");
+        d.field("path", &self.path)
+            .field("expect_sha", &self.expect_sha);
+        text_field(&mut d, "passage", self.passage);
+        text_field(&mut d, "replacement", self.replacement);
+        d.finish()
+    }
+}
+
+impl fmt::Debug for WriteRequest<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut d = f.debug_struct("WriteRequest");
+        d.field("path", &self.path);
+        text_field(&mut d, "content", self.content);
+        d.field("expect_sha", &self.expect_sha)
+            .field("allow_shrink", &self.allow_shrink);
+        d.finish()
+    }
 }
 
 fn note_path(path: &str, check_off: bool) -> Result<NotePath, WriteError> {
@@ -441,15 +553,18 @@ pub async fn write<S: Storage>(
     )?;
     let head = store.head().await?;
     let current = store.read(&head, path.as_str()).await?;
-    let stale_off = cfg!(feature = "break_write_stale_sha");
     match (&current, req.expect_sha) {
         (Some(_), None) if !cfg!(feature = "break_write_requires_sha") => {
             return Err(WriteError::ShaRequired);
         }
-        (Some(file), Some(expect)) if file.sha.as_str() != expect && !stale_off => {
+        (Some(file), Some(expect))
+            if file.sha.as_str() != expect && !cfg!(feature = "break_write_stale_sha") =>
+        {
             return Err(WriteError::StaleSha);
         }
-        (None, Some(_)) if !stale_off => return Err(WriteError::StaleSha),
+        (None, Some(_)) if !cfg!(feature = "break_write_sha_for_absent") => {
+            return Err(WriteError::StaleSha);
+        }
         _ => {}
     }
     if let Some(file) = &current {

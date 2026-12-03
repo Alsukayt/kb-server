@@ -241,3 +241,6 @@ finally {
 }
 Write-Output "self test: $($script:pass) passed, $($script:failn) failed"
 if ($script:failn -ne 0) { exit 1 }
+# Expected native failures above leave LASTEXITCODE set; the result is the
+# count of failed scenarios only.
+exit 0

@@ -8,31 +8,58 @@
 //!
 //! A new store holds one root commit with an empty tree, like a new
 //! repository with an initial commit.
+//!
+//! It enforces the storage contract of [`Storage::commit`]: a commit needs
+//! at least one change, a Delete of a missing file fails the whole commit,
+//! and no path may be both a file and a folder.
 
 use crate::storage::{
     BlobSha, Change, CommitId, Entry, EntryKind, FileAtCommit, Storage, StorageError,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
+use std::fmt;
 
-#[derive(Clone, Debug)]
 struct MemCommit {
     parent: Option<CommitId>,
     tree: BTreeMap<String, String>,
     message: String,
 }
 
-#[derive(Debug)]
 struct State {
     commits: HashMap<CommitId, MemCommit>,
     head: CommitId,
     counter: u64,
 }
 
-/// The in memory store. Not `Send`, like the futures on Workers.
-#[derive(Debug)]
+/// The in memory store. Not `Send`, like the futures on Workers. Its
+/// `Debug` output shows the head and the number of commits, never content.
 pub struct MemoryStore {
     state: RefCell<State>,
+}
+
+impl fmt::Debug for MemoryStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let state = self.state.borrow();
+        let mut d = f.debug_struct("MemoryStore");
+        d.field("head", &state.head)
+            .field("commits", &state.commits.len());
+        if cfg!(feature = "break_debug_redaction") {
+            let trees: Vec<&BTreeMap<String, String>> =
+                state.commits.values().map(|c| &c.tree).collect();
+            d.field("trees", &trees);
+        }
+        d.finish()
+    }
+}
+
+/// True when a path of `tree` lies under another path of `tree`, so that
+/// one path would be both a file and a folder.
+fn file_and_folder(tree: &BTreeMap<String, String>) -> bool {
+    tree.keys().any(|path| {
+        path.match_indices('/')
+            .any(|(i, _)| tree.contains_key(&path[..i]))
+    })
 }
 
 fn commit_id(counter: u64, parent: Option<&CommitId>, message: &str) -> CommitId {
@@ -147,7 +174,7 @@ impl Storage for MemoryStore {
         if *parent != state.head && !cfg!(feature = "break_memory_branch_check") {
             return Err(StorageError::BranchMoved);
         }
-        if changes.is_empty() {
+        if changes.is_empty() && !cfg!(feature = "break_memory_empty_commit") {
             return Err(StorageError::Adapter {
                 what: "a commit needs at least one change",
                 status: None,
@@ -165,9 +192,18 @@ impl Storage for MemoryStore {
                     tree.insert(path.clone(), content.clone());
                 }
                 Change::Delete { path } => {
-                    tree.remove(path).ok_or(StorageError::NotFound)?;
+                    if tree.remove(path).is_none() && !cfg!(feature = "break_memory_delete_missing")
+                    {
+                        return Err(StorageError::NotFound);
+                    }
                 }
             }
+        }
+        if file_and_folder(&tree) && !cfg!(feature = "break_memory_file_folder") {
+            return Err(StorageError::Adapter {
+                what: "a path would be both a file and a folder",
+                status: None,
+            });
         }
         state.counter += 1;
         let id = commit_id(state.counter, Some(parent), message);

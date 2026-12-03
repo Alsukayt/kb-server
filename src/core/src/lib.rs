@@ -8,9 +8,13 @@
 //! through the one commit function in [`commit`], which talks to a
 //! [`storage::Storage`] adapter.
 
-#[cfg(all(feature = "guard-removal", not(debug_assertions)))]
+// A break_ feature removes a guard. It compiles only in this crate's own
+// unit tests (`cargo test -p kb-core --lib --features <feature>`), never in
+// a build, whatever the profile and its debug assertions. Another crate
+// that uses kb-core, the adapters' own tests included, cannot turn one on.
+#[cfg(all(feature = "guard-removal", not(test)))]
 compile_error!(
-    "a break_ feature removes a write guard. It is for the guard removal harness only, never for a release build."
+    "a break_ feature removes a guard. It compiles only under cargo test --lib, for the guard removal harness only, never in a build."
 );
 
 pub mod commit;

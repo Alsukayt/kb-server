@@ -7,8 +7,9 @@
 //! A section is a heading and every line after it up to the next heading of
 //! the same or a higher level (fewer or equal `#`), or the end of the file.
 
-/// A heading found in a file.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A heading found in a file. Its `Debug` output shows the line and the
+/// level, never the text.
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Heading {
     /// Index of the line in the file, from 0.
     pub line: usize,
@@ -16,6 +17,17 @@ pub(crate) struct Heading {
     pub level: usize,
     /// The line without surrounding whitespace, for example `## Decisions`.
     pub text: String,
+}
+
+impl std::fmt::Debug for Heading {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut d = f.debug_struct("Heading");
+        d.field("line", &self.line).field("level", &self.level);
+        if cfg!(feature = "break_debug_redaction") {
+            d.field("text", &self.text);
+        }
+        d.finish()
+    }
 }
 
 /// The level of an ATX heading line, or `None` when it is not one.

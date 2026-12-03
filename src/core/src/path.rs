@@ -6,8 +6,12 @@
 //! - holds only lowercase ASCII letters, digits, `-`, `_`, `.` and `/`, with
 //!   one exception: the last segment may be exactly `README.md`, the name of
 //!   every router;
+//! - has no last segment equal to `readme.md` in any other case, because
+//!   `readme.md` and `README.md` are one file on Windows and macOS;
 //! - has no empty segment, so no leading slash, no trailing slash and no `//`;
 //! - has no segment starting with `.`, which also rules out `.` and `..`;
+//! - has no folder whose name ends in `.md`, so a file and a folder never
+//!   share a path;
 //! - ends in `.md`.
 //!
 //! A path is in the archive when any of its folders is named `archive`.
@@ -35,6 +39,10 @@ pub enum PathRule {
     DotSegment,
     /// The path does not end in `.md`.
     NotMarkdown,
+    /// A folder name ends in `.md`.
+    FolderMarkdown,
+    /// The last segment is `readme.md` in a case other than `README.md`.
+    RouterName,
 }
 
 impl fmt::Display for PathRule {
@@ -48,6 +56,8 @@ impl fmt::Display for PathRule {
             PathRule::EmptySegment => "a path must be relative, with no empty segment",
             PathRule::DotSegment => "no path segment may start with a dot",
             PathRule::NotMarkdown => "a path must end in .md",
+            PathRule::FolderMarkdown => "a folder name must not end in .md",
+            PathRule::RouterName => "a router file must be named exactly README.md",
         })
     }
 }
@@ -72,8 +82,13 @@ impl NotePath {
             if seg.starts_with('.') && !cfg!(feature = "break_path_dot_segment") {
                 return Err(PathRule::DotSegment);
             }
-            if i == last && *seg == ROUTER_NAME {
-                continue;
+            if i == last && seg.eq_ignore_ascii_case(ROUTER_NAME) {
+                if *seg == ROUTER_NAME {
+                    continue;
+                }
+                if !cfg!(feature = "break_path_router_name") {
+                    return Err(PathRule::RouterName);
+                }
             }
             for c in seg.chars() {
                 if c.is_ascii_uppercase() {
@@ -88,6 +103,11 @@ impl NotePath {
                     return Err(PathRule::Character);
                 }
             }
+        }
+        if segments[..last].iter().any(|s| s.ends_with(".md"))
+            && !cfg!(feature = "break_path_folder_markdown")
+        {
+            return Err(PathRule::FolderMarkdown);
         }
         if !path.ends_with(".md") && !cfg!(feature = "break_path_markdown") {
             return Err(PathRule::NotMarkdown);
