@@ -1,0 +1,73 @@
+# Changelog
+
+All notable changes are listed here, newest first. The versions follow
+semantic versioning. Before 1.0.0 a minor version may change the structure of
+a notes repository. A release that does so ships a migration and says so here.
+
+## 0.1.0 (not yet released)
+
+The first version. It is numbered 0.1.0 because the server has run only under
+local tools and simulated services, apart from the storage adapter, which ran
+against a private GitHub repository. Nothing here has run on Cloudflare yet.
+The number moves to 1.0.0 after a deploy has been checked end to end.
+
+### What it contains
+
+- The core, with no platform or provider library in it: routing, the seven
+  tools (`kb_status`, `kb_router`, `kb_read`, `kb_append`, `kb_edit`,
+  `kb_write`, `kb_move`), the write guards, rules injection, and the login
+  logic.
+- One router per area: the root `README.md`, `projects/README.md` and each
+  `users/<login>/README.md`, put together by `kb_router` at one commit.
+- Two layers of rules: the person's `preferences.md` and an organization
+  file `rules/org.md`, organization first. Write tools refuse `rules/` and
+  other people's folders. Error answers carry only the short absolute rules.
+- Storage adapter for GitHub, through the Git Data API with a branch check
+  right before the move.
+- Platform adapter for Cloudflare Workers, with the login store in a Durable
+  Object and an hourly sweep.
+- Login that follows the MCP specification of 28 July 2026: Client ID
+  Metadata Documents, dynamic registration off by default, PKCE with S256
+  only, a consent page with a read or write choice, GitHub as the sign in,
+  an allowed list on the permanent account id, and a revoke command.
+- A folder per person under `users/`, a stable identity map
+  `.kb/identities.toml`, and a schema version file `.kb/schema.toml`.
+- The eight checks (`kb-checks`) and a workflow for a notes repository.
+- `kb-migrate`, which moves a flat base (schema 0) into the first schema.
+- An example notes repository with invented content.
+- The setup guide in English and a short one in Arabic.
+
+### Known limits
+
+- The Worker pins workers-rs 0.8, because the MCP library it uses
+  (turbomcp-wasm 3.7.2) does. Version 0.9 is not used.
+- `kb_read` with `at` accepts any commit that GitHub serves for the
+  repository, including one no branch reaches. The privacy rule looks at the
+  path at that commit, so a note that was outside `personal/` in an older
+  commit and was moved in later stays readable at that older commit. Keep
+  private notes in `personal/` from the first commit. A check and real
+  deletion come in version 2.
+- A narrow race in the GitHub adapter: a branch reset to an ancestor of the
+  head, landing between the adapter's last head check and the move, is not
+  caught.
+- One call changes one file. A change over several files is several commits,
+  with inconsistent states in between. Renames are one commit.
+- Real deletion does not exist. Git keeps history.
+- A kb_edit or kb_append heading must be an ATX heading. Setext headings are
+  not read.
+- Dynamic client registration, when turned on, is kept only as a fallback.
+- The login store is one Durable Object for every request. It is enough for
+  one person or a small team.
+- A metadata document host name that resolves to a private address is not
+  caught. Details are in SECURITY.md.
+- Check 6 does not find a token split over two lines, or the body of a
+  private key without its first line.
+- A link or a submodule in the notes repository is refused, not followed.
+- The tool schemas and descriptions have not been shown to a real MCP client
+  and the sign in has not run in a real browser against Cloudflare. The setup
+  walk is the first test of that.
+- Encryption: see the encryption section of docs/SETUP.md. Names, lengths
+  and timing stay visible, and rotation does not protect against a leaked old
+  key.
+- Skills in `skills/` are not yet run through SkillEvaluator in CI. That step
+  waits for the owner's decision on installing Python in CI.
