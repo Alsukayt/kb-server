@@ -116,6 +116,9 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
+# Other workspace crates ask kb-core for this feature, as the GitHub
+# adapter does for its tests. The fake must offer it to resolve.
+test-support = []
 g = []
 
 [dependencies]
