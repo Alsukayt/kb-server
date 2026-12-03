@@ -290,3 +290,25 @@ kb-storage-github break_github_conflict_kind write_refuses_file_under_a_plain_fi
 kb-storage-github break_github_conflict_kind move_refuses_destination_under_a_plain_file
 kb-storage-github break_github_conflict_kind change_of_kind_at_a_path_sends_no_write
 kb-storage-github break_github_conflict_kind storage_refuses_change_of_kind_in_one_commit
+
+# slice 7
+# The migration refuses a login that is not one lowercase folder name.
+kb-migrate break_migrate_login refuses_a_login_that_is_not_one_lowercase_folder_name
+# It refuses a provider other than github.
+kb-migrate break_migrate_provider refuses_a_provider_other_than_github
+# It refuses an id that is not a permanent number.
+kb-migrate break_migrate_id refuses_an_id_that_is_not_a_permanent_number
+# It refuses a schema file it cannot read.
+kb-migrate break_migrate_schema_unreadable refuses_a_schema_file_it_cannot_read
+# It refuses a base that is already at version 1 or newer.
+kb-migrate break_migrate_schema_current refuses_a_schema_version_that_is_current_or_newer
+kb-migrate break_migrate_schema_current the_second_run_is_refused_as_current
+# It refuses when a target exists.
+kb-migrate break_migrate_target_exists refuses_when_a_target_exists
+# It refuses a dirty working tree, also on a dry run.
+kb-migrate break_migrate_dirty refuses_a_dirty_working_tree
+kb-migrate break_migrate_dirty dry_run_still_refuses
+# It refuses a file that git does not track.
+kb-migrate break_migrate_untracked refuses_a_file_to_move_that_git_does_not_track
+# A dry run changes nothing.
+kb-migrate break_migrate_dry_run dry_run_changes_nothing_and_lists_what_a_real_run_does
