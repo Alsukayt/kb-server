@@ -19,12 +19,13 @@ use crate::storage::{
     BlobSha, Change, CommitId, Entry, EntryKind, FileAtCommit, Storage, StorageError,
 };
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
 struct MemCommit {
     parent: Option<CommitId>,
     tree: BTreeMap<String, String>,
+    links: BTreeSet<String>,
     message: String,
 }
 
@@ -129,6 +130,7 @@ impl MemoryStore {
             MemCommit {
                 parent: None,
                 tree: BTreeMap::new(),
+                links: BTreeSet::new(),
                 message: message.to_owned(),
             },
         );
@@ -159,6 +161,31 @@ impl MemoryStore {
             .and_then(|c| c.parent.clone())
     }
 
+    /// Adds a link (or a submodule) at `path` in a new commit and returns
+    /// it, for the tests. A read of it is `NotAFile`; a listing shows it as a
+    /// file; a change to it is refused. Its target is never stored.
+    pub fn add_link(&self, path: &str) -> CommitId {
+        let mut state = self.state.borrow_mut();
+        let parent = state.head.clone();
+        let before = &state.commits[&parent];
+        let (tree, mut links) = (before.tree.clone(), before.links.clone());
+        links.insert(path.to_owned());
+        state.counter += 1;
+        let message = format!("link at {path}");
+        let id = commit_id(state.counter, Some(&parent), &message);
+        state.commits.insert(
+            id.clone(),
+            MemCommit {
+                parent: Some(parent),
+                tree,
+                links,
+                message,
+            },
+        );
+        state.head = id.clone();
+        id
+    }
+
     /// How many commits the store holds, the root commit included.
     pub fn commit_count(&self) -> usize {
         self.state.borrow().commits.len()
@@ -179,6 +206,9 @@ impl Storage for MemoryStore {
     async fn read(&self, at: &CommitId, path: &str) -> Result<Option<FileAtCommit>, StorageError> {
         let state = self.state.borrow();
         let commit = state.commits.get(at).ok_or(StorageError::NotFound)?;
+        if commit.links.contains(path) && !cfg!(feature = "break_memory_link_read") {
+            return Err(StorageError::NotAFile);
+        }
         let found = if cfg!(feature = "break_memory_read_exact") {
             commit
                 .tree
@@ -208,7 +238,7 @@ impl Storage for MemoryStore {
             format!("{folder}/")
         };
         let mut found: BTreeMap<String, EntryKind> = BTreeMap::new();
-        for path in commit.tree.keys() {
+        for path in commit.tree.keys().chain(commit.links.iter()) {
             if let Some(rest) = path.strip_prefix(&prefix) {
                 match rest.split_once('/') {
                     Some((dir, _)) => found.insert(dir.to_owned(), EntryKind::Folder),
@@ -246,6 +276,15 @@ impl Storage for MemoryStore {
             .get(parent)
             .ok_or(StorageError::NotFound)?
             .tree;
+        let links = state.commits[parent].links.clone();
+        for change in changes {
+            if links.contains(change.path()) {
+                return Err(StorageError::Adapter {
+                    what: "a change would replace a link or a submodule",
+                    status: None,
+                });
+            }
+        }
         let mut tree = before.clone();
         for change in changes {
             match change {
@@ -275,6 +314,7 @@ impl Storage for MemoryStore {
             MemCommit {
                 parent: Some(parent.clone()),
                 tree,
+                links,
                 message: message.to_owned(),
             },
         );

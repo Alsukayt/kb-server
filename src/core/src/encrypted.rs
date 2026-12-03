@@ -787,8 +787,12 @@ impl<S: Storage, C: Cipher> EncryptingStore<S, C> {
                     EntryKind::Folder => pending.push((path, keys.clone())),
                     EntryKind::File if e.name.ends_with(".md") => {
                         look()?;
-                        let Some(f) = self.inner.read(at, &path).await? else {
-                            continue;
+                        // A link or a submodule is never read through, so a
+                        // new key cannot leave it less readable.
+                        let f = match self.inner.read(at, &path).await {
+                            Ok(Some(f)) => f,
+                            Ok(None) | Err(StorageError::NotAFile) => continue,
+                            Err(e) => return Err(e),
                         };
                         match seal::parse_file(&f.content) {
                             FileForm::Plain => {}

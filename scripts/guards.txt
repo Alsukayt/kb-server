@@ -421,3 +421,74 @@ kb-keys break_rotate_git_failure rotate_refuses_when_git_fails_in_a_clone
 kb-platform-cloudflare break_settings_master_key_form master_key_setting_form_is_checked
 kb-platform-cloudflare break_settings_master_key_digest backup_digest_setting_form_is_checked
 kb-platform-cloudflare break_settings_master_key_needed encrypted_folders_need_a_master_key
+
+# slice 3c
+# A router or a rule file that is a link or a submodule is reported missing with
+# the fixed reason, the rest of the answer goes out; other failures still fail.
+kb-core break_router_not_a_file router_file_that_is_a_link_is_reported_missing_with_reason
+kb-core break_router_reason router_file_that_is_a_link_is_reported_missing_with_reason
+kb-core break_router_reason router_reason_never_names_a_link_target
+kb-core break_router_swallow other_storage_failures_still_fail_kb_router
+kb-core break_rules_not_a_file rule_file_that_is_a_link_is_reported_with_reason
+kb-core break_rules_not_a_file rule_file_that_is_a_link_does_not_fail_an_error_response
+kb-core break_rules_reason rule_file_that_is_a_link_is_reported_with_reason
+kb-core break_rules_reason rule_file_that_is_a_link_does_not_fail_an_error_response
+# Review of slice 3c. Any other failure to read a rule file still fails the
+# response that needs it, writes included, before anything is written.
+kb-core break_rules_swallow other_storage_failures_still_fail_kb_router
+kb-core break_rules_swallow rule_file_outage_fails_reads_and_writes
+# The short absolute rules on an error name an unreadable rule file too.
+kb-core break_absolute_unreadable rule_file_that_is_a_link_does_not_fail_an_error_response
+kb-core break_absolute_unreadable writes_refuse_when_org_rules_are_a_link
+# Writes fail closed while rules/org.md cannot be read as a file; the
+# caller's own preferences.md being a link is only reported.
+kb-core break_writes_org_unreadable writes_refuse_when_org_rules_are_a_link
+kb-core break_writes_org_unreadable rule_file_outage_fails_reads_and_writes
+kb-core break_writes_unreadable_any writes_go_out_when_own_preferences_are_a_link
+# Inbox 009: an outage on rules/org.md refuses a write too; only a missing
+# file lets writes go on. Any other failure to read the caller's own
+# preferences refuses a write.
+kb-core break_writes_org_unreadable writes_refuse_when_org_rules_read_fails
+kb-core break_writes_org_absent writes_go_out_without_org_rules
+kb-core break_writes_prefs_outage rule_file_outage_fails_reads_and_writes
+# Every adapter returns NotAFile for a read of a link or a submodule.
+kb-core break_memory_link_read memory_link_guard::storage_read_of_a_link_is_not_a_file
+kb-storage-github break_github_link_read link_guard::storage_read_of_a_link_is_not_a_file
+kb-storage-github break_github_link_read links_and_submodules_are_not_read
+# A link is never followed: its blob is never fetched, the answer never names
+# its target.
+kb-storage-github break_github_link_read a_link_read_never_fetches_its_target
+kb-storage-github break_github_link_read router_that_is_a_link_is_never_followed
+kb-storage-github break_github_regular_file a_link_read_never_fetches_its_target
+kb-storage-github break_github_regular_file router_that_is_a_link_is_never_followed
+# slice 7
+# The migration refuses a login that is not one lowercase folder name.
+kb-migrate break_migrate_login refuses_a_login_that_is_not_one_lowercase_folder_name
+# It refuses a provider other than github.
+kb-migrate break_migrate_provider refuses_a_provider_other_than_github
+# It refuses an id that is not a permanent number.
+kb-migrate break_migrate_id refuses_an_id_that_is_not_a_permanent_number
+# It refuses a schema file it cannot read.
+kb-migrate break_migrate_schema_unreadable refuses_a_schema_file_it_cannot_read
+# It refuses a base that is already at version 1 or newer.
+kb-migrate break_migrate_schema_current refuses_a_schema_version_that_is_current_or_newer
+kb-migrate break_migrate_schema_current the_second_run_is_refused_as_current
+# It refuses when a target exists.
+kb-migrate break_migrate_target_exists refuses_when_a_target_exists
+# It refuses a dirty working tree, also on a dry run.
+kb-migrate break_migrate_dirty refuses_a_dirty_working_tree
+kb-migrate break_migrate_dirty dry_run_still_refuses
+# It refuses a file that git does not track.
+kb-migrate break_migrate_untracked refuses_a_file_to_move_that_git_does_not_track
+# A dry run changes nothing.
+kb-migrate break_migrate_dry_run dry_run_changes_nothing_and_lists_what_a_real_run_does
+# A folder inside another repository is refused.
+kb-migrate break_migrate_nested a_folder_inside_another_repository_is_refused
+# A users folder, a person folder or a .kb folder that is a link is refused.
+kb-migrate break_migrate_link refuses_a_users_folder_that_is_a_link
+# A personal path that is a link or the wrong kind is refused.
+kb-migrate break_migrate_wrong_kind refuses_a_personal_file_that_is_a_folder
+kb-migrate break_migrate_wrong_kind refuses_a_personal_folder_that_is_a_file
+# A failed run is undone.
+kb-migrate break_migrate_undo a_failure_on_any_step_is_undone_in_a_clone
+kb-migrate break_migrate_undo a_failure_on_any_step_is_undone_in_a_plain_folder

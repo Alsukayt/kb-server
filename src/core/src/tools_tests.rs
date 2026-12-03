@@ -677,6 +677,7 @@ fn absolute_rules_are_capped() {
             path: PREFS_PATH.to_owned(),
             text: prefs,
         }],
+        ..Rules::default()
     };
     let a = rules.absolute();
     let kept = MAX_ABSOLUTE_BYTES / 60;
@@ -708,6 +709,7 @@ fn absolute_section_reading() {
                 text: "# None here\n".to_owned(),
             },
         ],
+        ..Rules::default()
     };
     let a = rules.absolute();
     assert_eq!(
@@ -724,6 +726,7 @@ fn absolute_section_reading() {
                 },
             ],
             left_out_lines: 0,
+            unreadable: Vec::new(),
         }
     );
 }
@@ -1268,6 +1271,7 @@ fn debug_of_tool_types_hides_rules() {
         areas: vec![AreaRouter {
             path: "README.md".to_owned(),
             content: Some(ROOT.to_owned()),
+            reason: None,
         }],
     };
     for d in [
@@ -1717,6 +1721,7 @@ fn absolute_cap_keeps_organization_first() {
                 text: format!("# Mine\n\n## Absolute rules\n\n{personal}\n"),
             },
         ],
+        ..Rules::default()
     };
     let a = rules.absolute();
     assert_eq!(a.left_out_lines, 2);
@@ -1788,10 +1793,12 @@ fn error_without_head_carries_empty_absolute_rules() {
             ToolError::Storage(HEAD_FAILURE),
         ),
         ("kb_router", json!({}), ToolError::Storage(HEAD_FAILURE)),
+        // The write tools read the rules at the head before writing, so
+        // the head failure comes from that read (review of slice 3c).
         (
             "kb_write",
             valid_args("kb_write", ""),
-            ToolError::Write(WriteError::Storage(HEAD_FAILURE)),
+            ToolError::Storage(HEAD_FAILURE),
         ),
     ] {
         let f = failed(call(&s, &writer(), tool, args));
@@ -1893,6 +1900,7 @@ fn absolute_of(text: &str) -> AbsoluteRules {
             path: PREFS_PATH.to_owned(),
             text: text.to_owned(),
         }],
+        ..Rules::default()
     }
     .absolute()
 }
@@ -2369,5 +2377,317 @@ fn reason_description_says_where_reasons_are_kept() {
             t.name,
             reason.description
         );
+    }
+}
+
+// Slice 3c: a link or a submodule never fails a whole answer.
+
+const NOT_A_FILE_REASON: &str = "not a regular file";
+
+/// The seed with a link at `path`, in a new commit.
+fn seeded_with_link(path: &str) -> MemoryStore {
+    let s = seeded();
+    s.add_link(path);
+    s
+}
+
+/// kb_router on a store whose router at `bad` is a link: a full answer.
+fn router_with_bad(bad: &str) -> Value {
+    let s = seeded_with_link(bad);
+    ok(call(&s, &writer(), "kb_router", json!({})))
+}
+
+#[test]
+fn router_file_that_is_a_link_is_reported_missing_with_reason() {
+    for (bad, index) in [
+        ("README.md", 0),
+        ("projects/README.md", 1),
+        ("users/sample-user/README.md", 2),
+    ] {
+        let v = router_with_bad(bad);
+        let areas = v["routers"].as_array().expect("routers");
+        assert_eq!(areas.len(), 3, "{bad}");
+        let expected = [
+            json!({ "path": "README.md", "content": ROOT }),
+            json!({ "path": "projects/README.md", "content": PROJECTS }),
+            json!({ "path": "users/sample-user/README.md", "content": MINE }),
+        ];
+        for (i, want) in expected.iter().enumerate() {
+            if i == index {
+                assert_eq!(
+                    areas[i],
+                    json!({ "path": bad, "missing": true, "reason": NOT_A_FILE_REASON }),
+                    "{bad}"
+                );
+            } else {
+                assert_eq!(&areas[i], want, "{bad} area {i}");
+            }
+        }
+        assert_eq!(v["rules"], standard_rules(), "{bad}");
+    }
+}
+
+#[test]
+fn router_reason_never_names_a_link_target() {
+    let v = router_with_bad("projects/README.md");
+    let text = v.to_string();
+    assert_eq!(v["routers"][1]["reason"], NOT_A_FILE_REASON);
+    assert!(!text.contains("secret"), "{text}");
+    assert!(!text.contains(".."), "{text}");
+}
+
+#[test]
+fn plain_missing_router_has_no_reason() {
+    let s = MemoryStore::new();
+    seed_files(&s, &[("README.md", ROOT)]);
+    let v = ok(call(&s, &writer(), "kb_router", json!({})));
+    assert_eq!(
+        v["routers"][1],
+        json!({ "path": "projects/README.md", "missing": true })
+    );
+}
+
+#[test]
+fn rule_file_that_is_a_link_is_reported_with_reason() {
+    for (bad, kept, kept_text) in [(ORG_PATH, PREFS_PATH, PREFS), (PREFS_PATH, ORG_PATH, ORG)] {
+        let s = seeded_with_link(bad);
+        let v = ok(call(&s, &writer(), "kb_router", json!({})));
+        let mut want = full_rules(&[(kept, kept_text)]);
+        want["unreadable"] = json!([{ "path": bad, "missing": true, "reason": NOT_A_FILE_REASON }]);
+        assert_eq!(v["rules"], want, "{bad}");
+        assert_eq!(
+            v["routers"][0],
+            json!({ "path": "README.md", "content": ROOT })
+        );
+        assert_eq!(v["routers"][2]["content"], MINE);
+        // kb_read carries the same rules block.
+        let r = ok(call(
+            &s,
+            &writer(),
+            "kb_read",
+            json!({ "path": "projects/alpha/overview.md" }),
+        ));
+        assert_eq!(r["rules"], want, "{bad}");
+        assert_eq!(r["content"], OVERVIEW);
+    }
+}
+
+#[test]
+fn rule_file_that_is_a_link_does_not_fail_an_error_response() {
+    for (bad, kept, kept_abs) in [
+        (ORG_PATH, PREFS_PATH, PREFS_ABS),
+        (PREFS_PATH, ORG_PATH, ORG_ABS),
+    ] {
+        let s = seeded_with_link(bad);
+        let f = failed(call(
+            &s,
+            &writer(),
+            "kb_read",
+            json!({ "path": "nothing.md" }),
+        ));
+        let rules = f.absolute_rules.expect("absolute rules");
+        // The short rules on an error name the unreadable file too, with
+        // its path and the fixed reason, never content.
+        assert_eq!(
+            rules.to_json(),
+            json!({
+                "files": [{ "path": kept, "rules": kept_abs }],
+                "left_out_lines": 0,
+                "unreadable": [{ "path": bad, "missing": true, "reason": NOT_A_FILE_REASON }],
+            }),
+            "{bad}"
+        );
+    }
+}
+
+// Review of slice 3c, finding 1: writes fail closed when the organization
+// rule file exists but cannot be read as a file.
+
+/// The fixed refusal of a write while rules/org.md cannot be read.
+const ORG_UNREADABLE: &str = "the organization rules cannot be read, so writes are refused";
+
+const WRITE_TOOLS: [&str; 4] = ["kb_append", "kb_edit", "kb_write", "kb_move"];
+
+#[test]
+fn writes_refuse_when_org_rules_are_a_link() {
+    for tool in WRITE_TOOLS {
+        let s = seeded_with_link(ORG_PATH);
+        let before = s.commit_count();
+        let h = head(&s);
+        let f = failed(call(&s, &writer(), tool, valid_args(tool, &overview_sha())));
+        assert_eq!(f.error.to_string(), ORG_UNREADABLE, "{tool}");
+        assert_eq!(s.commit_count(), before, "{tool}");
+        assert_eq!(head(&s), h, "{tool}");
+        assert_eq!(
+            f.to_json(),
+            json!({
+                "error": ORG_UNREADABLE,
+                "absolute_rules": {
+                    "files": [{ "path": PREFS_PATH, "rules": PREFS_ABS }],
+                    "left_out_lines": 0,
+                    "unreadable": [{ "path": ORG_PATH, "missing": true, "reason": NOT_A_FILE_REASON }],
+                },
+            }),
+            "{tool}"
+        );
+    }
+}
+
+#[test]
+fn reads_answer_when_org_rules_are_a_link() {
+    let s = seeded_with_link(ORG_PATH);
+    let mut want = full_rules(&[(PREFS_PATH, PREFS)]);
+    want["unreadable"] =
+        json!([{ "path": ORG_PATH, "missing": true, "reason": NOT_A_FILE_REASON }]);
+    let v = ok(call(&s, &writer(), "kb_status", json!({})));
+    assert_eq!(v["head"], head(&s).as_str());
+    let v = ok(call(&s, &reader(), "kb_router", json!({})));
+    assert_eq!(v["rules"], want);
+    let v = ok(call(
+        &s,
+        &reader(),
+        "kb_read",
+        json!({ "path": "projects/alpha/overview.md" }),
+    ));
+    assert_eq!(v["content"], OVERVIEW);
+    assert_eq!(v["rules"], want);
+}
+
+#[test]
+fn writes_go_out_when_own_preferences_are_a_link() {
+    for tool in WRITE_TOOLS {
+        let s = seeded_with_link(PREFS_PATH);
+        let before = s.commit_count();
+        let v = ok(call(&s, &writer(), tool, valid_args(tool, &overview_sha())));
+        assert_eq!(s.commit_count(), before + 1, "{tool}");
+        let mut want = full_rules(&[(ORG_PATH, ORG)]);
+        want["unreadable"] =
+            json!([{ "path": PREFS_PATH, "missing": true, "reason": NOT_A_FILE_REASON }]);
+        assert_eq!(v["rules"], want, "{tool}");
+    }
+}
+
+#[test]
+fn rule_file_outage_fails_reads_and_writes() {
+    for path in [ORG_PATH, PREFS_PATH] {
+        for tool in ["kb_router", "kb_read"] {
+            let s = FailOnRead {
+                inner: seeded(),
+                path,
+            };
+            let f = failed(call(&s, &writer(), tool, valid_args(tool, "")));
+            assert!(
+                matches!(f.error, ToolError::Storage(_)),
+                "{path} {tool}: {:?}",
+                f.error
+            );
+        }
+    }
+    // A write never lands while the caller's own preferences cannot be
+    // read for a reason other than being a link.
+    for tool in WRITE_TOOLS {
+        let s = FailOnRead {
+            inner: seeded(),
+            path: PREFS_PATH,
+        };
+        let before = s.inner.commit_count();
+        let f = failed(call(&s, &writer(), tool, valid_args(tool, &overview_sha())));
+        assert!(
+            matches!(f.error, ToolError::Storage(_)),
+            "{tool}: {:?}",
+            f.error
+        );
+        assert_eq!(s.inner.commit_count(), before, "{tool}");
+    }
+}
+
+// Inbox 009 item 1: the write tools refuse whenever rules/org.md exists
+// but cannot be read, an outage included. Only a missing file lets them
+// go on.
+
+#[test]
+fn writes_refuse_when_org_rules_read_fails() {
+    for tool in WRITE_TOOLS {
+        let s = FailOnRead {
+            inner: seeded(),
+            path: ORG_PATH,
+        };
+        let before = s.inner.commit_count();
+        let f = failed(call(&s, &writer(), tool, valid_args(tool, &overview_sha())));
+        assert_eq!(f.error.to_string(), ORG_UNREADABLE, "{tool}");
+        assert_eq!(s.inner.commit_count(), before, "{tool}");
+        // The short rules cannot be read either, so the list is empty.
+        assert_eq!(
+            f.to_json(),
+            json!({
+                "error": ORG_UNREADABLE,
+                "absolute_rules": { "files": [], "left_out_lines": 0 },
+            }),
+            "{tool}"
+        );
+    }
+}
+
+#[test]
+fn writes_go_out_without_org_rules() {
+    for tool in WRITE_TOOLS {
+        let s = MemoryStore::new();
+        let files: Vec<(&str, &str)> = standard()
+            .into_iter()
+            .filter(|(p, _)| *p != ORG_PATH)
+            .collect();
+        seed_files(&s, &files);
+        let before = s.commit_count();
+        let v = ok(call(&s, &writer(), tool, valid_args(tool, &overview_sha())));
+        assert_eq!(s.commit_count(), before + 1, "{tool}");
+        assert_eq!(v["rules"], full_rules(&[(PREFS_PATH, PREFS)]), "{tool}");
+    }
+}
+
+#[test]
+fn other_storage_failures_still_fail_kb_router() {
+    for path in ["README.md", ORG_PATH] {
+        let s = FailOnRead {
+            inner: seeded(),
+            path,
+        };
+        let f = failed(call(&s, &writer(), "kb_router", json!({})));
+        assert!(
+            matches!(f.error, ToolError::Storage(_)),
+            "{path}: {:?}",
+            f.error
+        );
+    }
+}
+
+/// Fails the read of one path with an outage, as an adapter would.
+struct FailOnRead {
+    inner: MemoryStore,
+    path: &'static str,
+}
+
+impl Storage for FailOnRead {
+    async fn head(&self) -> Result<CommitId, StorageError> {
+        self.inner.head().await
+    }
+
+    async fn read(&self, at: &CommitId, path: &str) -> Result<Option<FileAtCommit>, StorageError> {
+        if path == self.path {
+            return Err(READ_FAILURE);
+        }
+        self.inner.read(at, path).await
+    }
+
+    async fn list(&self, at: &CommitId, folder: &str) -> Result<Vec<Entry>, StorageError> {
+        self.inner.list(at, folder).await
+    }
+
+    async fn commit(
+        &self,
+        parent: &CommitId,
+        changes: &[Change],
+        message: &str,
+    ) -> Result<CommitId, StorageError> {
+        self.inner.commit(parent, changes, message).await
     }
 }

@@ -531,6 +531,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kb-migrate"
+version = "0.1.0"
+dependencies = [
+ "kb-checks",
+ "kb-core",
+ "serde_json",
+]
+
+[[package]]
 name = "kb-platform-cloudflare"
 version = "0.1.0"
 dependencies = [

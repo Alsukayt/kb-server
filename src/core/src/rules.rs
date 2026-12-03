@@ -3,7 +3,12 @@
 //!
 //! The rule files form a list, organization first: `rules/org.md`, then the
 //! caller's `users/<folder>/preferences.md`. A file that does not exist is
-//! skipped without a word. The full block names each file and keeps the
+//! skipped without a word. One that is a link or a submodule is not read: the
+//! full block lists it under `unreadable` with its path and a fixed reason,
+//! never content, and so do the short absolute rules on an error. Any other
+//! failure to read a rule file fails the read of the rules. The write tools
+//! check the rule files themselves before writing; see the tools module.
+//! The full block names each file and keeps the
 //! order, under one fixed sentence ([`PRECEDENCE`]) saying that a personal
 //! rule never overrides an organization rule.
 //!
@@ -33,7 +38,7 @@
 
 use crate::caller::Caller;
 use crate::markdown;
-use crate::storage::{CommitId, Storage, StorageError};
+use crate::storage::{CommitId, NOT_A_FILE, Storage, StorageError};
 use serde_json::{Value, json};
 use std::fmt;
 
@@ -88,6 +93,18 @@ impl fmt::Debug for RuleText {
 pub struct Rules {
     /// The rule files that exist, in the order they apply.
     pub files: Vec<RuleText>,
+    /// Rule files that exist but are a link or a submodule, so they are
+    /// not read. Only the path and the fixed reason are kept.
+    pub unreadable: Vec<UnreadableRule>,
+}
+
+/// A rule file that could not be read as a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnreadableRule {
+    /// The file.
+    pub path: String,
+    /// The fixed reason, never the link target.
+    pub reason: &'static str,
 }
 
 impl Rules {
@@ -98,15 +115,30 @@ impl Rules {
         caller: &Caller,
     ) -> Result<Self, StorageError> {
         let mut files = Vec::new();
+        let mut unreadable = Vec::new();
         for path in rule_files(caller) {
-            if let Some(f) = store.read(at, &path).await? {
-                files.push(RuleText {
+            match store.read(at, &path).await {
+                Ok(Some(f)) => files.push(RuleText {
                     path,
                     text: f.content,
-                });
+                }),
+                Ok(None) => {}
+                Err(StorageError::NotAFile) if !cfg!(feature = "break_rules_not_a_file") => {
+                    unreadable.push(UnreadableRule {
+                        path,
+                        reason: NOT_A_FILE,
+                    });
+                }
+                Err(_) if cfg!(feature = "break_rules_swallow") => {
+                    unreadable.push(UnreadableRule {
+                        path,
+                        reason: NOT_A_FILE,
+                    });
+                }
+                Err(e) => return Err(e),
             }
         }
-        Ok(Self { files })
+        Ok(Self { files, unreadable })
     }
 
     /// The full block as JSON: the fixed sentence, then each file whole.
@@ -116,12 +148,19 @@ impl Rules {
             .iter()
             .map(|f| json!({ "path": f.path, "content": f.text }))
             .collect();
-        json!({ "precedence": PRECEDENCE, "files": files })
+        let mut v = json!({ "precedence": PRECEDENCE, "files": files });
+        if !self.unreadable.is_empty() {
+            v["unreadable"] = unreadable_json(&self.unreadable);
+        }
+        v
     }
 
     /// The short absolute rules of these files.
     pub fn absolute(&self) -> AbsoluteRules {
         let mut out = AbsoluteRules::default();
+        if !cfg!(feature = "break_absolute_unreadable") {
+            out.unreadable.clone_from(&self.unreadable);
+        }
         let mut used = 0;
         for file in &self.files {
             if cfg!(feature = "break_error_short_rules") {
@@ -154,6 +193,22 @@ impl Rules {
         }
         out
     }
+}
+
+/// The unreadable rule files as JSON: path, `missing` and the fixed
+/// reason, never content.
+fn unreadable_json(list: &[UnreadableRule]) -> Value {
+    let missing: Vec<Value> = list
+        .iter()
+        .map(|u| {
+            if cfg!(feature = "break_rules_reason") {
+                json!({ "path": u.path, "missing": true })
+            } else {
+                json!({ "path": u.path, "missing": true, "reason": u.reason })
+            }
+        })
+        .collect();
+    Value::Array(missing)
 }
 
 /// True when an ATX heading line opens an absolute rules section. See the
@@ -218,6 +273,9 @@ pub struct AbsoluteRules {
     pub files: Vec<RuleText>,
     /// Lines left out because the cap was reached.
     pub left_out_lines: usize,
+    /// Rule files that exist but are a link or a submodule, as in
+    /// [`Rules::unreadable`].
+    pub unreadable: Vec<UnreadableRule>,
 }
 
 impl AbsoluteRules {
@@ -228,6 +286,10 @@ impl AbsoluteRules {
             .iter()
             .map(|f| json!({ "path": f.path, "rules": f.text }))
             .collect();
-        json!({ "files": files, "left_out_lines": self.left_out_lines })
+        let mut v = json!({ "files": files, "left_out_lines": self.left_out_lines });
+        if !self.unreadable.is_empty() {
+            v["unreadable"] = unreadable_json(&self.unreadable);
+        }
+        v
     }
 }

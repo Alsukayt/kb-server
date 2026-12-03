@@ -250,3 +250,49 @@ mod consistency {
         assert_eq!(defined, listed);
     }
 }
+
+/// The link guard on the in memory store.
+#[cfg(test)]
+mod memory_link_guard {
+    use crate::memory::MemoryStore;
+    use crate::storage::{Change, Storage};
+
+    crate::link_guard_suite!(|| {
+        let s = MemoryStore::new();
+        crate::guard_suite::block_on(async {
+            let h = s.head().await.expect("head");
+            let put = Change::Put {
+                path: "notes/a.md".to_owned(),
+                content: "a\n".to_owned(),
+            };
+            s.commit(&h, &[put], "seed").await.expect("seed");
+        });
+        s.add_link("notes/link.md");
+        let at = s.add_link("vendor/lib");
+        (s, at, vec!["notes/link.md", "vendor/lib"], "notes/a.md")
+    });
+}
+
+/// The link guard on the encrypting store around the in memory store: a
+/// link in an encrypted folder and one in a plain folder read as
+/// `NotAFile`, as the adapter answers, and a sealed file beside them reads.
+#[cfg(test)]
+mod encrypted_link_guard {
+    use crate::memory_guard_suite_encrypted::store;
+    use crate::storage::{Change, Storage};
+
+    crate::link_guard_suite!(|| {
+        let s = store(&[("secret/.sensitive", "")], "secret");
+        crate::guard_suite::block_on(async {
+            let h = s.head().await.expect("head");
+            let put = Change::Put {
+                path: "secret/a.md".to_owned(),
+                content: "a\n".to_owned(),
+            };
+            s.commit(&h, &[put], "seed").await.expect("seed");
+        });
+        s.inner().add_link("secret/link.md");
+        let at = s.inner().add_link("vendor/lib");
+        (s, at, vec!["secret/link.md", "vendor/lib"], "secret/a.md")
+    });
+}

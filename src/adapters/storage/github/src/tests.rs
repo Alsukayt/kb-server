@@ -518,12 +518,87 @@ fn links_and_submodules_are_not_read() {
     for path in ["notes/link.md", "vendor/lib"] {
         assert_eq!(
             block_on(s.read(&h, path)),
-            Err(StorageError::Adapter {
-                what: "the path is a link or a submodule, not a regular file",
-                status: None
-            }),
+            Err(StorageError::NotAFile),
             "{path}"
         );
+    }
+}
+
+/// The text a link in these tests points at.
+const LINK_TARGET: &str = "../secret/target.md";
+
+/// True when any request so far fetched the blob of `content`.
+fn fetched_blob_of(sim: &Sim, content: &str) -> bool {
+    let sha = BlobSha::of(content);
+    sim.calls()
+        .iter()
+        .any(|(m, p)| *m == Method::Get && p.contains("git/blobs/") && p.contains(sha.as_str()))
+}
+
+/// A read of a link never fetches the blob that holds its target, and the
+/// error names no part of that target.
+#[test]
+fn a_link_read_never_fetches_its_target() {
+    let (sim, s, h) = with_links();
+    sim.clear_log();
+    let got = block_on(s.read(&h, "notes/link.md"));
+    assert_eq!(got, Err(StorageError::NotAFile));
+    assert!(!fetched_blob_of(&sim, LINK_TARGET), "{:?}", sim.calls());
+    let shown = format!(
+        "{got:?} {}",
+        got.clone().err().map(|e| e.to_string()).unwrap_or_default()
+    );
+    for part in ["secret", "target", ".."] {
+        assert!(!shown.contains(part), "{shown}");
+    }
+}
+
+/// kb_router over this adapter, with a router that is a link: the area is
+/// reported missing with the fixed reason, the link's blob is never
+/// fetched, and the answer names no part of the target.
+#[test]
+fn router_that_is_a_link_is_never_followed() {
+    let sim = Sim::with_files(&[
+        ("README.md", "# Notes\n"),
+        ("users/sample-user/README.md", "# Sample user\n"),
+    ]);
+    sim.0
+        .borrow_mut()
+        .commit_files(&[("projects/README.md", "120000", LINK_TARGET)], "a link");
+    let s = store(&sim);
+    let caller = kb_core::Caller::new(
+        "sample-user",
+        kb_core::Scope::Read,
+        "test-client",
+        "test-session-0001",
+    )
+    .expect("caller");
+    let server = kb_core::ServerInfo {
+        build: "kb-template test build".to_owned(),
+        credential: Some(Secret::new(sim::TOKEN)),
+    };
+    sim.clear_log();
+    let got = block_on(kb_core::dispatch(
+        &s,
+        &server,
+        &caller,
+        "kb_router",
+        &serde_json::json!({}),
+    ));
+    let v = match got {
+        Ok(v) => v,
+        Err(f) => panic!("expected an answer, got {}", f.to_json()),
+    };
+    assert_eq!(
+        v["routers"][1],
+        serde_json::json!({ "path": "projects/README.md", "missing": true, "reason": "not a regular file" })
+    );
+    assert_eq!(v["routers"][0]["content"], "# Notes\n");
+    assert_eq!(v["routers"][2]["content"], "# Sample user\n");
+    assert!(!fetched_blob_of(&sim, LINK_TARGET), "{:?}", sim.calls());
+    let text = v.to_string();
+    for part in ["secret", "target", ".."] {
+        assert!(!text.contains(part), "{text}");
     }
 }
 
@@ -1139,4 +1214,12 @@ fn every_adapter_break_feature_is_listed_in_guards_txt() {
     for line in CARGO.lines().filter(|l| l.starts_with("break_")) {
         assert!(line.ends_with("= [\"guard-removal\"]"), "{line}");
     }
+}
+
+/// The link guard of the storage contract, on the simulated repository.
+mod link_guard {
+    kb_core::link_guard_suite!(|| {
+        let (_sim, s, h) = super::with_links();
+        (s, h, vec!["notes/link.md", "vendor/lib"], "notes/a.md")
+    });
 }

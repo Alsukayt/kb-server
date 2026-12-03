@@ -12,8 +12,8 @@
 //! because git objects never change. The platform makes one store per
 //! incoming request, so a cache lives for one request only.
 //!
-//! Links and submodules are refused, never followed: reading one is an
-//! adapter error, a read or a listing never descends into a submodule, and
+//! Links and submodules are refused, never followed: reading one is
+//! `StorageError::NotAFile`, a read or a listing never descends into a submodule, and
 //! a commit that would replace, delete or write under one is refused
 //! before anything is written.
 //!
@@ -782,10 +782,13 @@ impl<T: Transport> Storage for GitHubStore<T> {
             Some(e) => e.clone(),
         };
         if !entry.regular() && !cfg!(feature = "break_github_regular_file") {
-            return Err(adapter(
-                "the path is a link or a submodule, not a regular file",
-                None,
-            ));
+            if cfg!(feature = "break_github_link_read") {
+                return Err(adapter(
+                    "the path is a link or a submodule, not a regular file",
+                    None,
+                ));
+            }
+            return Err(StorageError::NotAFile);
         }
         self.blob(&entry).await.map(Some)
     }

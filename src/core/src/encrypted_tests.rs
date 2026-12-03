@@ -703,6 +703,8 @@ fn debug_and_errors_hold_no_key_or_note_text() {
         EncryptionError::Cipher,
         EncryptionError::MarkerMissing,
         EncryptionError::NotListed,
+        EncryptionError::MarkerEmptied,
+        EncryptionError::ScanLimit,
     ] {
         let t = format!("{e} {e:?} {:?}", StorageError::Encryption(e));
         assert!(
@@ -1241,4 +1243,98 @@ fn empty_marker_check_stops_at_its_limit() {
     write(&t, "secret/new.md", &note(SECRET_TEXT)).expect("within the limit");
     let msg = EncryptionError::ScanLimit.to_string();
     assert!(msg.contains(".sensitive"), "{msg}");
+}
+
+// Merge of main (slices 3c and 7) into slice 8.
+
+/// kb_write through the tools as the person sample-user, with write scope.
+fn tool_write(s: &Enc, path: &str, content: &str) -> Result<serde_json::Value, String> {
+    let caller = Caller::new("sample-user", Scope::Write, "c", "s").unwrap();
+    let info = ServerInfo {
+        build: "test".to_owned(),
+        credential: None,
+    };
+    let args = json!({ "path": path, "content": content, "reason": "merge test" });
+    block_on(dispatch(s, &info, &caller, "kb_write", &args)).map_err(|f| f.error.to_string())
+}
+
+#[test]
+fn encrypted_writes_still_refuse_while_org_rules_are_unreadable() {
+    const PRIVATE: &str = "users/sample-user/personal/diary.md";
+    const ORG_UNREADABLE: &str = "the organization rules cannot be read, so writes are refused";
+    let seed = [("users/sample-user/personal/.sensitive", "")];
+    // rules/org.md a link, and rules/org.md a file that only looks
+    // encrypted, which the encrypting store cannot read.
+    let link = wrap(memory(&seed), confirmed(master(1)));
+    link.inner().add_link("rules/org.md");
+    let broken = wrap(
+        memory(&[seed[0], ("rules/org.md", "kb-sealed 1 00\nnot base64\n")]),
+        confirmed(master(1)),
+    );
+    for s in [&link, &broken] {
+        let before = s.inner().commit_count();
+        let got = tool_write(s, PRIVATE, &note(SECRET_TEXT));
+        assert_eq!(got.unwrap_err(), ORG_UNREADABLE);
+        assert_eq!(s.inner().commit_count(), before, "nothing committed");
+        assert_eq!(
+            raw(s, "users/sample-user/personal/.sensitive").as_deref(),
+            Some("")
+        );
+    }
+    // Readable organization rules: the same write goes out, encrypted.
+    let ok = wrap(
+        memory(&[seed[0], ("rules/org.md", "# Organization\n")]),
+        confirmed(master(1)),
+    );
+    tool_write(&ok, PRIVATE, &note(SECRET_TEXT)).expect("write");
+    assert!(matches!(
+        seal::parse_file(&raw(&ok, PRIVATE).unwrap()),
+        FileForm::Sealed(_)
+    ));
+}
+
+#[test]
+fn example_notes_empty_personal_marker_stays_plain() {
+    // The example's personal/.sensitive is empty and the folder is not
+    // listed: it only marks personal data, writes stay plain.
+    const MARKER: &str =
+        include_str!("../../../example-notes/users/sample-user/personal/.sensitive");
+    const NOTE: &str =
+        include_str!("../../../example-notes/users/sample-user/personal/notes-to-self.md");
+    assert_eq!(seal::parse_marker(MARKER), Marker::Empty);
+    let s = wrap_listed(
+        memory(&[
+            ("users/sample-user/personal/.sensitive", MARKER),
+            ("users/sample-user/personal/notes-to-self.md", NOTE),
+        ]),
+        confirmed(master(1)),
+        "secret",
+    );
+    assert_eq!(
+        read(&s, "users/sample-user/personal/notes-to-self.md")
+            .unwrap()
+            .as_deref(),
+        Some(NOTE)
+    );
+    let path = "users/sample-user/personal/new.md";
+    write(&s, path, &note(OTHER_TEXT)).expect("plain write");
+    assert_eq!(raw(&s, path), Some(note(OTHER_TEXT)));
+    assert_eq!(
+        raw(&s, "users/sample-user/personal/.sensitive").as_deref(),
+        Some(MARKER)
+    );
+}
+
+#[test]
+fn links_below_an_empty_marker_do_not_block_its_first_key() {
+    let s = wrap(
+        memory(&[("secret/.sensitive", ""), ("secret/old.md", "# Old\n")]),
+        confirmed(master(1)),
+    );
+    s.inner().add_link("secret/link.md");
+    write(&s, "secret/new.md", &note(SECRET_TEXT)).expect("first key");
+    assert!(matches!(
+        seal::parse_marker(&raw(&s, "secret/.sensitive").unwrap()),
+        Marker::Keyed(_)
+    ));
 }
