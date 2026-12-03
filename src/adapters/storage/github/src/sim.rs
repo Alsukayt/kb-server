@@ -160,6 +160,9 @@ pub struct State {
     pub commits: HashMap<String, SimCommit>,
     pub head: Option<String>,
     pub truncated: bool,
+    /// Tree entries are sent without a size, as a later API version
+    /// might, so only the check after the blob read can refuse a file.
+    pub sizeless: bool,
     pub log: Vec<Request>,
     hooks: Vec<Hook>,
     clock: u64,
@@ -319,7 +322,9 @@ impl State {
             "sha": e.sha,
         });
         if e.kind == "blob" {
-            v["size"] = json!(self.blobs[&e.sha].len());
+            if !self.sizeless {
+                v["size"] = json!(self.blobs[&e.sha].len());
+            }
             v["url"] = json!(api(&format!("git/blobs/{}", e.sha)));
         } else if e.kind == "tree" {
             v["url"] = json!(api(&format!("git/trees/{}", e.sha)));
@@ -664,6 +669,7 @@ impl Sim {
             commits: HashMap::new(),
             head: None,
             truncated: false,
+            sizeless: false,
             log: Vec::new(),
             hooks: Vec::new(),
             clock: 0,

@@ -197,6 +197,104 @@ fn patch_422_is_branch_moved() {
     assert!(!files.contains_key("notes/c.md"));
 }
 
+/// A 422 while the branch still points at the parent is a refusal (a
+/// branch rule or ruleset), not a moved branch: a retry would only meet
+/// it again. A deleted branch is not BranchMoved either.
+#[test]
+fn patch_422_with_the_branch_unmoved_is_refused() {
+    let (sim, s) = seeded();
+    let parent = CommitId::new(sim.head());
+    sim.hook(
+        Hook::on(Method::Patch, "git/refs")
+            .answer(422, "{\"message\":\"Cannot update this protected ref.\"}"),
+    );
+    sim.clear_log();
+    let got = block_on(s.commit(&parent, &[put("notes/c.md", "c\n")], "m"));
+    assert_eq!(
+        got,
+        Err(StorageError::Adapter {
+            what: "GitHub refused to move the branch",
+            status: Some(422)
+        })
+    );
+    assert_eq!(sim.head(), parent.as_str());
+    let calls = sim.calls();
+    let last = calls.last().expect("requests");
+    assert_eq!(last.0, Method::Get, "{calls:?}");
+    assert!(last.1.ends_with("git/ref/heads/main"), "{calls:?}");
+
+    let (sim, s) = seeded();
+    let parent = CommitId::new(sim.head());
+    sim.hook(Hook::on(Method::Patch, "git/refs").before(|st| st.head = None));
+    let got = block_on(s.commit(&parent, &[put("notes/c.md", "c\n")], "m"));
+    assert!(
+        matches!(got, Err(StorageError::Adapter { .. })),
+        "a deleted branch: {got:?}"
+    );
+}
+
+/// Replaces the object sha of a ref answer.
+fn ref_names_other_sha(mut r: Response) -> Response {
+    let mut v: serde_json::Value = serde_json::from_str(&r.body).unwrap();
+    v["object"]["sha"] = serde_json::json!("1".repeat(40));
+    r.body = v.to_string();
+    r
+}
+
+/// A 2xx PATCH answer the adapter cannot read leaves open whether the
+/// branch moved: the branch is read once more. A commit that landed is
+/// reported as landed, so a retried append does not land twice.
+#[test]
+fn patch_answer_unreadable_rechecks_the_branch() {
+    let (sim, s) = seeded();
+    let parent = CommitId::new(sim.head());
+    sim.hook(
+        Hook::on(Method::Patch, "git/refs").rewrite(|mut r: Response| {
+            r.body = "not json".to_owned();
+            r
+        }),
+    );
+    let got = block_on(s.commit(&parent, &[put("notes/c.md", "c\n")], "m"));
+    assert_eq!(got.as_ref().map(CommitId::as_str), Ok(sim.head().as_str()));
+    assert_ne!(sim.head(), parent.as_str());
+
+    let parent = CommitId::new(sim.head());
+    sim.hook(Hook::on(Method::Patch, "git/refs").answer(200, "not json"));
+    let got = block_on(s.commit(&parent, &[put("notes/d.md", "d\n")], "m"));
+    assert_eq!(
+        got,
+        Err(StorageError::Adapter {
+            what: "GitHub sent an answer the adapter could not read",
+            status: Some(200)
+        })
+    );
+    assert_eq!(sim.head(), parent.as_str());
+}
+
+/// A 2xx PATCH answer naming another commit is read again the same way.
+#[test]
+fn patch_answer_naming_another_sha_rechecks_the_branch() {
+    let (sim, s) = seeded();
+    let parent = CommitId::new(sim.head());
+    sim.hook(Hook::on(Method::Patch, "git/refs").rewrite(ref_names_other_sha));
+    let got = block_on(s.commit(&parent, &[put("notes/c.md", "c\n")], "m"));
+    assert_eq!(got.as_ref().map(CommitId::as_str), Ok(sim.head().as_str()));
+    assert_ne!(sim.head(), parent.as_str());
+
+    let parent = CommitId::new(sim.head());
+    let body = serde_json::json!({"object": {"type": "commit", "sha": parent.as_str()}});
+    sim.hook(Hook::on(Method::Patch, "git/refs").answer(200, &body.to_string()));
+    let got = block_on(s.commit(&parent, &[put("notes/d.md", "d\n")], "m"));
+    assert_eq!(
+        got,
+        Err(StorageError::Adapter {
+            what: "the branch did not move to the new commit",
+            status: Some(200)
+        })
+    );
+    assert_eq!(sim.head(), parent.as_str());
+}
+
 /// When the PATCH answer is lost or a 5xx, the branch is read once more:
 /// a commit that landed is reported as landed, one that did not is an
 /// error.
@@ -297,6 +395,93 @@ fn file_and_folder_clash_sends_no_write() {
     }
 }
 
+/// A path changes kind in one commit, file to folder or folder to file,
+/// and the final state alone shows no clash. Refused before any write, so
+/// the result never depends on how GitHub builds such a tree.
+#[test]
+fn change_of_kind_at_a_path_sends_no_write() {
+    let sim = Sim::with_files(&[("notes/a.md", "a\n"), ("old/y.md", "y\n")]);
+    let s = store(&sim);
+    let h = CommitId::new(sim.head());
+    let delete = |path: &str| Change::Delete {
+        path: path.to_owned(),
+    };
+    for changes in [
+        vec![delete("notes/a.md"), put("notes/a.md/b.md", "b\n")],
+        vec![put("notes/a.md/b.md", "b\n"), delete("notes/a.md")],
+        vec![delete("old/y.md"), put("old", "x\n")],
+        vec![put("old", "x\n"), delete("old/y.md")],
+    ] {
+        sim.clear_log();
+        let got = block_on(s.commit(&h, &changes, "m"));
+        assert_eq!(
+            got,
+            Err(StorageError::Adapter {
+                what: "a path would be both a file and a folder",
+                status: None
+            }),
+            "{changes:?}"
+        );
+        assert!(!sim.wrote(), "{changes:?}: {:?}", sim.calls());
+    }
+    assert_eq!(sim.head(), h.as_str());
+}
+
+/// A new path equal, ignoring ASCII case, to another path of the parent
+/// (a file or a folder on the way) is refused: on a checkout that ignores
+/// case the two would collide.
+#[test]
+fn new_path_differing_only_in_case_sends_no_write() {
+    let sim = Sim::with_files(&[("Projects/x.md", "x\n"), ("notes/A.md", "a\n")]);
+    let s = store(&sim);
+    let h = CommitId::new(sim.head());
+    for path in ["projects/x.md", "projects/y.md", "notes/a.md", "Notes/b.md"] {
+        sim.clear_log();
+        let got = block_on(s.commit(&h, &[put(path, "n\n")], "m"));
+        assert_eq!(
+            got,
+            Err(StorageError::Adapter {
+                what: "a new path differs only in case from a path in the repository",
+                status: None
+            }),
+            "{path}"
+        );
+        assert!(!sim.wrote(), "{path}");
+    }
+    assert_eq!(sim.head(), h.as_str());
+    let h = block_on(s.commit(&h, &[put("Projects/x.md", "x2\n")], "m")).unwrap();
+    block_on(s.commit(&h, &[put("notes/b.md", "b\n")], "m")).unwrap();
+}
+
+/// Replaces the sha of a tree answer.
+fn tree_names_other_sha(mut r: Response) -> Response {
+    let mut v: serde_json::Value = serde_json::from_str(&r.body).unwrap();
+    v["sha"] = serde_json::json!("1".repeat(40));
+    r.body = v.to_string();
+    r
+}
+
+/// A tree answer must name the tree asked for, on a read and on a commit.
+#[test]
+fn tree_answer_must_name_the_tree_asked_for() {
+    let unreadable = Err(StorageError::Adapter {
+        what: "GitHub sent an answer the adapter could not read",
+        status: Some(200),
+    });
+    let (sim, s) = seeded();
+    let h = CommitId::new(sim.head());
+    sim.hook(Hook::on(Method::Get, "git/trees/").rewrite(tree_names_other_sha));
+    assert_eq!(block_on(s.read(&h, "notes/a.md")).map(|_| ()), unreadable);
+
+    let (sim, s) = seeded();
+    let h = CommitId::new(sim.head());
+    sim.hook(Hook::on(Method::Get, "git/trees/").rewrite(tree_names_other_sha));
+    sim.clear_log();
+    let got = block_on(s.commit(&h, &[put("notes/c.md", "c\n")], "m"));
+    assert_eq!(got.map(|_| ()), unreadable);
+    assert!(!sim.wrote(), "{:?}", sim.calls());
+}
+
 /// A repository holding notes/a.md and notes/b.md, a link notes/link.md
 /// and a submodule vendor/lib. The submodule points at an older commit of
 /// the same repository, so a store that descended into it would find
@@ -351,6 +536,49 @@ fn writes_over_links_and_submodules_are_refused() {
             );
             assert!(!sim.wrote(), "{path}");
         }
+    }
+    assert_eq!(sim.head(), h.as_str());
+}
+
+/// A Put never replaces a link or a submodule.
+#[test]
+fn puts_over_links_and_submodules_are_refused() {
+    let (sim, s, h) = with_links();
+    for path in ["notes/link.md", "vendor/lib"] {
+        sim.clear_log();
+        let got = block_on(s.commit(&h, &[put(path, "x\n")], "m"));
+        assert_eq!(
+            got,
+            Err(StorageError::Adapter {
+                what: "a change would replace a link or a submodule",
+                status: None
+            }),
+            "{path}"
+        );
+        assert!(!sim.wrote(), "{path}");
+    }
+    assert_eq!(sim.head(), h.as_str());
+}
+
+/// A Delete never removes a link or a submodule.
+#[test]
+fn deletes_of_links_and_submodules_are_refused() {
+    let (sim, s, h) = with_links();
+    for path in ["notes/link.md", "vendor/lib"] {
+        sim.clear_log();
+        let change = Change::Delete {
+            path: path.to_owned(),
+        };
+        let got = block_on(s.commit(&h, &[change], "m"));
+        assert_eq!(
+            got,
+            Err(StorageError::Adapter {
+                what: "a deleted path is not a regular file",
+                status: None
+            }),
+            "{path}"
+        );
+        assert!(!sim.wrote(), "{path}");
     }
     assert_eq!(sim.head(), h.as_str());
 }
@@ -559,6 +787,59 @@ fn files_over_the_size_cap_are_refused() {
         })
     );
     assert!(!sim.calls().iter().any(|(_, p)| p.contains("git/blobs")));
+}
+
+/// When the tree entry gives no size, the check after the blob read
+/// still refuses a file over the cap.
+#[test]
+fn files_over_the_size_cap_are_refused_after_reading() {
+    let big = "x".repeat(usize::try_from(MAX_FILE_BYTES).unwrap() + 1);
+    let sim = Sim::new();
+    sim.0
+        .borrow_mut()
+        .commit_files(&[("big.md", "100644", &big)], "a large file");
+    sim.0.borrow_mut().sizeless = true;
+    let s = store(&sim);
+    let h = CommitId::new(sim.head());
+    sim.clear_log();
+    let got = block_on(s.read(&h, "big.md"));
+    assert_eq!(
+        got.map(|_| ()),
+        Err(StorageError::Adapter {
+            what: "the file is larger than the adapter reads",
+            status: None
+        })
+    );
+    assert!(sim.calls().iter().any(|(_, p)| p.contains("git/blobs")));
+}
+
+/// The create commit answer must name the tree that was sent.
+#[test]
+fn commit_answer_must_name_the_tree_sent() {
+    let (sim, s) = seeded();
+    let parent = sim.head();
+    sim.hook(
+        Hook::on(Method::Post, "git/commits").rewrite(|mut r: Response| {
+            let mut v: serde_json::Value = serde_json::from_str(&r.body).unwrap();
+            v["tree"]["sha"] = serde_json::json!("1".repeat(40));
+            r.body = v.to_string();
+            r
+        }),
+    );
+    let got = block_on(s.commit(
+        &CommitId::new(parent.clone()),
+        &[put("notes/c.md", "c\n")],
+        "m",
+    ));
+    assert_eq!(
+        got,
+        Err(StorageError::Adapter {
+            what: "GitHub answered the new commit with another tree or parent",
+            status: Some(201)
+        })
+    );
+    assert_eq!(sim.head(), parent);
+    assert!(!sim.calls().iter().any(|(m, _)| *m == Method::Patch));
 }
 
 #[test]
@@ -772,7 +1053,11 @@ fn status_codes_map_deliberately() {
             409
         )
     );
-    assert_eq!(status_of(patch, 422, &[]), StorageError::BranchMoved);
+    // A 422 with the branch still at the parent: a branch rule refused it.
+    assert_eq!(
+        status_of(patch, 422, &[]),
+        a("GitHub refused to move the branch", 422)
+    );
     assert_eq!(
         status_of(create_tree, 422, &[]),
         a("GitHub refused the new tree", 422)

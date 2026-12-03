@@ -30,6 +30,8 @@ pub use store::{API_VERSION, ConfigError, GitHubStore, MAX_FILE_BYTES, USER_AGEN
 pub use transport::{API_BASE, Method, Request, Response, Transport, TransportError};
 
 #[cfg(test)]
+mod curl;
+#[cfg(test)]
 mod sim;
 #[cfg(test)]
 mod tests;

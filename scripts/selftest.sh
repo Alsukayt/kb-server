@@ -179,6 +179,11 @@ run "$root" cargo build --release -p kb-core --features break_path_length
 check "release gate: a release build with a break_ feature fails" failed_with "$gate"
 run "$root" env CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true cargo build --release -p kb-core --features break_path_length
 check "release gate: a release build with debug assertions on fails" failed_with "$gate"
+# Live gate: the live suite never builds with a guard removed, so
+# cargo test --all-features cannot run it against a real repository with
+# every guard off. --no-run builds only; nothing is sent.
+run "$root" cargo test -p kb-storage-github --lib --no-run --features live-github,guard-removal
+check "live gate: live-github with guard-removal fails to build" failed_with "live-github and guard-removal are never on together"
 
 # Repository settings read from the real files.
 check ".gitattributes pins guards.txt to LF" grep -Fqx "scripts/guards.txt text eol=lf" "$root/.gitattributes"
