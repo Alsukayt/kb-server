@@ -2445,21 +2445,130 @@ fn rule_file_that_is_a_link_is_reported_with_reason() {
 
 #[test]
 fn rule_file_that_is_a_link_does_not_fail_an_error_response() {
+    for (bad, kept, kept_abs) in [
+        (ORG_PATH, PREFS_PATH, PREFS_ABS),
+        (PREFS_PATH, ORG_PATH, ORG_ABS),
+    ] {
+        let s = seeded_with_link(bad);
+        let f = failed(call(
+            &s,
+            &writer(),
+            "kb_read",
+            json!({ "path": "nothing.md" }),
+        ));
+        let rules = f.absolute_rules.expect("absolute rules");
+        // The short rules on an error name the unreadable file too, with
+        // its path and the fixed reason, never content.
+        assert_eq!(
+            rules.to_json(),
+            json!({
+                "files": [{ "path": kept, "rules": kept_abs }],
+                "left_out_lines": 0,
+                "unreadable": [{ "path": bad, "missing": true, "reason": NOT_A_FILE_REASON }],
+            }),
+            "{bad}"
+        );
+    }
+}
+
+// Review of slice 3c, finding 1: writes fail closed when the organization
+// rule file exists but cannot be read as a file.
+
+/// The fixed refusal of a write while rules/org.md cannot be read.
+const ORG_UNREADABLE: &str = "the organization rules cannot be read, so writes are refused";
+
+const WRITE_TOOLS: [&str; 4] = ["kb_append", "kb_edit", "kb_write", "kb_move"];
+
+#[test]
+fn writes_refuse_when_org_rules_are_a_link() {
+    for tool in WRITE_TOOLS {
+        let s = seeded_with_link(ORG_PATH);
+        let before = s.commit_count();
+        let h = head(&s);
+        let f = failed(call(&s, &writer(), tool, valid_args(tool, &overview_sha())));
+        assert_eq!(f.error.to_string(), ORG_UNREADABLE, "{tool}");
+        assert_eq!(s.commit_count(), before, "{tool}");
+        assert_eq!(head(&s), h, "{tool}");
+        assert_eq!(
+            f.to_json(),
+            json!({
+                "error": ORG_UNREADABLE,
+                "absolute_rules": {
+                    "files": [{ "path": PREFS_PATH, "rules": PREFS_ABS }],
+                    "left_out_lines": 0,
+                    "unreadable": [{ "path": ORG_PATH, "missing": true, "reason": NOT_A_FILE_REASON }],
+                },
+            }),
+            "{tool}"
+        );
+    }
+}
+
+#[test]
+fn reads_answer_when_org_rules_are_a_link() {
     let s = seeded_with_link(ORG_PATH);
-    let f = failed(call(
+    let mut want = full_rules(&[(PREFS_PATH, PREFS)]);
+    want["unreadable"] =
+        json!([{ "path": ORG_PATH, "missing": true, "reason": NOT_A_FILE_REASON }]);
+    let v = ok(call(&s, &writer(), "kb_status", json!({})));
+    assert_eq!(v["head"], head(&s).as_str());
+    let v = ok(call(&s, &reader(), "kb_router", json!({})));
+    assert_eq!(v["rules"], want);
+    let v = ok(call(
         &s,
-        &writer(),
+        &reader(),
         "kb_read",
-        json!({ "path": "nothing.md" }),
+        json!({ "path": "projects/alpha/overview.md" }),
     ));
-    let rules = f.absolute_rules.expect("absolute rules");
-    assert_eq!(
-        rules.to_json(),
-        json!({
-            "files": [{ "path": PREFS_PATH, "rules": PREFS_ABS }],
-            "left_out_lines": 0,
-        })
-    );
+    assert_eq!(v["content"], OVERVIEW);
+    assert_eq!(v["rules"], want);
+}
+
+#[test]
+fn writes_go_out_when_own_preferences_are_a_link() {
+    for tool in WRITE_TOOLS {
+        let s = seeded_with_link(PREFS_PATH);
+        let before = s.commit_count();
+        let v = ok(call(&s, &writer(), tool, valid_args(tool, &overview_sha())));
+        assert_eq!(s.commit_count(), before + 1, "{tool}");
+        let mut want = full_rules(&[(ORG_PATH, ORG)]);
+        want["unreadable"] =
+            json!([{ "path": PREFS_PATH, "missing": true, "reason": NOT_A_FILE_REASON }]);
+        assert_eq!(v["rules"], want, "{tool}");
+    }
+}
+
+#[test]
+fn rule_file_outage_fails_reads_and_writes() {
+    for path in [ORG_PATH, PREFS_PATH] {
+        for tool in ["kb_router", "kb_read"] {
+            let s = FailOnRead {
+                inner: seeded(),
+                path,
+            };
+            let f = failed(call(&s, &writer(), tool, valid_args(tool, "")));
+            assert!(
+                matches!(f.error, ToolError::Storage(_)),
+                "{path} {tool}: {:?}",
+                f.error
+            );
+        }
+        // A write never lands while a rule file cannot be read.
+        for tool in WRITE_TOOLS {
+            let s = FailOnRead {
+                inner: seeded(),
+                path,
+            };
+            let before = s.inner.commit_count();
+            let f = failed(call(&s, &writer(), tool, valid_args(tool, &overview_sha())));
+            assert!(
+                matches!(f.error, ToolError::Storage(_)),
+                "{path} {tool}: {:?}",
+                f.error
+            );
+            assert_eq!(s.inner.commit_count(), before, "{path} {tool}");
+        }
+    }
 }
 
 #[test]
