@@ -20,12 +20,18 @@ fi
 base=${2:-}; account=${3:-}; client=${4:-}
 [[ "$cmd" = "list" || "$cmd" = "revoke" ]] || { echo "NOT DONE: first argument is new-key, list or revoke"; exit 1; }
 [[ "$base" =~ ^https?://[^/?#]+$ ]] || { echo "NOT DONE: base must be the server origin"; exit 1; }
+# The key travels in the Authorization header, so never in clear text:
+# https, or http only to a loopback address (a local wrangler dev).
+loopback_http='^http://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]{1,5})?$'
+[[ "$base" =~ ^https:// || "$base" =~ $loopback_http ]] || { echo "NOT DONE: base must use https (http only to a loopback address such as http://127.0.0.1:8787), so the key never travels in clear text"; exit 1; }
 [[ "$account" =~ ^github:[0-9]{1,20}$ ]] || { echo "NOT DONE: account must be github:<permanent id>"; exit 1; }
 [[ "$client" =~ ^[[:graph:]]*$ && "$client" != *\"* && "$client" != *'\'* ]] || { echo "NOT DONE: client_id holds a quote or a backslash"; exit 1; }
 [[ "${KB_REVOKE_KEY:-}" =~ ^[[:graph:]]{32,200}$ ]] || { echo "NOT DONE: KB_REVOKE_KEY is not set to a revoke key"; exit 1; }
 route=revoke; [ "$cmd" = "list" ] && route=connections
 if [ -n "$client" ]; then body="{\"account\":\"$account\",\"client_id\":\"$client\"}"; else body="{\"account\":\"$account\"}"; fi
-code=$(curl -s -o /tmp/kb-revoke-answer.$$ -w '%{http_code}' -X POST "$base/admin/$route" \
+answer=$(mktemp) || { echo "NOT DONE: no temporary file"; exit 1; }
+trap 'rm -f "$answer"' EXIT
+code=$(curl -s -o "$answer" -w '%{http_code}' -X POST "$base/admin/$route" \
   -H "Content-Type: application/json" -H @- --data "$body" <<< "Authorization: Bearer $KB_REVOKE_KEY")
-cat /tmp/kb-revoke-answer.$$; echo; rm -f /tmp/kb-revoke-answer.$$
+cat "$answer"; echo
 [ "$code" = "200" ] && echo DONE || { echo "NOT DONE: the server answered $code"; exit 1; }

@@ -12,6 +12,14 @@
 //! server runs on a loopback address over http, scoped to the path / and
 //! short lived. Its name carries part of the pending id, so two sign ins in
 //! one browser do not overwrite each other.
+//!
+//! Off loopback its name starts with `__Host-`. A browser then accepts it
+//! only with Secure, Path=/ and no Domain, set by this host itself, so a
+//! sibling host on the same registrable domain cannot plant a binding of
+//! its own and have the victim's code sent to the attacker's client. Only
+//! the prefixed name is read there. On a loopback address over http the
+//! prefix is left out, because browsers refuse a `__Host-` cookie without
+//! Secure, and no sibling host shares a loopback address.
 
 use crate::limits::PENDING_TTL_SECONDS;
 use oauth_provider::token;
@@ -19,21 +27,26 @@ use oauth_provider::token;
 /// Characters of the pending id that go into the cookie name.
 const NAME_ID_CHARS: usize = 16;
 
-/// The cookie name for a pending sign in.
-pub fn name(pending_id: &str) -> String {
+/// The cookie name for a pending sign in: `__Host-kb_bind_<id>`, or
+/// `kb_bind_<id>` on a loopback address (see the module notes).
+pub fn name(pending_id: &str, loopback: bool) -> String {
     let id: String = pending_id
         .chars()
         .filter(char::is_ascii_alphanumeric)
         .take(NAME_ID_CHARS)
         .collect();
-    format!("kb_bind_{id}")
+    if loopback || cfg!(feature = "break_cookie_host_prefix") {
+        format!("kb_bind_{id}")
+    } else {
+        format!("__Host-kb_bind_{id}")
+    }
 }
 
 /// The `Set-Cookie` value that binds a pending sign in to this browser.
 pub fn set(pending_id: &str, value: &str, loopback: bool) -> String {
     let mut c = format!(
         "{}={value}; Path=/; Max-Age={PENDING_TTL_SECONDS}",
-        name(pending_id)
+        name(pending_id, loopback)
     );
     if !cfg!(feature = "break_cookie_flags") {
         c.push_str("; HttpOnly; SameSite=Lax");
@@ -49,7 +62,7 @@ pub fn clear(pending_id: &str, loopback: bool) -> String {
     let secure = if loopback { "" } else { "; Secure" };
     format!(
         "{}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax{secure}",
-        name(pending_id)
+        name(pending_id, loopback)
     )
 }
 
@@ -63,13 +76,13 @@ pub fn read<'a>(header: Option<&'a str>, name: &str) -> Option<&'a str> {
 }
 
 /// True when the request's `Cookie` header carries the binding whose
-/// digest was stored with the pending sign in.
+/// digest was stored with the pending sign in, under the name for this
+/// server (`__Host-` off loopback).
 pub fn bound(header: Option<&str>, pending_id: &str, stored_digest: &str, loopback: bool) -> bool {
-    let _ = loopback;
     if cfg!(feature = "break_cookie_binding") {
         return true;
     }
-    match read(header, &name(pending_id)) {
+    match read(header, &name(pending_id, loopback)) {
         Some(v) if !v.is_empty() => token::digests_match(&token::digest(v), stored_digest),
         _ => false,
     }

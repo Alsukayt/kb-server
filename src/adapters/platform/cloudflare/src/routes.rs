@@ -66,7 +66,12 @@ pub fn route(method: &str, path: &str, open: Open) -> Route {
         _ if cfg!(feature = "break_routes_404") => return Mcp,
         _ => return NotFound,
     };
-    let head_of_get = wanted == "GET" && method == "HEAD";
+    // A HEAD of a GET route answers as the GET would, except on the sign in
+    // routes, which write (a pending sign in) or spend (the callback): a
+    // link preview or a prefetch must not reach them.
+    let changes_state =
+        matches!(found, Authorize | Callback) && !cfg!(feature = "break_routes_get_only");
+    let head_of_get = wanted == "GET" && method == "HEAD" && !changes_state;
     if method == wanted || head_of_get {
         found
     } else {

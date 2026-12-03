@@ -162,6 +162,9 @@ pub async fn authorize(req: Request, env: &Env, s: &Settings) -> Result<Response
 }
 
 fn same_origin(req: &Request, s: &Settings) -> Result<bool> {
+    if cfg!(feature = "break_consent_origin") {
+        return Ok(true);
+    }
     Ok(match req.headers().get("Origin")? {
         None => true,
         Some(o) => o.trim_end_matches('/') == s.base_url,
@@ -225,7 +228,7 @@ pub async fn decide(mut req: Request, env: &Env, s: &Settings) -> Result<Respons
         &pending.bind_digest,
         s.loopback,
     );
-    if !bound && !cfg!(feature = "break_state_cookie") {
+    if !bound && !cfg!(feature = "break_decide_cookie") {
         return not_this_browser();
     }
     if !d.approve {
@@ -338,7 +341,28 @@ async fn folder_of(
     Ok(map.folder_of(account).map(str::to_owned))
 }
 
-/// GET /callback: GitHub sends the browser back here.
+/// Takes the pending sign in `id` out of the store: it works once.
+async fn take_pending(p: &P, id: &str, at: chrono::DateTime<Utc>) -> Option<Pending> {
+    match p
+        .storage()
+        .call(Op::TakePending {
+            id: id.to_owned(),
+            at,
+        })
+        .await
+    {
+        Ok(Reply::Pending { pending }) => pending,
+        _ => None,
+    }
+}
+
+/// GET /callback: GitHub sends the browser back here. HEAD and other
+/// methods answer 405 (see routes), so a link preview never reaches it.
+///
+/// The pending sign in is read first and taken only once the request has
+/// shown the binding cookie and the consent form was answered. A request
+/// without the cookie (a prefetch, a link preview, another browser) is
+/// refused and leaves the sign in for the browser that started it.
 pub async fn callback(req: Request, env: &Env, s: &Settings) -> Result<Response> {
     let url = req.url()?;
     let get = |k: &str| {
@@ -354,27 +378,44 @@ pub async fn callback(req: Request, env: &Env, s: &Settings) -> Result<Response>
     let cookies = req.headers().get("Cookie")?;
     let p = make(env, s)?;
     let now = Utc::now();
-    // The pending sign in is taken, so a state works once whatever happens next.
-    let Ok(Reply::Pending {
-        pending: Some(pending),
-    }) = p
+    if cfg!(feature = "break_callback_take_first") {
+        // Breakage: the sign in is spent before the cookie is checked.
+        let _ = take_pending(&p, &id, now).await;
+    }
+    let read = p
         .storage()
-        .call(Op::TakePending {
+        .call(Op::GetPending {
             id: id.clone(),
             at: now,
         })
-        .await
-    else {
-        return expired();
+        .await;
+    let pending = match read {
+        Ok(Reply::Pending {
+            pending: Some(pending),
+        }) => pending,
+        Ok(_) => return expired(),
+        Err(_) => {
+            return page(
+                503,
+                "Cannot connect",
+                "The sign in could not be read. Try again.",
+            );
+        }
     };
     if !cookie::bound(cookies.as_deref(), &id, &pending.bind_digest, s.loopback)
-        && !cfg!(feature = "break_state_cookie")
+        && !cfg!(feature = "break_callback_cookie")
     {
         return not_this_browser();
     }
-    let Some(scope) = pending.scope.clone() else {
-        return expired();
+    let scope = match pending.scope.clone() {
+        Some(scope) => scope,
+        None if cfg!(feature = "break_callback_needs_consent") => "write".to_owned(),
+        None => return expired(),
     };
+    // Spent now, so a state works once whatever happens next.
+    if take_pending(&p, &id, now).await.is_none() && !cfg!(feature = "break_callback_take_first") {
+        return expired();
+    }
     let Some(code) = get("code").filter(|c| !c.is_empty() && c.len() <= 255) else {
         return page(400, "Cannot connect", "GitHub did not sign you in.");
     };

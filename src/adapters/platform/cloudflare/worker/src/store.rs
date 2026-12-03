@@ -150,6 +150,10 @@ async fn send_op(stub: &Stub, body: String) -> std::result::Result<String, Strin
 #[async_trait]
 impl OpCaller for DoCaller {
     async fn call(&self, op: Op) -> std::result::Result<Reply, String> {
+        if cfg!(feature = "break_cimd_failure_cache") && matches!(op, Op::CimdFailed { .. }) {
+            // Breakage: a failed metadata document fetch is not remembered.
+            return Ok(Reply::Done);
+        }
         let body = serde_json::to_string(&op).map_err(text)?;
         let stub = &self.0.0;
         let answer = SendFuture::new(send_op(stub, body)).await?;

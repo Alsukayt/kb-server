@@ -8,9 +8,9 @@
 # The guards of kb-platform-cloudflare that a unit test notices are in
 # scripts/guards.txt and run with the other guards in check.ps1.
 #
-# It takes about an hour (a build and three Workers per line), so it is not
-# a step of check.ps1 or check.sh. Run it before a merge of this slice and
-# after any change to the worker crate:
+# It takes about an hour and a half (a build and three Workers per
+# line), so it is not a step of check.ps1 or check.sh. Run it before a
+# merge of this slice and after any change to the worker crate:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\remove-worker-guards.ps1
 # Results: logs\worker-guards\table.txt.
 param([string]$Only = "")
@@ -33,7 +33,11 @@ $guards = @(
     @('break_cimd_content_type', '3.doc_wrong_type'),
     @('break_cimd_failure_cache', '3.doc_failure_cached'),
     @('break_consent_step', '4.consent_page'),
-    @('break_state_cookie', '4.state_cookie_mismatch_decide,4.state_cookie_mismatch_callback'),
+    @('break_consent_origin', '4.decide_other_origin_refused'),
+    @('break_decide_cookie', '4.state_cookie_mismatch_decide'),
+    @('break_callback_cookie', '4.state_cookie_mismatch_callback'),
+    @('break_callback_take_first', '4.callback_without_cookie_keeps_sign_in'),
+    @('break_callback_needs_consent', '4.callback_before_consent_refused'),
     @('break_allowlist', '6.not_allowed_refused'),
     @('break_identity_map', '6.no_folder_refused'),
     @('break_read_scope_tools', '7.read_grant_tools'),
@@ -41,6 +45,7 @@ $guards = @(
     @('break_mcp_401_header', '10.www_authenticate'),
     @('break_body_cap', '11.body_cap_413'),
     @('break_revoke_command', '13.revoke_needs_key'),
+    @('break_sweep_cron', '15.sweep_runs'),
     @('budget:1', '12.per_tool_counts')
 )
 

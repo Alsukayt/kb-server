@@ -13,7 +13,7 @@ use kb_platform_cloudflare::mcp::{self, SESSION_RANDOM_CHARS};
 use kb_platform_cloudflare::provider;
 use kb_platform_cloudflare::settings::Settings;
 use kb_storage_github::GitHubStore;
-use oauth_provider::{NoDocuments, Refusal, bearer, token};
+use oauth_provider::{NoDocuments, token};
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -105,32 +105,17 @@ pub async fn serve(mut req: Request, env: &Env, s: &Settings) -> Result<Response
     let p = provider::provider(s, storage(env)?, NoDocuments)
         .map_err(|e| worker::Error::RustError(e.to_string()))?;
     let header = req.headers().get("Authorization")?;
-    let verified = match bearer(header.as_deref()) {
-        None => Err(Refusal::Missing),
-        Some(t) => match p.verify(t, &resource).await {
-            Ok(r) => r,
-            Err(_) => Err(Refusal::Unavailable(
-                "The token could not be checked. Try again.".into(),
-            )),
-        },
-    };
-    let grant = verified
-        .ok()
-        .and_then(|v| Grant::from_token(&v.subject, &v.scopes));
-    let grant = match (grant, cfg!(feature = "break_mcp_token")) {
-        (Some(g), _) => g,
-        (None, true) => Grant {
+    // A login store failure is a 503 (Refusal::Unavailable), so a client
+    // keeps a good token; only a token found bad is a 401.
+    let checked = provider::bearer_grant(&p, header.as_deref(), &resource).await;
+    let grant = match (checked, cfg!(feature = "break_mcp_token")) {
+        (Ok(g), _) => g,
+        (Err(_), true) => Grant {
             account: "github:0".into(),
             folder: "sample-user".into(),
             scope: Scope::Write,
         },
-        (None, false) => {
-            let refusal = match bearer(header.as_deref()) {
-                None => Refusal::Missing,
-                Some(_) => Refusal::Invalid(
-                    "The access token is unknown, expired, revoked or for another server.".into(),
-                ),
-            };
+        (Err(refusal), false) => {
             let (status, challenge) = provider::unauthorized(&p, &resource, &refusal);
             let mut r = json(&json!({"error": "unauthorized"}), status)?;
             if let Some(c) = challenge.filter(|_| !cfg!(feature = "break_mcp_401_header")) {

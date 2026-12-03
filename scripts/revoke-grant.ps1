@@ -40,6 +40,10 @@ if ($NewKey) {
 }
 
 if (-not ($Base -match '^https?://[^/?#]+$')) { Write-Output 'NOT DONE: -Base must be the server origin, for example https://kb.example.workers.dev'; exit 1 }
+# The key travels in the Authorization header, so never in clear text:
+# https, or http only to a loopback address (a local wrangler dev).
+$loopbackHttp = $Base -match '^http://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]{1,5})?$'
+if (-not ($Base -match '^https://') -and -not $loopbackHttp) { Write-Output 'NOT DONE: -Base must use https (http only to a loopback address such as http://127.0.0.1:8787), so the key never travels in clear text'; exit 1 }
 if (-not ($Account -match '^github:[0-9]{1,20}$')) { Write-Output 'NOT DONE: -Account must be github:<permanent id>'; exit 1 }
 $key = "$(Get-Clipboard)".Trim()
 if (-not ($key -match '^[\x21-\x7e]{32,200}$')) { Write-Output 'NOT DONE: the clipboard does not hold a revoke key'; exit 1 }

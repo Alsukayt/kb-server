@@ -5,7 +5,9 @@
 //!
 //! - fetches https URLs only, on port 443, with a host name that is not an
 //!   IP literal and not a local or private name (localhost, *.localhost,
-//!   *.local, *.internal, *.lan, *.home.arpa, a name with no dot);
+//!   *.local, *.internal, *.lan, *.home.arpa, a name with no dot), after
+//!   one trailing dot is taken off (`localhost.` is `localhost`) and
+//!   refusing a name that still ends in a dot;
 //! - never follows a redirect;
 //! - stops reading at the crate's cap of 5 KiB instead of reading the whole
 //!   body first;
@@ -13,7 +15,9 @@
 //! - accepts only a JSON content type;
 //! - remembers a failure in the login store for five minutes, so the same
 //!   URL is not fetched again on every request (the crate's own memory of
-//!   failures lasts one request on Workers).
+//!   failures lasts one request on Workers). A URL refused by the checks
+//!   above is not fetched and not remembered: refusing it costs nothing,
+//!   and remembering it would let an anonymous loop write to the store.
 //!
 //! Known limit: a public name that resolves to a private address is not
 //! caught here, since a Worker cannot resolve names itself. Cloudflare's
@@ -62,9 +66,18 @@ pub fn target(url: &str, local_map: Option<&(String, String)>) -> Result<String,
     match u.host() {
         Some(Host::Domain(d)) => {
             let d = d.to_ascii_lowercase();
-            let private = d == "localhost"
-                || !d.contains('.')
-                || PRIVATE_SUFFIXES.iter().any(|s| d.ends_with(s));
+            // A name with a trailing dot is the same name to DNS.
+            let keep_dot = cfg!(feature = "break_cimd_trailing_dot");
+            let name = if keep_dot {
+                d.as_str()
+            } else {
+                d.strip_suffix('.').unwrap_or(&d)
+            };
+            let private = name == "localhost"
+                || name.is_empty()
+                || (name.ends_with('.') && !keep_dot)
+                || !name.contains('.')
+                || PRIVATE_SUFFIXES.iter().any(|s| name.ends_with(s));
             if private && !cfg!(feature = "break_cimd_private_host") {
                 return Err(Refused::PrivateHost);
             }
@@ -91,8 +104,10 @@ pub fn target(url: &str, local_map: Option<&(String, String)>) -> Result<String,
 
 /// Gets a document within the limits above and remembers a failed fetch
 /// in the login store, so the same URL is not fetched again within
-/// [`CIMD_FAILURE_TTL_SECONDS`]. `fetch` gets the URL to fetch (after the
-/// local map) and does the request itself.
+/// [`CIMD_FAILURE_TTL_SECONDS`]. A URL that [`target`] refuses is refused
+/// before the store is asked anything, and nothing is written for it.
+/// `fetch` gets the URL to fetch (after the local map) and does the
+/// request itself.
 pub async fn fetch_remembered<C, F, Fut>(
     store: &C,
     url: &str,
@@ -105,6 +120,20 @@ where
     F: FnOnce(String) -> Fut + Send,
     Fut: Future<Output = Result<Vec<u8>, String>> + Send,
 {
+    let to = match target(url, local_map) {
+        Ok(t) => t,
+        Err(_) => {
+            if cfg!(feature = "break_cimd_refused_record") {
+                store
+                    .call(Op::CimdFailed {
+                        url: url.to_owned(),
+                        at,
+                    })
+                    .await?;
+            }
+            return Err("the document URL is refused".to_owned());
+        }
+    };
     let recent = Op::CimdRecentFailure {
         url: url.to_owned(),
         at,
@@ -113,10 +142,7 @@ where
     if let Reply::Flag { yes: true } = store.call(recent).await? {
         return Err("the document failed a few minutes ago".to_owned());
     }
-    let result = match target(url, local_map) {
-        Ok(t) => fetch(t).await,
-        Err(_) => Err("the document URL is refused".to_owned()),
-    };
+    let result = fetch(to).await;
     if result.is_err() {
         store
             .call(Op::CimdFailed {

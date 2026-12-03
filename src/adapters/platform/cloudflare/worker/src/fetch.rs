@@ -10,10 +10,7 @@ use chrono::Utc;
 use futures::StreamExt;
 use futures::future::{Either, select};
 use kb_platform_cloudflare::cimd::{self, DocumentBody};
-use kb_platform_cloudflare::limits::{
-    CIMD_FAILURE_TTL_SECONDS, CIMD_FETCH_TIMEOUT_MS, GITHUB_FETCH_TIMEOUT_MS,
-};
-use kb_platform_cloudflare::login_store::{Op, OpCaller, Reply};
+use kb_platform_cloudflare::limits::{CIMD_FETCH_TIMEOUT_MS, GITHUB_FETCH_TIMEOUT_MS};
 use kb_storage_github::{
     Method as GMethod, Request as GRequest, Response as GResponse, Transport, TransportError,
 };
@@ -157,21 +154,22 @@ impl Transport for GitHubTransport {
 }
 
 /// Fetches metadata documents within the limits of `kb_platform_cloudflare::cimd`,
-/// and remembers failures in the login store.
+/// and remembers failures in the login store (`cimd::fetch_remembered`).
 pub struct CimdFetcher {
     pub map: Option<(String, String)>,
     pub store: DoCaller,
 }
 
-async fn fetch_document(url: &str, map: Option<&(String, String)>) -> Result<Vec<u8>, String> {
-    let target = cimd::target(url, map).map_err(|_| "the document URL is refused".to_owned())?;
+/// Fetches the document of `url` from `target`, the URL `cimd::target`
+/// gave for it.
+async fn fetch_document(url: &str, target: &str) -> Result<Vec<u8>, String> {
     let timeout_ms = if cfg!(feature = "break_cimd_timeout") {
         600_000
     } else {
         CIMD_FETCH_TIMEOUT_MS
     };
     let got = send(Outbound {
-        url: &target,
+        url: target,
         method: Method::Get,
         headers: vec![("Accept", "application/json".to_owned())],
         body: None,
@@ -199,27 +197,10 @@ async fn fetch_document(url: &str, map: Option<&(String, String)>) -> Result<Vec
 #[async_trait]
 impl Documents for CimdFetcher {
     async fn get(&self, url: &str) -> Result<Vec<u8>, String> {
-        let now = Utc::now();
-        let recent = Op::CimdRecentFailure {
-            url: url.to_owned(),
-            at: now,
-            within_seconds: CIMD_FAILURE_TTL_SECONDS,
-        };
-        if let Reply::Flag { yes: true } = self.store.call(recent).await? {
-            return Err("the document failed a few minutes ago".to_owned());
-        }
-        let map = self.map.clone();
         let owned = url.to_owned();
-        let result =
-            SendFuture::new(async move { fetch_document(&owned, map.as_ref()).await }).await;
-        if result.is_err() && !cfg!(feature = "break_cimd_failure_cache") {
-            self.store
-                .call(Op::CimdFailed {
-                    url: url.to_owned(),
-                    at: now,
-                })
-                .await?;
-        }
-        result
+        let fetch = move |target: String| {
+            SendFuture::new(async move { fetch_document(&owned, &target).await })
+        };
+        cimd::fetch_remembered(&self.store, url, self.map.as_ref(), Utc::now(), fetch).await
     }
 }

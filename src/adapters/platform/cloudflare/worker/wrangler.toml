@@ -53,9 +53,18 @@ DYNAMIC_REGISTRATION = ""
 
 # Workers Logs would keep every request's URL, query string included
 # (authorization codes and states travel there). The Worker writes its own
-# line per request with no query string; read it with wrangler tail.
+# line per request with no query string. wrangler tail may print the full
+# URL with its query string; see docs/SETUP.md.
 [observability]
 enabled = false
+
+# The login store sweep: once an hour it deletes expired sign ins, codes,
+# tokens and failure records (limits::SWEEP_CRON). Nothing else sweeps:
+# the oauth-provider crate never calls its own sweep. Under wrangler dev
+# a cron runs only when called at /__scheduled (wrangler dev
+# --test-scheduled), which the scripted client test does.
+[triggers]
+crons = ["17 * * * *"]
 
 [dev]
 ip = "127.0.0.1"

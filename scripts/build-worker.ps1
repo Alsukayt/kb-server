@@ -6,7 +6,8 @@
 #   1. cargo build of the worker crate for wasm32-unknown-unknown
 #   2. wasm-bindgen, bundler target, through tools/wbg (wasm-bindgen-cli-support)
 #   3. a shim.mjs that instantiates the wasm and exports the Worker entry
-#      point and the Durable Object class
+#      point (fetch, and scheduled for the cron sweep) and the Durable
+#      Object class
 # wrangler then bundles shim.mjs itself. On Linux, worker-build does the same.
 #
 # Usage: build-worker.ps1 [-Features "break_x"] [-Profile release|guard] [-LogFile path]
@@ -95,6 +96,10 @@ instance.exports.__wbindgen_start?.();
 export default class Entrypoint extends WorkerEntrypoint {
   async fetch(request) {
     return await imports.fetch(request, this.env, this.ctx);
+  }
+
+  async scheduled(event) {
+    return await imports.scheduled(event, this.env, this.ctx);
   }
 }
 "@

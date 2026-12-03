@@ -2,7 +2,10 @@
 //!
 //! It names the client (from its metadata document, as the oauth-provider
 //! crate cleaned it), says where its details come from, names the host the
-//! code will be sent to, and lets the person choose read or write. Read is
+//! code will be sent to (or, for a redirect URI of an app's own scheme,
+//! says the code goes to an app on this device and shows the scheme with
+//! the authority, never the authority alone as if it were a website), and
+//! lets the person choose read or write. Read is
 //! chosen by default. Nothing is approved by following a link: approving
 //! takes a POST from this page, which carries the browser binding cookie
 //! (see [`crate::cookie`]).
@@ -29,18 +32,43 @@ pub struct ConsentView<'a> {
     pub pending_id: &'a str,
 }
 
-/// The host a redirect URI sends the code to: its host, or for an app's
-/// own scheme, the scheme.
+/// True when a redirect URI goes to a website: http or https with a host.
+/// Any other scheme opens an app on the person's device, whatever its
+/// authority says.
+fn is_web(u: &Url) -> bool {
+    let web_scheme = matches!(u.scheme(), "http" | "https");
+    u.host_str().is_some() && (web_scheme || cfg!(feature = "break_consent_app_scheme"))
+}
+
+/// Where a redirect URI sends the code: `host[:port]` for a website, and
+/// `scheme://authority` (or `scheme:`) for an app's own scheme.
 pub fn redirect_host(redirect_uri: &str) -> String {
+    let Ok(u) = Url::parse(redirect_uri) else {
+        return String::from("an address that could not be read");
+    };
+    let authority = u.host_str().map(|h| match u.port() {
+        Some(p) => format!("{h}:{p}"),
+        None => h.to_owned(),
+    });
+    match authority {
+        Some(a) if is_web(&u) => a,
+        Some(a) => format!("{}://{a}", u.scheme()),
+        None => format!("{}:", u.scheme()),
+    }
+}
+
+/// The sentence that says where the code goes.
+fn destination(redirect_uri: &str) -> String {
+    let shown = escape(&redirect_host(redirect_uri));
     match Url::parse(redirect_uri) {
-        Ok(u) => match u.host_str() {
-            Some(h) => match u.port() {
-                Some(p) => format!("{h}:{p}"),
-                None => h.to_owned(),
-            },
-            None => format!("{}:", u.scheme()),
-        },
-        Err(_) => String::from("an address that could not be read"),
+        Ok(u) if is_web(&u) => {
+            format!("<p>Its code will be sent to the host <strong>{shown}</strong>.</p>")
+        }
+        Ok(_) => format!(
+            "<p>Its code will be sent to an app on this device, not to a website. \
+The app opens addresses that start with <strong>{shown}</strong>.</p>"
+        ),
+        Err(_) => format!("<p>Its code will be sent to <strong>{shown}</strong>.</p>"),
     }
 }
 
@@ -62,7 +90,7 @@ pub fn render(v: &ConsentView<'_>) -> String {
         "<h1>Connect {client} to {service}?</h1>\
 <p>The app <strong>{client}</strong> asks to use your notes.</p>\
 <p>{about}</p>\
-<p>Its code will be sent to the host <strong>{host}</strong>.</p>\
+{destination}\
 {warning}\
 <form method=\"post\" action=\"/authorize\">\
 <input type=\"hidden\" name=\"pending\" value=\"{pending}\">\
@@ -77,7 +105,7 @@ pub fn render(v: &ConsentView<'_>) -> String {
         client = shown(v.client_name),
         service = escape(v.service_name),
         about = escape(v.about),
-        host = escape(&redirect_host(v.redirect_uri)),
+        destination = destination(v.redirect_uri),
         pending = escape(v.pending_id),
     );
     page(&format!("Connect {}", v.client_name), &body)

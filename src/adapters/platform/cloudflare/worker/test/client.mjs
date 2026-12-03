@@ -750,6 +750,7 @@ item(15, "The login store sweep runs on its schedule", async (sub) => {
     for (let i = 0; i < 50 && lines === before; i++) { await new Promise((ok) => setTimeout(ok, 100)); lines = done(); }
     const last = fs.readFileSync(WORKER_LOG, "utf8").split(/\r?\n/).filter((l) => l.startsWith("CRON /sweep ")).pop() ?? "";
     check(lines > before && last.startsWith("CRON /sweep 200 "), `no sweep line in the Worker log (${last})`);
+    check(/ subrequests=1$/.test(last), `the sweep sent no op to the login store (${last})`);
     return last;
   });
 });

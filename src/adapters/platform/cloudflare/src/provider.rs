@@ -80,7 +80,10 @@ pub fn unauthorized<S: Storage>(
 }
 
 /// The grant behind a request's `Authorization` header at the MCP endpoint
-/// for `resource`, or why it is refused.
+/// for `resource`, or why it is refused. A token that could not be checked
+/// (the login store failed) is `Refusal::Unavailable`, which
+/// [`unauthorized`] answers with 503, so a client keeps a good token and
+/// tries again instead of dropping it on a 401.
 pub async fn bearer_grant<S: Storage>(
     p: &Provider<S>,
     authorization: Option<&str>,
@@ -96,6 +99,10 @@ pub async fn bearer_grant<S: Storage>(
     };
     match p.verify(t, resource).await {
         Ok(Ok(v)) => Grant::from_token(&v.subject, &v.scopes).ok_or_else(invalid),
-        Ok(Err(_)) | Err(_) => Err(invalid()),
+        Ok(Err(_)) => Err(invalid()),
+        Err(_) if cfg!(feature = "break_bearer_unavailable") => Err(invalid()),
+        Err(_) => Err(Refusal::Unavailable(
+            "The token could not be checked. Try again.".into(),
+        )),
     }
 }

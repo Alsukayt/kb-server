@@ -12,13 +12,17 @@ mod mcp;
 mod store;
 
 use kb_platform_cloudflare::html::{PAGE_HEADERS, error_page};
+use kb_platform_cloudflare::login_store::{self, OpCaller, Reply};
 use kb_platform_cloudflare::logline;
 use kb_platform_cloudflare::routes::{self, Open, Route};
 use kb_platform_cloudflare::settings::Settings;
 use oauth_provider::OAuthError;
 use serde_json::Value;
 use std::cell::Cell;
-use worker::{Context, Date, Env, Request, Response, Result, console_log, event};
+use worker::{
+    Context, Date, Env, Request, Response, Result, ScheduleContext, ScheduledEvent, console_log,
+    event,
+};
 
 pub use store::LoginStore;
 
@@ -82,6 +86,35 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         logline::line(&method, &target, resp.status_code(), took, count)
     );
     Ok(resp)
+}
+
+/// The cron trigger (wrangler.toml [triggers]): sweeps the login store.
+/// One log line, like a request's: `CRON /sweep <status> ...`.
+#[event(scheduled)]
+async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
+    SUBREQUESTS.with(|c| c.set(0));
+    let started = Date::now().as_millis();
+    let status = match sweep(&env).await {
+        Ok(()) => 200,
+        Err(_) => 500,
+    };
+    let took = Date::now().as_millis().saturating_sub(started);
+    console_log!(
+        "{}",
+        logline::line("CRON", "/sweep", status, took, subrequests())
+    );
+}
+
+async fn sweep(env: &Env) -> std::result::Result<(), String> {
+    if cfg!(feature = "break_sweep_cron") {
+        return Ok(());
+    }
+    let caller = store::DoCaller::new(env).map_err(|e| e.to_string())?;
+    let now = chrono::Utc::now();
+    match caller.call(login_store::scheduled_sweep(now)).await? {
+        Reply::Swept { .. } => Ok(()),
+        _ => Err("the login store sent an unexpected reply".to_owned()),
+    }
 }
 
 async fn handle(req: Request, env: &Env, s: &Settings) -> Result<Response> {

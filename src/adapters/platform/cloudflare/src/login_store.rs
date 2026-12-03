@@ -599,6 +599,15 @@ fn live_pending(t: &impl Tables, id: &str, at: DateTime<Utc>) -> Result<Option<P
     Ok(get_json::<Pending>(t, &format!("p/{id}"))?.filter(|p| p.expires_at > at))
 }
 
+/// The op the Worker's cron trigger sends: a sweep of what expired more
+/// than [`SWEEP_MARGIN_SECONDS`](crate::limits::SWEEP_MARGIN_SECONDS)
+/// before `now`. Pending sign ins and failure records go with it.
+pub fn scheduled_sweep(now: DateTime<Utc>) -> Op {
+    Op::Sweep {
+        before: now - Duration::seconds(crate::limits::SWEEP_MARGIN_SECONDS),
+    }
+}
+
 /// Applies one operation. Synchronous, so atomic inside a Durable Object.
 pub fn apply(t: &impl Tables, op: Op) -> Result<Reply, String> {
     use Reply::*;
@@ -789,7 +798,7 @@ pub fn apply(t: &impl Tables, op: Op) -> Result<Reply, String> {
             pending: live_pending(t, &id, at)?,
         },
         Op::SetPendingScope { id, scope, at } => match live_pending(t, &id, at)? {
-            Some(mut p) if p.scope.is_none() => {
+            Some(mut p) if p.scope.is_none() || cfg!(feature = "break_store_scope_once") => {
                 p.scope = Some(scope);
                 put_json(t, &format!("p/{id}"), &p)?;
                 Flag { yes: true }
@@ -881,12 +890,19 @@ fn sweep(t: &impl Tables, before: DateTime<Utc>) -> Result<Reply, String> {
         }
     }
     for key in t.list("p/")? {
-        if get_json::<Pending>(t, &key)?.is_none_or(|p| p.expires_at < before) {
+        let expired = get_json::<Pending>(t, &key)?.is_none_or(|p| p.expires_at < before);
+        if expired && !cfg!(feature = "break_store_sweep") {
             t.delete(&key)?;
         }
     }
     for key in t.list("x/")? {
-        t.delete(&key)?;
+        let failed_at = t
+            .get(&key)?
+            .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
+            .map(|d| d.with_timezone(&Utc));
+        if failed_at.is_none_or(|w| w < before) {
+            t.delete(&key)?;
+        }
     }
     Ok(Reply::Swept {
         codes,
@@ -1426,6 +1442,10 @@ mod tests {
             within_seconds: 300,
         };
         assert_eq!(apply(&t, recent(fresh)).unwrap(), Reply::Flag { yes: true });
+        match scheduled_sweep(now) {
+            Op::Sweep { before: b } => assert_eq!(b, before),
+            other => panic!("{other:?}"),
+        }
         assert_eq!(
             t.list("x/").unwrap().len(),
             1,
