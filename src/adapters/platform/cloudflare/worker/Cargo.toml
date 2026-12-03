@@ -44,6 +44,10 @@ break_cimd_timeout = []
 break_cimd_content_type = []
 break_cimd_failure_cache = []
 break_revoke_command = []
+# Slice 8: encryption per folder.
+break_encrypting_store = []
+break_backup_setting = []
+break_webcrypto_aad = []
 
 [dependencies]
 kb-core = { path = "../../../../core" }

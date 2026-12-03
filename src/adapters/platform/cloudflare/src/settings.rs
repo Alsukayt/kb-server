@@ -12,7 +12,7 @@
 //! when `BASE_URL` is not a loopback address. A deploy that carried one by
 //! mistake serves nothing.
 
-use kb_core::Secret;
+use kb_core::{MasterKey, Secret};
 use std::fmt;
 use url::{Host, Url};
 
@@ -40,6 +40,15 @@ pub const DYNAMIC_REGISTRATION: &str = "DYNAMIC_REGISTRATION";
 /// The lowercase hex SHA-256 of the revoke key. Unset closes the revoke
 /// route (404).
 pub const REVOKE_KEY_SHA256: &str = "REVOKE_KEY_SHA256";
+/// The master key of encrypted folders: `kbmk1_` and 43 base64url
+/// characters. Required, a secret. It wraps each encrypted folder's data
+/// key; without it those notes cannot be read again.
+pub const KB_MASTER_KEY: &str = "KB_MASTER_KEY";
+/// The owner's confirmation of a backup of the master key: the lowercase
+/// hex SHA-256 of the key's text, computed from the backed up copy.
+/// Optional: unset or wrong, every write into an encrypted folder is
+/// refused (reads are not).
+pub const KB_MASTER_KEY_BACKUP_SHA256: &str = "KB_MASTER_KEY_BACKUP_SHA256";
 
 /// Local only: `https://<origin>=http://127.0.0.1:<port>` sends metadata
 /// documents of that https origin to a local http server.
@@ -52,19 +61,20 @@ pub const LOCAL_GITHUB: &str = "LOCAL_GITHUB";
 pub const LOCAL_LOGIN_STORE_PROXY: &str = "LOCAL_LOGIN_STORE_PROXY";
 
 /// Every setting the server refuses to run without.
-pub const REQUIRED: [&str; 6] = [
+pub const REQUIRED: [&str; 7] = [
     BASE_URL,
     GITHUB_CLIENT_ID,
     GITHUB_CLIENT_SECRET,
     ALLOWED_ACCOUNTS,
     NOTES_REPOSITORY,
     NOTES_TOKEN,
+    KB_MASTER_KEY,
 ];
 
 /// The settings worker/wrangler.toml declares under `[secrets] required`:
 /// all of [`REQUIRED`], so a deploy fails early and names the missing one
 /// (inbox 007, item 9).
-pub const REQUIRED_SECRETS: [&str; 6] = REQUIRED;
+pub const REQUIRED_SECRETS: [&str; 7] = REQUIRED;
 
 /// Every local only switch.
 pub const LOCAL_SWITCHES: [&str; 3] = [LOCAL_CIMD_MAP, LOCAL_GITHUB, LOCAL_LOGIN_STORE_PROXY];
@@ -145,6 +155,12 @@ pub struct Settings {
     pub dynamic_registration: bool,
     /// The SHA-256 of the revoke key, when the revoke route is open.
     pub revoke_key_sha256: Option<String>,
+    /// The master key of encrypted folders. Its `Debug` shows the length
+    /// only.
+    pub master_key: MasterKey,
+    /// The backup digest the owner set, when set: 64 lowercase hex digits.
+    /// Compared by the core ([`kb_core::KeyState`]).
+    pub master_key_backup_sha256: Option<String>,
     /// The local only switches.
     pub local: LocalSwitches,
 }
@@ -311,6 +327,32 @@ impl Settings {
             Some(_) => return refuse(REVOKE_KEY_SHA256, "must be 64 lowercase hex digits"),
         };
 
+        let master_key = match MasterKey::parse(&value(KB_MASTER_KEY)) {
+            Ok(k) => k,
+            Err(_) if cfg!(feature = "break_settings_master_key") => MasterKey::from_bytes([0; 32]),
+            Err(_) => {
+                return refuse(
+                    KB_MASTER_KEY,
+                    "is not a master key: kbmk1_ followed by 43 base64url characters",
+                );
+            }
+        };
+        let master_key_backup_sha256 = match get(KB_MASTER_KEY_BACKUP_SHA256) {
+            None => None,
+            Some(h)
+                if h.len() == 64 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) =>
+            {
+                Some(h)
+            }
+            Some(_) if cfg!(feature = "break_settings_master_key") => None,
+            Some(_) => {
+                return refuse(
+                    KB_MASTER_KEY_BACKUP_SHA256,
+                    "must be 64 lowercase hex digits",
+                );
+            }
+        };
+
         Ok(Self {
             base_url,
             loopback,
@@ -324,6 +366,8 @@ impl Settings {
             author,
             dynamic_registration,
             revoke_key_sha256,
+            master_key,
+            master_key_backup_sha256,
             local,
         })
     }
@@ -348,7 +392,60 @@ pub(crate) mod tests {
             (ALLOWED_ACCOUNTS, "github:1000001".to_owned()),
             (NOTES_REPOSITORY, "example-owner/example-notes".to_owned()),
             (NOTES_TOKEN, "local-test-notes-token".to_owned()),
+            (KB_MASTER_KEY, TEST_MASTER_KEY.to_owned()),
         ])
+    }
+
+    /// An invented master key for the tests only: 32 bytes, all zero.
+    pub(crate) const TEST_MASTER_KEY: &str = "kbmk1_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+    #[test]
+    fn master_key_setting_is_checked() {
+        let s = load(&local()).unwrap();
+        assert_eq!(s.master_key.to_text(), TEST_MASTER_KEY);
+        assert_eq!(s.master_key_backup_sha256, None);
+        let bad_keys = [
+            "kbmk1_AAAA",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "kbmk1_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA+",
+            "kbmk1_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB",
+        ];
+        for bad in bad_keys {
+            let e = load(&with(local(), KB_MASTER_KEY, bad)).unwrap_err();
+            assert_eq!(e.setting, KB_MASTER_KEY, "{bad}");
+            assert!(!e.to_string().contains(bad), "{e}");
+        }
+        let digest = "0123456789abcdef".repeat(4);
+        let s = load(&with(local(), KB_MASTER_KEY_BACKUP_SHA256, &digest)).unwrap();
+        assert_eq!(s.master_key_backup_sha256.as_deref(), Some(digest.as_str()));
+        for bad in ["0123", &digest.to_uppercase(), &format!("{digest}0")] {
+            let e = load(&with(local(), KB_MASTER_KEY_BACKUP_SHA256, bad)).unwrap_err();
+            assert_eq!(e.setting, KB_MASTER_KEY_BACKUP_SHA256, "{bad}");
+        }
+    }
+
+    #[test]
+    fn settings_give_the_core_the_key_and_the_backup_digest() {
+        use kb_core::crypto::{RustCipher, block_on};
+        use kb_core::encrypted::{Backup, KeyState, backup_digest};
+        let c = RustCipher::counter(1);
+        let s = load(&local()).unwrap();
+        let d = block_on(backup_digest(&c, &s.master_key)).unwrap();
+        let state = |s: &Settings| {
+            let k = block_on(KeyState::new(
+                &c,
+                Some(s.master_key.clone()),
+                s.master_key_backup_sha256.as_deref(),
+            ))
+            .unwrap();
+            k.status().backup
+        };
+        assert_eq!(state(&s), Backup::NotSet);
+        let s = load(&with(local(), KB_MASTER_KEY_BACKUP_SHA256, &d)).unwrap();
+        assert_eq!(state(&s), Backup::Confirmed);
+        let other = "ab".repeat(32);
+        let s = load(&with(local(), KB_MASTER_KEY_BACKUP_SHA256, &other)).unwrap();
+        assert_eq!(state(&s), Backup::Mismatch);
     }
 
     pub(crate) fn load(m: &HashMap<&'static str, String>) -> Result<Settings, SettingsError> {
@@ -492,5 +589,6 @@ pub(crate) mod tests {
         let d = format!("{s:?}");
         assert!(!d.contains("local-test-client-secret"), "{d}");
         assert!(!d.contains("local-test-notes-token"), "{d}");
+        assert!(!d.contains(&TEST_MASTER_KEY[6..]), "{d}");
     }
 }

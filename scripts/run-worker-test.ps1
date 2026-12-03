@@ -2,10 +2,11 @@
 #
 # Builds the Worker (unless -SkipBuild), measures its size with
 # "wrangler deploy --dry-run" (bundles locally, uploads nothing, needs no
-# login), starts three Workers:
-#   8787 complete local settings,
+# login), starts four Workers:
+#   8787 complete local settings, the master key backup confirmed,
 #   8788 NOTES_TOKEN missing,
 #   8789 BASE_URL not a loopback address with a local only switch on,
+#   8794 complete local settings, no master key backup confirmed,
 # runs the crate's storage conformance suite against the real local
 # Durable Object, runs worker/test/client.mjs, and stops the Workers.
 # Every value is invented for the test. No Cloudflare login, no deploy, no
@@ -102,13 +103,19 @@ try {
     # 3. Settings. The six required settings are secrets (wrangler.toml
     # [secrets] required), so they go in an env file per Worker; the
     # optional variables and local switches go as --var.
+    # A master key made for this run only, and the digest of its backup.
+    $keyBytes = New-Object byte[] 32
+    [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($keyBytes)
+    $masterKey = 'kbmk1_' + [Convert]::ToBase64String($keyBytes).TrimEnd('=').Replace('+', '-').Replace('/', '_')
+    $masterDigest = ([BitConverter]::ToString([System.Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::ASCII.GetBytes($masterKey))) -replace '-', '').ToLower()
     function Write-EnvFile([string]$name, [string]$base, [switch]$NoToken) {
         $lines = @(
             "BASE_URL=$base",
             'GITHUB_CLIENT_ID=Iv1.localtestclient',
             'GITHUB_CLIENT_SECRET=local-test-client-secret',
             'ALLOWED_ACCOUNTS=github:1000001,github:1000003',
-            'NOTES_REPOSITORY=example-owner/example-notes'
+            'NOTES_REPOSITORY=example-owner/example-notes',
+            "KB_MASTER_KEY=$masterKey"
         )
         if (-not $NoToken) { $lines += 'NOTES_TOKEN=local-test-notes-token' }
         $path = Join-Path $LogDir "$name.env"
@@ -118,6 +125,7 @@ try {
     $mainEnv = Write-EnvFile 'main' 'http://127.0.0.1:8787'
     $missingEnv = Write-EnvFile 'missing' 'http://127.0.0.1:8788' -NoToken
     $remoteEnv = Write-EnvFile 'remote' 'https://kb.example.test'
+    $nobackupEnv = Write-EnvFile 'nobackup' 'http://127.0.0.1:8794'
     $bytes = New-Object byte[] 32
     [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
     $revokeKey = ([BitConverter]::ToString($bytes) -replace '-', '').ToLower()
@@ -130,12 +138,14 @@ try {
         'LOCAL_GITHUB:http://127.0.0.1:8793',
         'LOCAL_CIMD_MAP:https://client.kb-local.test=http://127.0.0.1:8790'
     )
-    $main = Start-Wrangler 8787 9231 'main' $mainEnv ($common + @("REVOKE_KEY_SHA256:$revokeHash", 'LOCAL_LOGIN_STORE_PROXY:on'))
+    $main = Start-Wrangler 8787 9231 'main' $mainEnv ($common + @("REVOKE_KEY_SHA256:$revokeHash", 'LOCAL_LOGIN_STORE_PROXY:on', "KB_MASTER_KEY_BACKUP_SHA256:$masterDigest"))
     $started += $main
     $missing = Start-Wrangler 8788 9232 'missing' $missingEnv $common
     $started += $missing
     $remote = Start-Wrangler 8789 9233 'remote' $remoteEnv $common
     $started += $remote
+    $nobackup = Start-Wrangler 8794 9234 'nobackup' $nobackupEnv $common
+    $started += $nobackup
     foreach ($w in $started) { if (-not (Wait-Wrangler $w)) { Note "wrangler on $($w.Port) did not start (see $($w.Log))" } }
 
     # 4. The storage conformance suite on the real local Durable Object.
@@ -154,14 +164,16 @@ try {
     $env:KB_MAIN = 'http://127.0.0.1:8787'
     $env:KB_MISSING = 'http://127.0.0.1:8788'
     $env:KB_REMOTE = 'http://127.0.0.1:8789'
+    $env:KB_NOBACKUP = 'http://127.0.0.1:8794'
     $env:KB_RESULTS_FILE = Join-Path $LogDir 'client-results.json'
     $env:KB_TEST_WORKER_LOG = $main.Log
     $env:KB_REVOKE_KEY = $revokeKey
+    $env:KB_MASTER_KEY_TEST = $masterKey
     if ($SubrequestBudget -gt 0) { $env:KB_SUBREQUEST_BUDGET = "$SubrequestBudget" }
     if (Test-Path $env:KB_RESULTS_FILE) { Remove-Item $env:KB_RESULTS_FILE }
     & cmd.exe /c "node test\client.mjs > `"$(Join-Path $LogDir 'client.log')`" 2>&1"
     $clientCode = $LASTEXITCODE
-    Remove-Item Env:\KB_MAIN, Env:\KB_MISSING, Env:\KB_REMOTE, Env:\KB_RESULTS_FILE, Env:\KB_TEST_WORKER_LOG, Env:\KB_REVOKE_KEY -ErrorAction SilentlyContinue
+    Remove-Item Env:\KB_MAIN, Env:\KB_MISSING, Env:\KB_REMOTE, Env:\KB_NOBACKUP, Env:\KB_RESULTS_FILE, Env:\KB_TEST_WORKER_LOG, Env:\KB_REVOKE_KEY, Env:\KB_MASTER_KEY_TEST -ErrorAction SilentlyContinue
     Remove-Item Env:\KB_SUBREQUEST_BUDGET -ErrorAction SilentlyContinue
     Get-Content (Join-Path $LogDir 'client.log') | Where-Object { $_ -match '^(PASS|FAIL|TOTAL|COUNTS)|^  FAIL' } | ForEach-Object { Note $_ }
 } finally {

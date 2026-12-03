@@ -373,3 +373,5 @@ kb-checks break_encrypted_format encrypted_file_is_skipped_with_a_warning
 kb-keys break_rotate_files rotate_rewraps_every_marker_and_leaves_files_byte_identical
 kb-keys break_rotate_all_or_nothing rotate_changes_nothing_when_one_marker_fails
 kb-keys break_rotate_one_commit rotate_makes_one_commit_of_the_markers
+# The master key setting is checked: its form, and the backup digest's.
+kb-platform-cloudflare break_settings_master_key master_key_setting_is_checked

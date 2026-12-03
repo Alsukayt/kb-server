@@ -6,6 +6,7 @@
 //! host. Logs hold one line per request: method, path without query,
 //! status, time and outbound request count.
 
+mod crypto;
 mod fetch;
 mod login;
 mod mcp;
