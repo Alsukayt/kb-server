@@ -25,6 +25,20 @@ pub const RULES_FOLDER: &str = "rules";
 /// The folder that holds one folder per person.
 pub const USERS_FOLDER: &str = "users";
 
+/// The private folder inside each person's folder.
+pub const PERSONAL_FOLDER: &str = "personal";
+
+/// True when `segment` names the folder `name` in any ASCII letter case.
+/// With break_protect_case it compares exactly, so a case variant slips
+/// past the write protection.
+fn folder_is(segment: Option<&str>, name: &str, exact: bool) -> bool {
+    match segment {
+        Some(s) if exact => s == name,
+        Some(s) => s.eq_ignore_ascii_case(name),
+        None => false,
+    }
+}
+
 /// What a grant allows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
@@ -140,17 +154,60 @@ impl Caller {
     /// own folder, so one person never writes another's rules or notes. The
     /// answer depends on the path only, never on whether the file exists.
     /// The caller's own `users/<folder>/` stays writable, preferences.md
-    /// included. Permissions per folder for organizations go here later.
+    /// included. `rules` and `users` match in any letter case, the
+    /// caller's folder name only exactly, so no case variant gets through.
+    /// Permissions per folder for organizations go here later.
     pub fn may_write(&self, path: &str) -> bool {
+        let exact = cfg!(feature = "break_protect_case");
         let mut segments = path.split('/');
-        match segments.next() {
-            Some(RULES_FOLDER) => cfg!(feature = "break_protect_rules"),
-            Some(USERS_FOLDER) => {
-                segments.next() == Some(self.folder.as_str())
-                    || cfg!(feature = "break_protect_other_users")
-            }
-            _ => true,
+        let first = segments.next();
+        if folder_is(first, RULES_FOLDER, exact) {
+            return cfg!(feature = "break_protect_rules");
         }
+        if folder_is(first, USERS_FOLDER, exact) {
+            return segments.next() == Some(self.folder.as_str())
+                || cfg!(feature = "break_protect_other_users");
+        }
+        true
+    }
+
+    /// True when this caller may read `path`.
+    ///
+    /// Another person's `users/<folder>/personal/`, at any depth below it,
+    /// is refused. `users` and `personal` match in any letter case, the
+    /// caller's folder name only exactly, so `Users/Other/Personal/x.md`
+    /// and `users/Sample-User/personal/x.md` are refused for the caller
+    /// `sample-user`. kb_read answers a refused path exactly like a missing
+    /// file. The answer depends on the path only.
+    ///
+    /// This is safe only because every storage compares paths byte for
+    /// byte (see [`Storage::read`](crate::storage::Storage::read)): a path
+    /// this check lets through in another case never opens the private
+    /// file.
+    ///
+    /// Known limit: the rule looks at the path asked for, at the commit
+    /// asked for. A note that lived outside a `personal/` folder in an
+    /// older commit, and was moved into one later, stays readable at that
+    /// older commit through `at`. Git history keeps every version; removing
+    /// one for real (a history rewrite, or encrypting the file and
+    /// destroying its key) is version 2 work.
+    pub fn may_read(&self, path: &str) -> bool {
+        if cfg!(feature = "break_read_personal") {
+            return true;
+        }
+        let exact = cfg!(feature = "break_read_personal_case");
+        let segments: Vec<&str> = path.split('/').collect();
+        let private = segments.len() >= 4
+            && folder_is(segments.first().copied(), USERS_FOLDER, exact)
+            && folder_is(segments.get(2).copied(), PERSONAL_FOLDER, exact);
+        let own = match segments.get(1) {
+            Some(s) if cfg!(feature = "break_read_personal_owner_case") => {
+                s.eq_ignore_ascii_case(&self.folder)
+            }
+            Some(s) => *s == self.folder,
+            None => false,
+        };
+        !private || own
     }
 
     /// The router of the caller's own area: `users/<folder>/README.md`.

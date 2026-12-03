@@ -42,6 +42,10 @@ break_github_submodule_descend = ["guard-removal"]
 break_github_author_check = ["guard-removal"]
 break_github_case_check = ["guard-removal"]
 break_github_tree_sha = ["guard-removal"]
+break_github_conflict_typed = ["guard-removal"]
+break_github_conflict_kind = ["guard-removal"]
+break_github_read_exact = ["guard-removal"]
+break_github_list_commit = ["guard-removal"]
 
 [dependencies]
 kb-core.workspace = true

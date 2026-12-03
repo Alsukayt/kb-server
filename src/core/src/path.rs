@@ -14,12 +14,35 @@
 //!   share a path;
 //! - ends in `.md`.
 //!
-//! A path is in the archive when any of its folders is named `archive`.
+//! A path is in the archive when any of its folders is named `archive`, in
+//! any letter case.
+//!
+//! Reads follow a wider rule, [`ReadPath`]: phase 3 moves existing notes
+//! onto the template, and those may not follow the write rule. A read path
+//! is relative to the repository root and:
+//!
+//! - is not empty and at most [`MAX_READ_PATH_BYTES`] bytes long;
+//! - has no empty segment, so no leading slash, no trailing slash and no
+//!   `//`;
+//! - has no segment starting with `.`, which also rules out `.` and `..`;
+//! - holds no backslash, no control character (Cc), no line or paragraph
+//!   separator (U+2028, U+2029) and no format character (Cf, such as bidi
+//!   controls and zero width characters), the same set the commit message
+//!   refuses for the client and the session, so a path never looks like
+//!   another path;
+//! - ends in `.md`, in lowercase, the extension every check of the notes
+//!   reads.
+//!
+//! Capitals, spaces and letters outside ASCII are accepted.
 
+use crate::commit;
 use std::fmt;
 
 /// The longest path accepted, in bytes.
 pub const MAX_PATH_BYTES: usize = 255;
+
+/// The longest path a read accepts, in bytes.
+pub const MAX_READ_PATH_BYTES: usize = 1024;
 
 /// The one file name allowed to hold capitals: the router of an area.
 pub const ROUTER_NAME: &str = "README.md";
@@ -126,11 +149,18 @@ impl NotePath {
         &self.0
     }
 
-    /// True when any folder on the path is named `archive`.
+    /// True when any folder on the path is named `archive`, in any letter
+    /// case, so a case variant never slips past the archive guards.
     pub fn is_in_archive(&self) -> bool {
         let mut segments: Vec<&str> = self.0.split('/').collect();
         segments.pop();
-        segments.contains(&"archive")
+        segments.iter().any(|s| {
+            if cfg!(feature = "break_archive_case") {
+                *s == "archive"
+            } else {
+                s.eq_ignore_ascii_case("archive")
+            }
+        })
     }
 }
 
@@ -140,9 +170,99 @@ impl fmt::Display for NotePath {
     }
 }
 
+/// Which part of the read rule a path broke.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadRule {
+    /// The path is empty or longer than [`MAX_READ_PATH_BYTES`].
+    Length,
+    /// The path has an empty segment.
+    EmptySegment,
+    /// A segment starts with a dot.
+    DotSegment,
+    /// The path holds a backslash.
+    Backslash,
+    /// The path holds a control, line separator, paragraph separator or
+    /// format character.
+    Control,
+    /// The path does not end in `.md`.
+    NotMarkdown,
+}
+
+impl fmt::Display for ReadRule {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            ReadRule::Length => "a path must hold 1 to 1024 bytes",
+            ReadRule::EmptySegment => "a path must be relative, with no empty segment",
+            ReadRule::DotSegment => "no path segment may start with a dot",
+            ReadRule::Backslash => "a path separates folders with /, never a backslash",
+            ReadRule::Control => "a path must not hold a control, separator or format character",
+            ReadRule::NotMarkdown => "a path must end in .md",
+        })
+    }
+}
+
+/// A path that follows the read rule. See the module documentation.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ReadPath(String);
+
+impl ReadPath {
+    /// Checks `path` against the read rule.
+    pub fn parse(path: &str) -> Result<Self, ReadRule> {
+        if path.is_empty()
+            || (path.len() > MAX_READ_PATH_BYTES && !cfg!(feature = "break_read_rule_length"))
+        {
+            return Err(ReadRule::Length);
+        }
+        if path.contains('\\') && !cfg!(feature = "break_read_rule_backslash") {
+            return Err(ReadRule::Backslash);
+        }
+        if path.chars().any(char::is_control) && !cfg!(feature = "break_read_rule_control") {
+            return Err(ReadRule::Control);
+        }
+        if path.chars().any(commit::is_format) && !cfg!(feature = "break_read_rule_format") {
+            return Err(ReadRule::Control);
+        }
+        if path.chars().any(commit::is_separator) && !cfg!(feature = "break_read_rule_separator") {
+            return Err(ReadRule::Control);
+        }
+        for seg in path.split('/') {
+            if seg.is_empty() && !cfg!(feature = "break_read_rule_empty_segment") {
+                return Err(ReadRule::EmptySegment);
+            }
+            if seg.starts_with('.') && !cfg!(feature = "break_read_rule_dot_segment") {
+                return Err(ReadRule::DotSegment);
+            }
+        }
+        let markdown = path.ends_with(".md")
+            || (cfg!(feature = "break_read_rule_extension_case")
+                && path.to_ascii_lowercase().ends_with(".md"));
+        if !markdown && !cfg!(feature = "break_read_rule_markdown") {
+            return Err(ReadRule::NotMarkdown);
+        }
+        Ok(Self(path.to_owned()))
+    }
+
+    /// Wraps a path without checking it. Used only where a break_ feature
+    /// removes the read rule for the guard removal harness.
+    pub(crate) fn unchecked(path: &str) -> Self {
+        Self(path.to_owned())
+    }
+
+    /// The path as text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for ReadPath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{MAX_PATH_BYTES, NotePath, PathRule};
+    use super::{MAX_PATH_BYTES, MAX_READ_PATH_BYTES, NotePath, PathRule, ReadPath, ReadRule};
 
     fn rule(path: &str) -> Result<(), PathRule> {
         NotePath::parse(path).map(|_| ())
@@ -274,6 +394,135 @@ mod tests {
         }
         for p in no {
             assert!(!NotePath::parse(p).unwrap().is_in_archive(), "{p}");
+        }
+    }
+
+    #[test]
+    fn archive_folder_in_any_case_counts() {
+        for p in ["Archive/a.md", "projects/ARCHIVE/b.md", "x/aRcHiVe/y/z.md"] {
+            assert!(NotePath::unchecked(p).is_in_archive(), "{p}");
+        }
+        assert!(!NotePath::unchecked("Archives/a.md").is_in_archive());
+        assert!(!NotePath::unchecked("x/Archive.md").is_in_archive());
+    }
+
+    fn read_rule(path: &str) -> Result<(), ReadRule> {
+        ReadPath::parse(path).map(|_| ())
+    }
+
+    /// Reads take paths the write rule refuses: capitals, spaces, other
+    /// scripts, punctuation, a folder named like a note.
+    #[test]
+    fn read_rule_accepts_existing_note_names() {
+        for p in [
+            "a.md",
+            "Projects/Alpha/Overview.md",
+            "notes/My Old Note.md",
+            "notes/\u{645}\u{644}\u{627}\u{62d}\u{638}\u{627}\u{62a}.md",
+            "notes/a?b=c&d.md",
+            "readme.md",
+            "notes/x.md/y.md",
+            "archive/old.md",
+        ] {
+            assert_eq!(read_rule(p), Ok(()), "{p}");
+        }
+        let longest = format!("{}.md", "a".repeat(MAX_READ_PATH_BYTES - 3));
+        assert_eq!(read_rule(&longest), Ok(()));
+    }
+
+    #[test]
+    fn read_rule_refuses_too_long() {
+        assert_eq!(read_rule(""), Err(ReadRule::Length));
+        let long = format!("{}.md", "a".repeat(MAX_READ_PATH_BYTES - 2));
+        assert_eq!(read_rule(&long), Err(ReadRule::Length));
+    }
+
+    #[test]
+    fn read_rule_refuses_empty_segment() {
+        for p in ["/a.md", "a//b.md", "/", "a/b.md/"] {
+            assert_eq!(read_rule(p), Err(ReadRule::EmptySegment), "{p}");
+        }
+    }
+
+    #[test]
+    fn read_rule_refuses_dot_segment() {
+        for p in [
+            "../a.md",
+            "a/../b.md",
+            "a/./b.md",
+            ".hidden.md",
+            ".github/a.md",
+            "Notes/.Obsidian/a.md",
+        ] {
+            assert_eq!(read_rule(p), Err(ReadRule::DotSegment), "{p}");
+        }
+    }
+
+    #[test]
+    fn read_rule_refuses_backslash() {
+        for p in ["a\\b.md", "..\\a.md", "\\a.md"] {
+            assert_eq!(read_rule(p), Err(ReadRule::Backslash), "{p:?}");
+        }
+    }
+
+    #[test]
+    fn read_rule_refuses_control_characters() {
+        for p in ["a\n.md", "a\u{0}.md", "a\tb.md", "a\u{7f}.md", "a\u{85}.md"] {
+            assert_eq!(read_rule(p), Err(ReadRule::Control), "{p:?}");
+        }
+    }
+
+    /// Format characters (Unicode category Cf), the set the commit message
+    /// already refuses for the client and the session: bidi controls, zero
+    /// width characters, the byte order mark, tag characters. A path holding
+    /// one can look like another path.
+    #[test]
+    fn read_rule_refuses_format_characters() {
+        for p in [
+            "users/other-user/\u{200b}personal/x.md",
+            "a\u{200d}b.md",
+            "a\u{202e}b.md",
+            "notes/\u{2066}a\u{2069}.md",
+            "\u{feff}a.md",
+            "a\u{ad}b.md",
+            "a\u{61c}b.md",
+            "a\u{e0041}.md",
+        ] {
+            assert_eq!(
+                format!("{:?}", read_rule(p)),
+                "Err(Control)",
+                "{:?}",
+                p.escape_unicode().to_string()
+            );
+        }
+    }
+
+    /// The line and paragraph separators U+2028 and U+2029.
+    #[test]
+    fn read_rule_refuses_line_separators() {
+        for p in ["a\u{2028}b.md", "notes/\u{2029}a.md"] {
+            assert_eq!(
+                format!("{:?}", read_rule(p)),
+                "Err(Control)",
+                "{:?}",
+                p.escape_unicode().to_string()
+            );
+        }
+    }
+
+    #[test]
+    fn read_rule_refuses_non_markdown() {
+        for p in ["a.txt", "a", "a.md.txt", "notes/a.mdx"] {
+            assert_eq!(read_rule(p), Err(ReadRule::NotMarkdown), "{p}");
+        }
+    }
+
+    /// Only a lowercase .md extension: the checks of the notes read .md
+    /// files only, so a .MD file would reach the model unchecked.
+    #[test]
+    fn read_rule_refuses_extension_in_other_case() {
+        for p in ["a.MD", "a.Md", "Notes/A.mD"] {
+            assert_eq!(read_rule(p), Err(ReadRule::NotMarkdown), "{p}");
         }
     }
 }

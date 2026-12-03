@@ -61,6 +61,9 @@ macro_rules! guard_suite {
             storage_commit_refuses_empty_changes,
             storage_commit_is_all_or_nothing,
             storage_refuses_file_and_folder_on_one_path,
+            storage_refuses_change_of_kind_in_one_commit,
+            storage_reads_compare_paths_exactly,
+            storage_unknown_commit_is_not_found,
             append_adds_text_at_end_of_section,
             append_to_empty_section,
             append_ignores_headings_in_code,
@@ -98,6 +101,7 @@ macro_rules! guard_suite {
             write_refuses_moved_branch,
             write_refuses_file_under_a_file,
             write_refuses_file_over_a_folder,
+            write_refuses_file_under_a_plain_file,
             move_renames_in_one_commit,
             move_out_of_archive,
             move_refuses_existing_destination,
@@ -107,6 +111,7 @@ macro_rules! guard_suite {
             move_checks_destination_path,
             move_refuses_moved_branch,
             move_refuses_destination_over_a_folder,
+            move_refuses_destination_under_a_plain_file,
             commit_message_holds_client_session_reason,
             commit_message_accepts_200_bytes,
             every_write_refuses_empty_reason,
@@ -349,14 +354,15 @@ fn refused_as(got: Result<WriteOutcome, WriteError>, want: &str) {
     }
 }
 
-/// Asserts the write was refused by the storage with an adapter error.
-fn refused_by_storage(got: Result<WriteOutcome, WriteError>) {
+/// Asserts the write was refused by the storage with `want`, and that the
+/// answer says so in plain words.
+fn refused_by_storage(got: Result<WriteOutcome, WriteError>, want: StorageError, text: &str) {
     match got {
         Ok(o) => panic!("expected a storage refusal, the write succeeded: {o:?}"),
-        Err(e) => assert!(
-            matches!(e, WriteError::Storage(StorageError::Adapter { .. })),
-            "expected a storage refusal, got {e:?}"
-        ),
+        Err(e) => {
+            assert_eq!(e, WriteError::Storage(want));
+            assert_eq!(e.to_string(), text);
+        }
     }
 }
 
@@ -570,25 +576,120 @@ pub async fn storage_commit_is_all_or_nothing<S: Storage>(store: S) {
     assert_eq!(at_head(&store, "notes/b.md").await, None);
 }
 
-/// A commit that would leave one path both a file and a folder is refused
-/// with an adapter error, and nothing is committed: a file under a file, a
-/// file over a folder, and both inside one commit.
+/// A commit that would leave one path both a file and a folder is refused,
+/// and nothing is committed: a file under a file is `ParentIsFile`, a file
+/// over a folder is `PathIsFolder`, and both inside one commit is either.
 pub async fn storage_refuses_file_and_folder_on_one_path<S: Storage>(store: S) {
     seed(&store, &[("notes/a.md", "a\n"), ("notes/x.md/y.md", "y\n")]).await;
     let h = head(&store).await;
+    let either = [StorageError::ParentIsFile, StorageError::PathIsFolder];
     let cases = [
-        vec![put("notes/a.md/b.md", "b\n")],
-        vec![put("notes/x.md", "x\n")],
-        vec![put("new/f.md", "f\n"), put("new/f.md/g.md", "g\n")],
+        (vec![put("notes/a.md/b.md", "b\n")], &either[..1]),
+        (vec![put("notes/a.md/c/d.md", "d\n")], &either[..1]),
+        (vec![put("notes/x.md", "x\n")], &either[1..]),
+        (
+            vec![put("new/f.md", "f\n"), put("new/f.md/g.md", "g\n")],
+            &either[..],
+        ),
     ];
-    for changes in cases {
+    for (changes, allowed) in cases {
         let got = store.commit(&h, &changes, "guard suite: clash").await;
         assert!(
-            matches!(got, Err(StorageError::Adapter { .. })),
-            "{changes:?}: {got:?}"
+            got.as_ref().is_err_and(|e| allowed.contains(e)),
+            "{changes:?}: want one of {allowed:?}, got {got:?}"
         );
         assert_eq!(head(&store).await, h);
     }
+}
+
+/// A path that changes kind inside one commit is refused, although the
+/// final tree alone holds no clash: the check runs over the parent and the
+/// result together. A Put under a file that the same commit deletes is
+/// `ParentIsFile`. A Put over a folder that the same commit empties is
+/// `PathIsFolder`. The order of the changes does not matter.
+pub async fn storage_refuses_change_of_kind_in_one_commit<S: Storage>(store: S) {
+    seed(
+        &store,
+        &[("notes/alpha", "plain file\n"), ("old/y.md", "y\n")],
+    )
+    .await;
+    let h = head(&store).await;
+    let delete = |path: &str| Change::Delete {
+        path: path.to_owned(),
+    };
+    let cases = [
+        (
+            vec![delete("notes/alpha"), put("notes/alpha/b.md", "b\n")],
+            StorageError::ParentIsFile,
+        ),
+        (
+            vec![put("notes/alpha/b.md", "b\n"), delete("notes/alpha")],
+            StorageError::ParentIsFile,
+        ),
+        (
+            vec![delete("old/y.md"), put("old", "x\n")],
+            StorageError::PathIsFolder,
+        ),
+        (
+            vec![put("old", "x\n"), delete("old/y.md")],
+            StorageError::PathIsFolder,
+        ),
+    ];
+    for (changes, want) in cases {
+        let got = store.commit(&h, &changes, "guard suite: kind change").await;
+        assert_eq!(got, Err(want), "{changes:?}");
+        assert_eq!(head(&store).await, h, "{changes:?}");
+    }
+    assert_eq!(
+        at_head(&store, "notes/alpha").await.as_deref(),
+        Some("plain file\n")
+    );
+    assert_eq!(at_head(&store, "old/y.md").await.as_deref(), Some("y\n"));
+}
+
+/// Reads and listings compare paths byte for byte: no folding of letter
+/// case, no trimming of spaces. The core's read privacy rule relies on it:
+/// a path it lets through in another case or with a space must not reach
+/// a private file.
+pub async fn storage_reads_compare_paths_exactly<S: Storage>(store: S) {
+    seed(&store, &[("users/a/personal/x.md", "x\n")]).await;
+    let h = head(&store).await;
+    let found = store.read(&h, "users/a/personal/x.md").await;
+    assert!(matches!(found, Ok(Some(_))), "{found:?}");
+    for p in [
+        "Users/a/personal/x.md",
+        "users/A/personal/x.md",
+        "users/a/Personal/x.md",
+        "users/a/personal/X.md",
+        "users/a/personal /x.md",
+        "users/a/personal/x.md ",
+        " users/a/personal/x.md",
+    ] {
+        assert_eq!(store.read(&h, p).await, Ok(None), "{p:?}");
+    }
+    for folder in ["Users/a/personal", "users/a/personal ", "users/A"] {
+        assert_eq!(
+            store.list(&h, folder).await,
+            Err(StorageError::NotFound),
+            "{folder:?}"
+        );
+    }
+}
+
+/// An unknown commit is `NotFound` for a read and for a listing of the
+/// root alike. kb_read answers a private path by listing the root, and
+/// relies on that answer matching the answer of a read.
+pub async fn storage_unknown_commit_is_not_found<S: Storage>(store: S) {
+    seed(&store, &[("a.md", "a\n")]).await;
+    let h = head(&store).await;
+    let listed = store.list(&h, "").await;
+    assert!(listed.is_ok(), "{listed:?}");
+    let unknown = CommitId::new("0".repeat(40));
+    assert_eq!(
+        store.read(&unknown, "a.md").await,
+        Err(StorageError::NotFound)
+    );
+    assert_eq!(store.list(&unknown, "").await, Err(StorageError::NotFound));
 }
 
 // Tests: append.
@@ -1211,12 +1312,55 @@ pub async fn write_refuses_file_over_a_folder<S: Storage>(store: S) {
     seed(&s, &[("notes/x.md/y.md", "# Y\n")]).await;
     let before = head(&s).await;
     let got = writes::write(&s, &context(), write_req("notes/x.md", "# X\n", None)).await;
-    refused_by_storage(got);
+    refused_by_storage(
+        got,
+        StorageError::PathIsFolder,
+        "the destination is a folder",
+    );
     assert_eq!(head(&s).await, before);
     assert_eq!(
         at_head(&s, "notes/x.md/y.md").await.as_deref(),
         Some("# Y\n")
     );
+}
+
+/// Write refuses a file under a file that the path rule cannot catch: a
+/// file with no extension, from before the template. The read finds no file
+/// at the path, and the storage refuses the commit with a plain answer.
+pub async fn write_refuses_file_under_a_plain_file<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    seed(&s, &[("notes/alpha", "plain file\n")]).await;
+    let before = head(&s).await;
+    let got = writes::write(&s, &context(), write_req("notes/alpha/b.md", "# B\n", None)).await;
+    refused_by_storage(
+        got,
+        StorageError::ParentIsFile,
+        "a parent of the destination is a file",
+    );
+    assert_eq!(head(&s).await, before);
+    assert_eq!(
+        at_head(&s, "notes/alpha").await.as_deref(),
+        Some("plain file\n")
+    );
+}
+
+/// Move refuses a destination under a file, with the plain answer.
+pub async fn move_refuses_destination_under_a_plain_file<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    seed(
+        &s,
+        &[("notes/a.md", "# A\n"), ("notes/alpha", "plain file\n")],
+    )
+    .await;
+    let before = head(&s).await;
+    let got = writes::move_note(&s, &context(), move_req("notes/a.md", "notes/alpha/a.md")).await;
+    refused_by_storage(
+        got,
+        StorageError::ParentIsFile,
+        "a parent of the destination is a file",
+    );
+    assert_eq!(head(&s).await, before);
+    assert_eq!(at_head(&s, "notes/a.md").await.as_deref(), Some("# A\n"));
 }
 
 // Tests: move.
@@ -1328,7 +1472,11 @@ pub async fn move_refuses_destination_over_a_folder<S: Storage>(store: S) {
     seed(&s, &[("notes/a.md", "# A\n"), ("notes/x.md/y.md", "# Y\n")]).await;
     let before = head(&s).await;
     let got = writes::move_note(&s, &context(), move_req("notes/a.md", "notes/x.md")).await;
-    refused_by_storage(got);
+    refused_by_storage(
+        got,
+        StorageError::PathIsFolder,
+        "the destination is a folder",
+    );
     assert_eq!(head(&s).await, before);
     assert_eq!(at_head(&s, "notes/a.md").await.as_deref(), Some("# A\n"));
 }

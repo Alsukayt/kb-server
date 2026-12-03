@@ -5,7 +5,7 @@ use crate::caller::{Caller, CallerRefused, Scope};
 use crate::commit::ContextField;
 use crate::guard_suite::block_on;
 use crate::memory::MemoryStore;
-use crate::path::PathRule;
+use crate::path::{PathRule, ReadRule};
 use crate::router::{AreaRouter, Router};
 use crate::rules::{AbsoluteRules, MAX_ABSOLUTE_BYTES, PRECEDENCE, RuleText, Rules};
 use crate::server::{Secret, ServerInfo};
@@ -917,12 +917,13 @@ fn read_rules_and_file_at_same_commit() {
 fn read_checks_path() {
     let s = seeded();
     let cases = [
-        ("../x.md", PathRule::DotSegment),
-        (".github/workflows/ci.md", PathRule::DotSegment),
-        ("notes/a.txt", PathRule::NotMarkdown),
-        ("Notes/a.md", PathRule::Uppercase),
-        ("/README.md", PathRule::EmptySegment),
-        ("a?b=c.md", PathRule::Character),
+        ("../x.md", ReadRule::DotSegment),
+        (".github/workflows/ci.md", ReadRule::DotSegment),
+        ("notes/a.txt", ReadRule::NotMarkdown),
+        ("Notes/a.MD", ReadRule::NotMarkdown),
+        ("/README.md", ReadRule::EmptySegment),
+        ("notes\\a.md", ReadRule::Backslash),
+        ("notes/a\u{0}.md", ReadRule::Control),
     ];
     for (path, rule) in cases {
         let f = failed(call(&s, &writer(), "kb_read", json!({ "path": path })));
@@ -2038,4 +2039,309 @@ fn text_arguments_at_the_cap_are_accepted() {
     args["passage"] = json!(at_cap.replace('y', "z"));
     let f = failed(call(&s, &writer(), "kb_edit", args));
     assert_eq!(f.error, ToolError::Write(WriteError::PassageMissing));
+}
+
+// Slice 3b, inbox 006 items 9 and 10: the read rule and other people's
+// personal folders.
+
+const OTHER_PRIVATE: &str = "# Diary OTHER-PRIVATE-7c1\n";
+const OWN_PRIVATE: &str = "# Own diary OWN-PRIVATE-7c1\n";
+
+/// The standard seed plus private notes of both people and notes whose
+/// paths break the write rule.
+fn seeded_private() -> MemoryStore {
+    let s = seeded();
+    seed_files(
+        &s,
+        &[
+            ("users/other-user/personal/diary.md", OTHER_PRIVATE),
+            ("users/other-user/personal/deep/more/x.md", OTHER_PRIVATE),
+            ("Users/other-user/Personal/a.md", OTHER_PRIVATE),
+            ("USERS/other-user/PERSONAL/b.md", OTHER_PRIVATE),
+            ("users/other-user/Personal/c.md", OTHER_PRIVATE),
+            ("users/Other-User/personal/d.md", OTHER_PRIVATE),
+            ("users/Sample-User/personal/e.md", OTHER_PRIVATE),
+            ("users/sample-user/personal/own.md", OWN_PRIVATE),
+            ("users/sample-user/Personal/deep/own.md", OWN_PRIVATE),
+            ("Projects/Alpha/Old Notes.md", OLD),
+            ("notes/x.md/y.md", "# Y\n"),
+            ("notes/alpha", "plain file\n"),
+        ],
+    );
+    s
+}
+
+/// The whole error response of kb_read for `path`, optionally at `at`.
+fn read_failure(s: &MemoryStore, c: &Caller, path: &str, at: Option<&str>) -> (ToolError, Value) {
+    let mut args = json!({ "path": path });
+    if let Some(at) = at {
+        args["at"] = json!(at);
+    }
+    let f = failed(call(s, c, "kb_read", args));
+    let j = f.to_json();
+    (f.error, j)
+}
+
+/// A path the caller may read and that exists at no commit: the baseline
+/// every refused read is compared with. It is not itself a refused path,
+/// so the baseline goes through the plain read of a missing file.
+const READABLE_MISSING: &str = "notes/nothing.md";
+
+/// Asserts that reading each path answers exactly like reading a file that
+/// does not exist, in every field, for both scopes.
+///
+/// The error answer of kb_read does not echo the path (the test checks
+/// that its only keys are `error` and `absolute_rules`), so the whole JSON
+/// is compared, with nothing left out.
+fn all_answer_like_missing(s: &MemoryStore, paths: &[&str], at: Option<&str>, want: ToolError) {
+    for c in [reader(), writer()] {
+        assert!(c.may_read(READABLE_MISSING));
+        let missing = read_failure(s, &c, READABLE_MISSING, at);
+        assert_eq!(missing.0, want);
+        assert_eq!(keys(&missing.1), vec!["absolute_rules", "error"]);
+        for path in paths {
+            let got = read_failure(s, &c, path, at);
+            assert_eq!(got, missing, "{path}");
+            assert!(!got.1.to_string().contains("OTHER-PRIVATE"), "{path}");
+        }
+    }
+}
+
+#[test]
+fn read_of_other_personal_answers_like_missing() {
+    let s = seeded_private();
+    let h = head(&s);
+    let paths = [
+        "users/other-user/personal/diary.md",
+        "users/other-user/personal/deep/more/x.md",
+    ];
+    all_answer_like_missing(&s, &paths, None, ToolError::FileNotFound);
+    all_answer_like_missing(&s, &paths, Some(h.as_str()), ToolError::FileNotFound);
+    let (_, j) = read_failure(&s, &reader(), paths[0], None);
+    assert_eq!(keys(&j), vec!["absolute_rules", "error"]);
+    assert_eq!(j["error"], json!("the file does not exist at that commit"));
+    assert_eq!(j["absolute_rules"], standard_absolute());
+}
+
+#[test]
+fn read_of_other_personal_at_unknown_commit_answers_like_missing() {
+    let s = seeded_private();
+    let unknown = "0".repeat(40);
+    all_answer_like_missing(
+        &s,
+        &["users/other-user/personal/diary.md"],
+        Some(&unknown),
+        ToolError::CommitNotFound,
+    );
+}
+
+#[test]
+fn read_of_other_personal_in_other_case_is_refused() {
+    let s = seeded_private();
+    all_answer_like_missing(
+        &s,
+        &[
+            "Users/other-user/Personal/a.md",
+            "USERS/other-user/PERSONAL/b.md",
+            "users/other-user/Personal/c.md",
+            "users/Other-User/personal/d.md",
+            "users/Sample-User/personal/e.md",
+        ],
+        None,
+        ToolError::FileNotFound,
+    );
+}
+
+#[test]
+fn read_of_own_personal_works() {
+    let s = seeded_private();
+    for path in [
+        "users/sample-user/personal/own.md",
+        "users/sample-user/Personal/deep/own.md",
+    ] {
+        let v = ok(call(&s, &reader(), "kb_read", json!({ "path": path })));
+        assert_eq!(v["content"], json!(OWN_PRIVATE), "{path}");
+        assert_eq!(v["path"], json!(path));
+    }
+}
+
+#[test]
+fn read_outside_personal_is_not_refused() {
+    let s = seeded_private();
+    let v = ok(call(
+        &s,
+        &reader(),
+        "kb_read",
+        json!({ "path": "users/other-user/preferences.md" }),
+    ));
+    assert_eq!(v["content"], json!(OTHER_PREFS));
+    let c = reader();
+    for path in [
+        "users/other-user/personal.md",
+        "users/other-user/notes/personal/x.md",
+        "personal/x.md",
+        "projects/users/other-user/personal/x.md",
+    ] {
+        assert!(c.may_read(path), "{path}");
+    }
+    assert!(!c.may_read("users/other-user/personal/x.md"));
+}
+
+#[test]
+fn read_of_mixed_case_existing_path_works() {
+    let s = seeded_private();
+    let v = ok(call(
+        &s,
+        &reader(),
+        "kb_read",
+        json!({ "path": "Projects/Alpha/Old Notes.md" }),
+    ));
+    assert_eq!(v["content"], json!(OLD));
+    assert_eq!(v["path"], json!("Projects/Alpha/Old Notes.md"));
+    assert_eq!(v["sha"], json!(BlobSha::of(OLD).as_str()));
+}
+
+#[test]
+fn write_of_mixed_case_path_still_refused() {
+    let s = seeded_private();
+    let before = s.commit_count();
+    let upper = ToolError::Write(WriteError::InvalidPath(PathRule::Uppercase));
+    let f = failed(call(
+        &s,
+        &writer(),
+        "kb_write",
+        json!({ "path": "Projects/Alpha/new.md", "content": "# New\n", "reason": "add" }),
+    ));
+    assert_eq!(f.error, upper);
+    let f = failed(call(
+        &s,
+        &writer(),
+        "kb_edit",
+        json!({
+            "path": "Projects/Alpha/Old Notes.md",
+            "expect_sha": BlobSha::of(OLD).as_str(),
+            "passage": "Old note",
+            "replacement": "Older note",
+            "reason": "edit",
+        }),
+    ));
+    assert_eq!(f.error, upper);
+    let f = failed(call(
+        &s,
+        &writer(),
+        "kb_move",
+        json!({
+            "from": "Projects/Alpha/Old Notes.md",
+            "to": "projects/alpha/old-notes.md",
+            "reason": "rename",
+        }),
+    ));
+    assert_eq!(f.error, upper);
+    assert_eq!(s.commit_count(), before);
+}
+
+#[test]
+fn write_protection_folds_case() {
+    let s = seeded();
+    let c = writer();
+    for path in [
+        "Rules/org.md",
+        "RULES/x.md",
+        "Users/other-user/x.md",
+        "USERS/other-user/preferences.md",
+        "users/Sample-User/x.md",
+    ] {
+        assert!(!c.may_write(path), "{path}");
+    }
+    assert!(c.may_write("Users/sample-user/x.md"));
+    all_refused_as_protected(
+        &s,
+        "kb_write",
+        &[
+            json!({ "path": "Rules/org.md", "content": "# Planted\n", "reason": "plant" }),
+            json!({ "path": "Users/other-user/preferences.md", "content": "# Planted\n", "reason": "plant" }),
+        ],
+    );
+}
+
+// Slice 3b, inbox 006 item 5: a write onto a folder or under a file says so
+// plainly.
+
+fn plain_storage_refusal(f: &ToolFailure, want: StorageError, text: &str) {
+    assert_eq!(f.error, ToolError::Write(WriteError::Storage(want)));
+    let j = f.to_json();
+    assert_eq!(j["error"], json!(text));
+    assert_eq!(j["absolute_rules"], standard_absolute());
+}
+
+#[test]
+fn write_onto_folder_says_destination_is_folder() {
+    let s = seeded_private();
+    let f = failed(call(
+        &s,
+        &writer(),
+        "kb_write",
+        json!({ "path": "notes/x.md", "content": "# X\n", "reason": "add" }),
+    ));
+    plain_storage_refusal(
+        &f,
+        StorageError::PathIsFolder,
+        "the destination is a folder",
+    );
+}
+
+#[test]
+fn move_onto_folder_says_destination_is_folder() {
+    let s = seeded_private();
+    let f = failed(call(
+        &s,
+        &writer(),
+        "kb_move",
+        json!({ "from": "projects/alpha/overview.md", "to": "notes/x.md", "reason": "move" }),
+    ));
+    plain_storage_refusal(
+        &f,
+        StorageError::PathIsFolder,
+        "the destination is a folder",
+    );
+}
+
+#[test]
+fn write_and_move_under_file_say_parent_is_file() {
+    let s = seeded_private();
+    let text = "a parent of the destination is a file";
+    let f = failed(call(
+        &s,
+        &writer(),
+        "kb_write",
+        json!({ "path": "notes/alpha/b.md", "content": "# B\n", "reason": "add" }),
+    ));
+    plain_storage_refusal(&f, StorageError::ParentIsFile, text);
+    let f = failed(call(
+        &s,
+        &writer(),
+        "kb_move",
+        json!({ "from": "projects/alpha/overview.md", "to": "notes/alpha/o.md", "reason": "move" }),
+    ));
+    plain_storage_refusal(&f, StorageError::ParentIsFile, text);
+}
+
+// Slice 3b, inbox 006 item 8: kb_append knows ATX headings only.
+
+#[test]
+fn append_description_names_atx_headings() {
+    let def = TOOLS
+        .iter()
+        .find(|t| t.name == "kb_append")
+        .expect("kb_append");
+    assert!(
+        def.description
+            .contains("Only ATX headings count as section headings: lines that start with #"),
+        "{}",
+        def.description
+    );
+    assert!(
+        def.description
+            .contains("underlined with = or - is not one")
+    );
 }

@@ -384,20 +384,25 @@ fn delete_of_a_missing_file_sends_no_write() {
 fn file_and_folder_clash_sends_no_write() {
     let (sim, s) = seeded();
     let h = CommitId::new(sim.head());
-    for changes in [
-        vec![put("notes/a.md/x.md", "x\n")],
-        vec![put("notes", "x\n")],
+    for (changes, want) in [
+        (
+            vec![put("notes/a.md/x.md", "x\n")],
+            StorageError::ParentIsFile,
+        ),
+        (vec![put("notes", "x\n")], StorageError::PathIsFolder),
     ] {
         sim.clear_log();
         let got = block_on(s.commit(&h, &changes, "m"));
-        assert!(matches!(got, Err(StorageError::Adapter { .. })), "{got:?}");
+        assert_eq!(got, Err(want), "{changes:?}");
         assert!(!sim.wrote(), "{:?}", sim.calls());
     }
 }
 
 /// A path changes kind in one commit, file to folder or folder to file,
 /// and the final state alone shows no clash. Refused before any write, so
-/// the result never depends on how GitHub builds such a tree.
+/// the result never depends on how GitHub builds such a tree, with the
+/// typed answer of the Storage contract: a Put under a file is
+/// ParentIsFile, a Put over a folder is PathIsFolder.
 #[test]
 fn change_of_kind_at_a_path_sends_no_write() {
     let sim = Sim::with_files(&[("notes/a.md", "a\n"), ("old/y.md", "y\n")]);
@@ -406,22 +411,27 @@ fn change_of_kind_at_a_path_sends_no_write() {
     let delete = |path: &str| Change::Delete {
         path: path.to_owned(),
     };
-    for changes in [
-        vec![delete("notes/a.md"), put("notes/a.md/b.md", "b\n")],
-        vec![put("notes/a.md/b.md", "b\n"), delete("notes/a.md")],
-        vec![delete("old/y.md"), put("old", "x\n")],
-        vec![put("old", "x\n"), delete("old/y.md")],
+    for (changes, want) in [
+        (
+            vec![delete("notes/a.md"), put("notes/a.md/b.md", "b\n")],
+            StorageError::ParentIsFile,
+        ),
+        (
+            vec![put("notes/a.md/b.md", "b\n"), delete("notes/a.md")],
+            StorageError::ParentIsFile,
+        ),
+        (
+            vec![delete("old/y.md"), put("old", "x\n")],
+            StorageError::PathIsFolder,
+        ),
+        (
+            vec![put("old", "x\n"), delete("old/y.md")],
+            StorageError::PathIsFolder,
+        ),
     ] {
         sim.clear_log();
         let got = block_on(s.commit(&h, &changes, "m"));
-        assert_eq!(
-            got,
-            Err(StorageError::Adapter {
-                what: "a path would be both a file and a folder",
-                status: None
-            }),
-            "{changes:?}"
-        );
+        assert_eq!(got, Err(want), "{changes:?}");
         assert!(!sim.wrote(), "{changes:?}: {:?}", sim.calls());
     }
     assert_eq!(sim.head(), h.as_str());
