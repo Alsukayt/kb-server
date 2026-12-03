@@ -156,3 +156,25 @@ mod consistency {
         assert_eq!(defined, listed);
     }
 }
+
+/// The link guard on the in memory store.
+#[cfg(test)]
+mod memory_link_guard {
+    use crate::memory::MemoryStore;
+    use crate::storage::{Change, Storage};
+
+    crate::link_guard_suite!(|| {
+        let s = MemoryStore::new();
+        crate::guard_suite::block_on(async {
+            let h = s.head().await.expect("head");
+            let put = Change::Put {
+                path: "notes/a.md".to_owned(),
+                content: "a\n".to_owned(),
+            };
+            s.commit(&h, &[put], "seed").await.expect("seed");
+        });
+        s.add_link("notes/link.md");
+        let at = s.add_link("vendor/lib");
+        (s, at, vec!["notes/link.md", "vendor/lib"], "notes/a.md")
+    });
+}

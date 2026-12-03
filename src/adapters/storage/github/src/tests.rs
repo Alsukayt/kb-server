@@ -518,10 +518,7 @@ fn links_and_submodules_are_not_read() {
     for path in ["notes/link.md", "vendor/lib"] {
         assert_eq!(
             block_on(s.read(&h, path)),
-            Err(StorageError::Adapter {
-                what: "the path is a link or a submodule, not a regular file",
-                status: None
-            }),
+            Err(StorageError::NotAFile),
             "{path}"
         );
     }
@@ -1139,4 +1136,12 @@ fn every_adapter_break_feature_is_listed_in_guards_txt() {
     for line in CARGO.lines().filter(|l| l.starts_with("break_")) {
         assert!(line.ends_with("= [\"guard-removal\"]"), "{line}");
     }
+}
+
+/// The link guard of the storage contract, on the simulated repository.
+mod link_guard {
+    kb_core::link_guard_suite!(|| {
+        let (_sim, s, h) = super::with_links();
+        (s, h, vec!["notes/link.md", "vendor/lib"], "notes/a.md")
+    });
 }

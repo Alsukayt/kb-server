@@ -152,6 +152,10 @@ impl Change {
     }
 }
 
+/// The fixed reason given for a path that is a link or a submodule. It
+/// never names the target.
+pub const NOT_A_FILE: &str = "not a regular file";
+
 /// A storage failure. It never carries note content or credentials: the
 /// adapter error holds only a fixed text chosen in the adapter's code and an
 /// optional status code.
@@ -169,6 +173,10 @@ pub enum StorageError {
     /// commit or in another change of the same commit. Nothing was
     /// committed.
     ParentIsFile,
+    /// A read named a path that is a symbolic link or a submodule. Both
+    /// are refused, never followed, and the answer never says where they
+    /// point.
+    NotAFile,
     /// Any other failure of the adapter.
     Adapter {
         /// A fixed description, written in the adapter's source.
@@ -185,6 +193,7 @@ impl fmt::Display for StorageError {
             StorageError::NotFound => f.write_str("not found in storage"),
             StorageError::PathIsFolder => f.write_str("the destination is a folder"),
             StorageError::ParentIsFile => f.write_str("a parent of the destination is a file"),
+            StorageError::NotAFile => f.write_str(NOT_A_FILE),
             StorageError::Adapter {
                 what,
                 status: Some(s),

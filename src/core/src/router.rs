@@ -5,7 +5,9 @@
 //! and the caller's own `users/<folder>/README.md`. Other people's routers
 //! under `users/` are not shown: a version 1 grant is one person's, and the
 //! notes of a second person are theirs. A missing router is reported as
-//! missing, not as an error.
+//! missing, not as an error. So is a router that is a link or a submodule,
+//! with the fixed reason "not a regular file": one bad file never fails the
+//! whole answer. Any other storage failure still fails the call.
 //!
 //! The head is resolved once. The rules and every router are read at that
 //! commit, which the answer names, so one answer never mixes two versions
@@ -13,7 +15,7 @@
 
 use crate::caller::Caller;
 use crate::rules::Rules;
-use crate::storage::{CommitId, EntryKind, Storage, StorageError};
+use crate::storage::{CommitId, EntryKind, NOT_A_FILE, Storage, StorageError};
 use serde_json::{Value, json};
 use std::fmt;
 
@@ -38,8 +40,11 @@ pub fn router_paths(caller: &Caller) -> Vec<String> {
 pub struct AreaRouter {
     /// The router file.
     pub path: String,
-    /// Its content, or `None` when it does not exist.
+    /// Its content, or `None` when it is missing.
     pub content: Option<String>,
+    /// Why it is missing, when it exists but cannot be read as a note: a
+    /// link or a submodule. A fixed text, never the link target.
+    pub reason: Option<&'static str>,
 }
 
 impl fmt::Debug for AreaRouter {
@@ -73,7 +78,12 @@ impl Router {
             .iter()
             .map(|a| match &a.content {
                 Some(c) => json!({ "path": a.path, "content": c }),
-                None => json!({ "path": a.path, "missing": true }),
+                None => match a.reason {
+                    Some(reason) if !cfg!(feature = "break_router_reason") => {
+                        json!({ "path": a.path, "missing": true, "reason": reason })
+                    }
+                    _ => json!({ "path": a.path, "missing": true }),
+                },
             })
             .collect();
         Value::Array(areas)
@@ -95,8 +105,19 @@ pub async fn assemble<S: Storage>(store: &S, caller: &Caller) -> Result<Router, 
         } else {
             commit.clone()
         };
-        let content = store.read(&at, &path).await?.map(|f| f.content);
-        areas.push(AreaRouter { path, content });
+        let (content, reason) = match store.read(&at, &path).await {
+            Ok(f) => (f.map(|f| f.content), None),
+            Err(StorageError::NotAFile) if !cfg!(feature = "break_router_not_a_file") => {
+                (None, Some(NOT_A_FILE))
+            }
+            Err(_) if cfg!(feature = "break_router_swallow") => (None, Some(NOT_A_FILE)),
+            Err(e) => return Err(e),
+        };
+        areas.push(AreaRouter {
+            path,
+            content,
+            reason,
+        });
     }
     Ok(Router {
         commit,

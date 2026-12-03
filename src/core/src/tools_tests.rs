@@ -677,6 +677,7 @@ fn absolute_rules_are_capped() {
             path: PREFS_PATH.to_owned(),
             text: prefs,
         }],
+        ..Rules::default()
     };
     let a = rules.absolute();
     let kept = MAX_ABSOLUTE_BYTES / 60;
@@ -708,6 +709,7 @@ fn absolute_section_reading() {
                 text: "# None here\n".to_owned(),
             },
         ],
+        ..Rules::default()
     };
     let a = rules.absolute();
     assert_eq!(
@@ -1268,6 +1270,7 @@ fn debug_of_tool_types_hides_rules() {
         areas: vec![AreaRouter {
             path: "README.md".to_owned(),
             content: Some(ROOT.to_owned()),
+            reason: None,
         }],
     };
     for d in [
@@ -1717,6 +1720,7 @@ fn absolute_cap_keeps_organization_first() {
                 text: format!("# Mine\n\n## Absolute rules\n\n{personal}\n"),
             },
         ],
+        ..Rules::default()
     };
     let a = rules.absolute();
     assert_eq!(a.left_out_lines, 2);
@@ -1893,6 +1897,7 @@ fn absolute_of(text: &str) -> AbsoluteRules {
             path: PREFS_PATH.to_owned(),
             text: text.to_owned(),
         }],
+        ..Rules::default()
     }
     .absolute()
 }
@@ -2344,4 +2349,163 @@ fn append_description_names_atx_headings() {
         def.description
             .contains("underlined with = or - is not one")
     );
+}
+
+// Slice 3c: a link or a submodule never fails a whole answer.
+
+const NOT_A_FILE_REASON: &str = "not a regular file";
+
+/// The seed with a link at `path`, in a new commit.
+fn seeded_with_link(path: &str) -> MemoryStore {
+    let s = seeded();
+    s.add_link(path);
+    s
+}
+
+/// kb_router on a store whose router at `bad` is a link: a full answer.
+fn router_with_bad(bad: &str) -> Value {
+    let s = seeded_with_link(bad);
+    ok(call(&s, &writer(), "kb_router", json!({})))
+}
+
+#[test]
+fn router_file_that_is_a_link_is_reported_missing_with_reason() {
+    for (bad, index) in [
+        ("README.md", 0),
+        ("projects/README.md", 1),
+        ("users/sample-user/README.md", 2),
+    ] {
+        let v = router_with_bad(bad);
+        let areas = v["routers"].as_array().expect("routers");
+        assert_eq!(areas.len(), 3, "{bad}");
+        let expected = [
+            json!({ "path": "README.md", "content": ROOT }),
+            json!({ "path": "projects/README.md", "content": PROJECTS }),
+            json!({ "path": "users/sample-user/README.md", "content": MINE }),
+        ];
+        for (i, want) in expected.iter().enumerate() {
+            if i == index {
+                assert_eq!(
+                    areas[i],
+                    json!({ "path": bad, "missing": true, "reason": NOT_A_FILE_REASON }),
+                    "{bad}"
+                );
+            } else {
+                assert_eq!(&areas[i], want, "{bad} area {i}");
+            }
+        }
+        assert_eq!(v["rules"], standard_rules(), "{bad}");
+    }
+}
+
+#[test]
+fn router_reason_never_names_a_link_target() {
+    let v = router_with_bad("projects/README.md");
+    let text = v.to_string();
+    assert_eq!(v["routers"][1]["reason"], NOT_A_FILE_REASON);
+    assert!(!text.contains("secret"), "{text}");
+    assert!(!text.contains(".."), "{text}");
+}
+
+#[test]
+fn plain_missing_router_has_no_reason() {
+    let s = MemoryStore::new();
+    seed_files(&s, &[("README.md", ROOT)]);
+    let v = ok(call(&s, &writer(), "kb_router", json!({})));
+    assert_eq!(
+        v["routers"][1],
+        json!({ "path": "projects/README.md", "missing": true })
+    );
+}
+
+#[test]
+fn rule_file_that_is_a_link_is_reported_with_reason() {
+    for (bad, kept, kept_text) in [(ORG_PATH, PREFS_PATH, PREFS), (PREFS_PATH, ORG_PATH, ORG)] {
+        let s = seeded_with_link(bad);
+        let v = ok(call(&s, &writer(), "kb_router", json!({})));
+        let mut want = full_rules(&[(kept, kept_text)]);
+        want["unreadable"] = json!([{ "path": bad, "missing": true, "reason": NOT_A_FILE_REASON }]);
+        assert_eq!(v["rules"], want, "{bad}");
+        assert_eq!(
+            v["routers"][0],
+            json!({ "path": "README.md", "content": ROOT })
+        );
+        assert_eq!(v["routers"][2]["content"], MINE);
+        // kb_read carries the same rules block.
+        let r = ok(call(
+            &s,
+            &writer(),
+            "kb_read",
+            json!({ "path": "projects/alpha/overview.md" }),
+        ));
+        assert_eq!(r["rules"], want, "{bad}");
+        assert_eq!(r["content"], OVERVIEW);
+    }
+}
+
+#[test]
+fn rule_file_that_is_a_link_does_not_fail_an_error_response() {
+    let s = seeded_with_link(ORG_PATH);
+    let f = failed(call(
+        &s,
+        &writer(),
+        "kb_read",
+        json!({ "path": "nothing.md" }),
+    ));
+    let rules = f.absolute_rules.expect("absolute rules");
+    assert_eq!(
+        rules.to_json(),
+        json!({
+            "files": [{ "path": PREFS_PATH, "rules": PREFS_ABS }],
+            "left_out_lines": 0,
+        })
+    );
+}
+
+#[test]
+fn other_storage_failures_still_fail_kb_router() {
+    for path in ["README.md", ORG_PATH] {
+        let s = FailOnRead {
+            inner: seeded(),
+            path,
+        };
+        let f = failed(call(&s, &writer(), "kb_router", json!({})));
+        assert!(
+            matches!(f.error, ToolError::Storage(_)),
+            "{path}: {:?}",
+            f.error
+        );
+    }
+}
+
+/// Fails the read of one path with an outage, as an adapter would.
+struct FailOnRead {
+    inner: MemoryStore,
+    path: &'static str,
+}
+
+impl Storage for FailOnRead {
+    async fn head(&self) -> Result<CommitId, StorageError> {
+        self.inner.head().await
+    }
+
+    async fn read(&self, at: &CommitId, path: &str) -> Result<Option<FileAtCommit>, StorageError> {
+        if path == self.path {
+            return Err(READ_FAILURE);
+        }
+        self.inner.read(at, path).await
+    }
+
+    async fn list(&self, at: &CommitId, folder: &str) -> Result<Vec<Entry>, StorageError> {
+        self.inner.list(at, folder).await
+    }
+
+    async fn commit(
+        &self,
+        parent: &CommitId,
+        changes: &[Change],
+        message: &str,
+    ) -> Result<CommitId, StorageError> {
+        self.inner.commit(parent, changes, message).await
+    }
 }

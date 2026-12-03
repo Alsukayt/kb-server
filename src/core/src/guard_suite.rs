@@ -1732,3 +1732,52 @@ pub async fn every_write_refuses_long_context<S: Storage>(store: S) {
     )
     .await;
 }
+
+/// The link guard of the storage contract. A suite test cannot create a
+/// link through the [`Storage`] trait, so each adapter builds a store that
+/// holds one and runs this check with [`link_guard_suite!`].
+pub mod links {
+    use crate::storage::{CommitId, Storage, StorageError};
+
+    /// A read of a link or a submodule is `NotAFile`: not `None`, not the
+    /// target's content and not an adapter error. A file in the same
+    /// folder reads as usual, and `NotAFile` carries the fixed reason.
+    pub async fn storage_read_of_a_link_is_not_a_file<S: Storage>(
+        store: S,
+        at: CommitId,
+        links: &[&str],
+        file: &str,
+    ) {
+        assert!(!links.is_empty());
+        for path in links {
+            assert_eq!(
+                store.read(&at, path).await,
+                Err(StorageError::NotAFile),
+                "{path}"
+            );
+        }
+        let ok = store.read(&at, file).await;
+        assert!(matches!(ok, Ok(Some(_))), "{ok:?}");
+        let text = StorageError::NotAFile.to_string();
+        assert_eq!(text, "not a regular file");
+    }
+}
+
+/// Runs the link guard on an adapter. The closure returns the store, a
+/// commit that holds the links, the link and submodule paths, and one
+/// regular file.
+#[macro_export]
+macro_rules! link_guard_suite {
+    ($make:expr) => {
+        #[test]
+        fn storage_read_of_a_link_is_not_a_file() {
+            let make = $make;
+            let (store, at, links, file): (_, $crate::CommitId, Vec<&str>, &str) = make();
+            $crate::guard_suite::block_on(
+                $crate::guard_suite::links::storage_read_of_a_link_is_not_a_file(
+                    store, at, &links, file,
+                ),
+            );
+        }
+    };
+}
