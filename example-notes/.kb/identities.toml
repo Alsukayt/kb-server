@@ -1,0 +1,8 @@
+version = 1
+
+# One table per person. The account is the provider and the permanent
+# numeric id, never the login name, so a renamed account keeps its folder.
+# A later version adds [[agent_team]] tables here. Version 1 ignores them.
+[[person]]
+account = "github:1000001"
+folder = "sample-user"

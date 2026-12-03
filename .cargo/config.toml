@@ -1,0 +1,4 @@
+# Randomness on wasm32 comes from the JavaScript host (getrandom wasm_js).
+# Feature flags and this cfg only, no patches.
+[target.wasm32-unknown-unknown]
+rustflags = ['--cfg', 'getrandom_backend="wasm_js"']

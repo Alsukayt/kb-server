@@ -136,8 +136,9 @@ fn checked(field: ContextField, value: &str, required_off: bool) -> Result<&str,
 /// Checks one commit context value as the commit message does: trimmed, it
 /// is non empty, at most [`MAX_CONTEXT_BYTES`] bytes, and holds no control,
 /// separator or format character. The caller uses it for the client and the
-/// session.
-pub(crate) fn check_context(field: ContextField, value: &str) -> Result<(), WriteError> {
+/// session, and the platform uses it to decide whether a client name can
+/// be recorded.
+pub fn check_context(field: ContextField, value: &str) -> Result<(), WriteError> {
     checked(field, value, false).map(|_| ())
 }
 
