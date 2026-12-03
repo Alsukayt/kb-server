@@ -27,10 +27,10 @@ The design is in docs/ARCHITECTURE.md.
 
 ## Run the checks
 
-From the repository root, in PowerShell:
+From the repository root, in PowerShell. The flag lets the script run for this one command when the machine blocks scripts:
 
 ```
-scripts/check.ps1
+powershell -ExecutionPolicy Bypass -File scripts/check.ps1
 ```
 
 On Linux or macOS use `bash scripts/check.sh`. Both print one PASS or FAIL
