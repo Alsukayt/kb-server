@@ -16,6 +16,9 @@ step "fmt" cargo fmt --all --check
 step "clippy" cargo clippy --workspace --all-targets -- -D warnings
 step "test" cargo test --workspace
 step "wasm32 build" cargo build --workspace --target wasm32-unknown-unknown
+# The Worker crate has its own Cargo.lock and builds for wasm32 only (see its Cargo.toml).
+step "worker fmt" bash -c 'cargo fmt --manifest-path src/adapters/platform/cloudflare/worker/Cargo.toml --check && cargo fmt --manifest-path src/adapters/platform/cloudflare/tools/wbg/Cargo.toml --check'
+step "worker clippy (wasm32)" cargo clippy --locked --manifest-path src/adapters/platform/cloudflare/worker/Cargo.toml --target wasm32-unknown-unknown -- -D warnings
 step "core dependencies" bash scripts/core-deps.sh
 step "guard removal" bash scripts/remove-guards.sh
 step "docs style" bash scripts/docs-style.sh
