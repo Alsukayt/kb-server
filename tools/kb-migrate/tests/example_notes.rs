@@ -265,3 +265,17 @@ fn another_persons_private_folder_answers_as_missing() {
     assert_eq!(f.to_json(), missing.to_json());
     assert!(!f.to_json().to_string().contains("thank you dinner"));
 }
+
+#[test]
+fn every_note_outside_the_archive_has_title_and_updated() {
+    for (rel, text) in example_files() {
+        if !rel.ends_with(".md") || rel.starts_with("archive/") {
+            continue;
+        }
+        let mut lines = text.lines();
+        assert_eq!(lines.next(), Some("---"), "{rel} has no frontmatter");
+        let head: Vec<&str> = lines.take_while(|l| *l != "---").collect();
+        assert!(head.iter().any(|l| l.starts_with("title: ")), "{rel} lacks title");
+        assert!(head.iter().any(|l| l.starts_with("updated: ")), "{rel} lacks updated");
+    }
+}

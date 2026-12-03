@@ -443,6 +443,273 @@ fn refuses_a_personal_file_that_is_a_folder() {
     );
 }
 
+// ------------------------------------------------------ review round findings
+
+/// Stand ins for the failure seam. Until the seam exists they do nothing,
+/// so the tests below fail on their own assertions.
+struct Seam;
+fn fail_step(_n: usize) -> Seam {
+    Seam
+}
+fn fail_undo() -> Seam {
+    Seam
+}
+
+/// The number of steps `apply` takes on the FLAT fixture: four moves, then
+/// the .sensitive marker, the router, the identity map and the schema file.
+const FLAT_STEPS: usize = 8;
+
+fn assert_undone(fx: &Fx, before: &BTreeMap<String, Option<Vec<u8>>>, n: usize, clone: bool) {
+    assert_eq!(before, &fx.snapshot(), "step {n}: the base is not back");
+    if clone {
+        assert_eq!(
+            fx.git(&["status", "--porcelain"]).trim(),
+            "",
+            "step {n}: git still sees changes"
+        );
+    }
+}
+
+#[test]
+fn a_failure_on_any_step_is_undone_in_a_clone() {
+    for n in 1..=FLAT_STEPS {
+        let fx = Fx::clone(FLAT);
+        let before = fx.snapshot();
+        let _seam = fail_step(n);
+        let err = run(&fx.opts()).expect_err("the injected failure should stop the run");
+        let text = err.to_string();
+        assert!(text.contains("undone"), "step {n}: {text}");
+        assert_undone(&fx, &before, n, true);
+        // The run can be repeated once the cause is gone.
+        drop(_seam);
+        run(&fx.opts()).unwrap_or_else(|e| panic!("step {n}: the repeat failed: {e}"));
+    }
+}
+
+#[test]
+fn a_failure_on_any_step_is_undone_in_a_plain_folder() {
+    for n in 1..=FLAT_STEPS {
+        let fx = Fx::plain(FLAT);
+        let before = fx.snapshot();
+        let _seam = fail_step(n);
+        let err = run(&fx.opts()).expect_err("the injected failure should stop the run");
+        let text = err.to_string();
+        assert!(text.contains("undone"), "step {n}: {text}");
+        assert_undone(&fx, &before, n, false);
+        drop(_seam);
+        run(&fx.opts()).unwrap_or_else(|e| panic!("step {n}: the repeat failed: {e}"));
+    }
+}
+
+#[test]
+fn a_failed_undo_prints_the_commands_to_restore() {
+    let fx = Fx::clone(FLAT);
+    let _a = fail_step(3);
+    let _b = fail_undo();
+    let text = run(&fx.opts()).expect_err("must fail").to_string();
+    assert!(text.contains("could not be undone"), "{text}");
+    assert!(text.contains("git restore --staged ."), "{text}");
+    assert!(text.contains("git restore ."), "{text}");
+    let fx = Fx::plain(FLAT);
+    let _a = fail_step(3);
+    let _b = fail_undo();
+    let text = run(&fx.opts()).expect_err("must fail").to_string();
+    assert!(text.contains("could not be undone"), "{text}");
+    assert!(text.contains("users/sample-user/preferences.md"), "{text}");
+}
+
+#[test]
+fn a_schema_file_of_version_0_does_not_block_the_migration() {
+    for clone in [true, false] {
+        let files: Vec<(&str, &str)> = FLAT
+            .iter()
+            .copied()
+            .chain([(SCHEMA_PATH, "version = 0\n")])
+            .collect();
+        let fx = if clone {
+            Fx::clone(&files)
+        } else {
+            Fx::plain(&files)
+        };
+        run(&fx.opts()).expect("a version 0 base should migrate");
+        assert_eq!(fx.text(SCHEMA_PATH), "version = 1\n");
+        assert!(fx.dir.join(IDENTITIES_PATH).exists());
+    }
+}
+
+#[test]
+fn a_kb_folder_with_more_than_the_version_0_schema_is_refused() {
+    let fx = Fx::clone(&[
+        ("preferences.md", "x\n"),
+        (SCHEMA_PATH, "version = 0\n"),
+        (".kb/other.toml", "a = 1\n"),
+    ]);
+    assert_eq!(
+        refused(&fx, &fx.opts()),
+        Refusal::TargetExists(".kb".to_owned())
+    );
+    let fx = Fx::clone(&[("preferences.md", "x\n"), (".kb/schema.toml/inside", "x\n")]);
+    assert!(matches!(
+        run(&fx.opts()),
+        Err(Refusal::TargetExists(_) | Refusal::SchemaUnreadable | Refusal::Io(_))
+    ));
+}
+
+#[test]
+fn a_folder_inside_another_repository_is_refused() {
+    let parent = Fx::plain(&[("README.md", "# Outer\n")]);
+    parent.git(&["init", "-q"]);
+    parent.commit_all();
+    for (p, c) in FLAT {
+        parent.put(&format!("notes/{p}"), c);
+    }
+    parent.commit_all();
+    let mut opts = parent.opts();
+    opts.folder = parent.dir.join("notes");
+    let r = refused(&parent, &opts);
+    let text = r.to_string();
+    assert!(text.contains("top level"), "{text}");
+    assert!(text.contains("notes repository itself"), "{text}");
+    // The same folder with a dirty parent is refused the same way.
+    parent.put("README.md", "# Outer\n\nchanged\n");
+    let r = refused(&parent, &opts);
+    assert!(r.to_string().contains("top level"));
+}
+
+/// Makes `link` point at the folder `target`: a junction on Windows, which
+/// needs no special right, and a symbolic link elsewhere.
+fn link_folder(target: &Path, link: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link).is_ok()
+    }
+}
+
+fn outside_folder(fx: &Fx) -> PathBuf {
+    let out = fx.dir.with_file_name(format!(
+        "{}-outside",
+        fx.dir.file_name().unwrap().to_string_lossy()
+    ));
+    let _ = fs::remove_dir_all(&out);
+    fs::create_dir_all(&out).unwrap();
+    out
+}
+
+#[test]
+fn refuses_a_users_folder_that_is_a_link() {
+    let fx = Fx::plain(FLAT);
+    let out = outside_folder(&fx);
+    assert!(link_folder(&out, &fx.dir.join("users")));
+    let r = run(&fx.opts()).expect_err("a users link must be refused");
+    assert_eq!(r, Refusal::WrongKind("users".to_owned()));
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 0, "wrote outside");
+    assert!(fx.dir.join("preferences.md").exists());
+    let _ = fs::remove_dir(fx.dir.join("users"));
+    let _ = fs::remove_dir_all(&out);
+}
+
+#[test]
+fn refuses_a_person_folder_or_a_kb_folder_that_is_a_link() {
+    let fx = Fx::plain(FLAT);
+    let out = outside_folder(&fx);
+    fs::create_dir_all(fx.dir.join("users")).unwrap();
+    assert!(link_folder(&out, &fx.dir.join("users/sample-user")));
+    let r = run(&fx.opts()).expect_err("a person folder link must be refused");
+    assert_eq!(r, Refusal::WrongKind("users/sample-user".to_owned()));
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 0, "wrote outside");
+    let _ = fs::remove_dir(fx.dir.join("users/sample-user"));
+    let fx = Fx::plain(FLAT);
+    assert!(link_folder(&out, &fx.dir.join(".kb")));
+    let r = run(&fx.opts()).expect_err("a .kb link must be refused");
+    assert_eq!(r, Refusal::WrongKind(".kb".to_owned()));
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 0, "wrote outside");
+    let _ = fs::remove_dir(fx.dir.join(".kb"));
+    let _ = fs::remove_dir_all(&out);
+}
+
+#[test]
+fn refuses_a_personal_folder_that_is_a_link() {
+    let fx = Fx::plain(&[("preferences.md", "x\n")]);
+    let out = outside_folder(&fx);
+    fs::write(out.join("secret.md"), "x\n").unwrap();
+    assert!(link_folder(&out, &fx.dir.join("personal")));
+    let r = run(&fx.opts()).expect_err("a personal link must be refused");
+    assert_eq!(r, Refusal::WrongKind("personal".to_owned()));
+    assert!(out.join("secret.md").exists());
+    let _ = fs::remove_dir(fx.dir.join("personal"));
+    let _ = fs::remove_dir_all(&out);
+}
+
+#[test]
+fn refuses_a_personal_folder_that_is_a_file() {
+    let fx = Fx::clone(&[("personal", "a file, not a folder\n")]);
+    assert_eq!(
+        refused(&fx, &fx.opts()),
+        Refusal::WrongKind("personal".to_owned())
+    );
+}
+
+#[test]
+fn a_moved_personal_folder_gets_a_sensitive_marker() {
+    let fx = Fx::clone(FLAT);
+    let mut dry = fx.opts();
+    dry.dry_run = true;
+    let listed = run(&dry).expect("dry run");
+    assert!(
+        listed.contains(&Action::Create {
+            path: "users/sample-user/personal/.sensitive".to_owned()
+        }),
+        "{listed:?}"
+    );
+    run(&fx.opts()).expect("migration");
+    assert!(fx.dir.join("users/sample-user/personal/.sensitive").is_file());
+}
+
+#[test]
+fn a_base_without_personal_gets_no_marker_and_an_existing_marker_stays() {
+    let fx = Fx::clone(&[("preferences.md", "x\n")]);
+    let listed = run(&fx.opts()).expect("migration");
+    assert!(!listed.iter().any(|a| matches!(a, Action::Create { path } if path.ends_with(".sensitive"))));
+    assert!(!fx.dir.join("users/sample-user/personal").exists());
+    let fx = Fx::clone(&[("personal/a.md", "x\n"), ("personal/.sensitive", "keep\n")]);
+    let listed = run(&fx.opts()).expect("migration");
+    assert!(!listed.iter().any(|a| matches!(a, Action::Create { path } if path.ends_with(".sensitive"))));
+    assert_eq!(fx.text("users/sample-user/personal/.sensitive"), "keep\n");
+}
+
+#[test]
+fn a_dry_run_leaves_the_git_index_alone() {
+    let fx = Fx::clone(FLAT);
+    // Make every stat entry stale: same bytes, new modified time. A plain
+    // `git status` would refresh and rewrite the index.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    for (p, c) in FLAT {
+        fx.put(p, c);
+    }
+    let index = fx.dir.join(".git/index");
+    let bytes = fs::read(&index).unwrap();
+    let mtime = fs::metadata(&index).unwrap().modified().unwrap();
+    let mut opts = fx.opts();
+    opts.dry_run = true;
+    run(&opts).expect("dry run");
+    assert_eq!(bytes, fs::read(&index).unwrap(), "the index changed");
+    assert_eq!(
+        mtime,
+        fs::metadata(&index).unwrap().modified().unwrap(),
+        "the index was rewritten"
+    );
+}
+
 // ------------------------------------------------------------ small parts
 
 #[test]
