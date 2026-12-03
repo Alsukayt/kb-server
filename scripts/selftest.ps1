@@ -1,0 +1,229 @@
+# Self test for the check scripts. Each scenario builds a broken copy of the
+# repository in a temporary folder, runs the real script there and asserts the
+# expected outcome. The real files are never edited. Prints one PASS or FAIL
+# line per scenario and a total. Exits 1 on any FAIL.
+$ErrorActionPreference = 'Continue'
+$env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
+$root = Split-Path -Parent $PSScriptRoot
+New-Item -ItemType Directory -Force "$root\target\selftest" | Out-Null
+$env:CARGO_TARGET_DIR = "$root\target\selftest"
+$work = Join-Path ([System.IO.Path]::GetTempPath()) ("kbselftest" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force $work | Out-Null
+$script:pass = 0
+$script:failn = 0
+$script:out = ''
+$script:code = 0
+$utf8 = New-Object System.Text.UTF8Encoding $false
+$em = [string][char]0x2014
+$emoji = [char]::ConvertFromUtf32(0x1F600)
+
+function Write-Text([string]$path, [string]$text) {
+    [System.IO.File]::WriteAllText($path, $text, $utf8)
+}
+function Add-Text([string]$path, [string]$text) {
+    [System.IO.File]::AppendAllText($path, $text, $utf8)
+}
+function New-Copy([string]$name) {
+    $d = Join-Path $work $name
+    New-Item -ItemType Directory -Force $d | Out-Null
+    Push-Location $root
+    $files = git ls-files --cached --others --exclude-standard
+    Pop-Location
+    foreach ($f in $files) {
+        $src = Join-Path $root $f
+        if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { continue }
+        $dst = Join-Path $d $f
+        New-Item -ItemType Directory -Force (Split-Path -Parent $dst) | Out-Null
+        Copy-Item -LiteralPath $src -Destination $dst
+    }
+    Push-Location $d
+    git init -q 2>&1 | Out-Null
+    Pop-Location
+    return $d
+}
+function Get-Fake([string]$name) {
+    $p = Join-Path $work "fake\$name"
+    New-Item -ItemType Directory -Force "$p\src" | Out-Null
+    Write-Text "$p\Cargo.toml" "[package]`nname = `"$name`"`nversion = `"0.0.1`"`nedition = `"2024`"`n"
+    Write-Text "$p\src\lib.rs" ''
+    return ($p -replace '\\', '/')
+}
+function Invoke-Script([string]$d, [string]$script) {
+    Push-Location $d
+    $script:out = (& powershell -NoProfile -ExecutionPolicy Bypass -File "scripts\$script" 2>&1 | ForEach-Object { "$_" }) -join "`n"
+    $script:code = $LASTEXITCODE
+    Pop-Location
+}
+function Test-Case([string]$name, [bool]$ok) {
+    if ($ok) { Write-Output "PASS $name"; $script:pass++ } else { Write-Output "FAIL $name"; $script:failn++ }
+}
+function Test-FailedWith([string]$text) { return ($script:code -ne 0 -and $script:out.Contains($text)) }
+function Test-OkWith([string]$text) { return ($script:code -eq 0 -and $script:out.Contains($text)) }
+
+try {
+    # Core dependency scenarios.
+    $wb = Get-Fake 'wasm-bindgen'; $tk = Get-Fake 'tokio'; $rq = Get-Fake 'reqwest'
+    $swb = Get-Fake 'serde-wasm-bindgen'; $sd = Get-Fake 'serde'; $sh = Get-Fake 'sha2'; $ag = Get-Fake 'aes-gcm'
+
+    $d = New-Copy 'deps-target'
+    Add-Text "$d\src\core\Cargo.toml" "`n[target.'cfg(target_arch = `"wasm32`")'.dependencies.wasm-bindgen]`npath = `"$wb`"`n"
+    Invoke-Script $d 'core-deps.ps1'
+    Test-Case 'core deps: target specific dependency fails' (Test-FailedWith 'wasm-bindgen')
+
+    $d = New-Copy 'deps-optional'
+    Add-Text "$d\src\core\Cargo.toml" "`n[dependencies.tokio]`npath = `"$tk`"`noptional = true`n"
+    Invoke-Script $d 'core-deps.ps1'
+    Test-Case 'core deps: optional dependency fails' (Test-FailedWith 'tokio')
+
+    $d = New-Copy 'deps-build'
+    Add-Text "$d\src\core\Cargo.toml" "`n[build-dependencies.reqwest]`npath = `"$rq`"`n"
+    Write-Text "$d\src\core\build.rs" "fn main() {}`n"
+    Invoke-Script $d 'core-deps.ps1'
+    Test-Case 'core deps: build dependency fails' (Test-FailedWith 'reqwest')
+
+    $d = New-Copy 'deps-substring'
+    Add-Text "$d\src\core\Cargo.toml" "`n[dependencies.serde-wasm-bindgen]`npath = `"$swb`"`n"
+    Invoke-Script $d 'core-deps.ps1'
+    Test-Case 'core deps: banned word inside a name fails' (Test-FailedWith 'serde-wasm-bindgen')
+
+    $d = New-Copy 'deps-allowed'
+    Add-Text "$d\src\core\Cargo.toml" "`n[dependencies.serde]`npath = `"$sd`"`n[dependencies.sha2]`npath = `"$sh`"`n[dependencies.aes-gcm]`npath = `"$ag`"`n"
+    Invoke-Script $d 'core-deps.ps1'
+    Test-Case 'core deps: serde, sha2 and aes-gcm are allowed' (Test-OkWith 'no platform')
+
+    $d = New-Copy 'deps-member'
+    New-Item -ItemType Directory -Force "$d\src\extra\src" | Out-Null
+    Write-Text "$d\src\extra\Cargo.toml" "[package]`nname = `"kb-wasm-util`"`nversion = `"0.0.1`"`nedition = `"2024`"`n"
+    Write-Text "$d\src\extra\src\lib.rs" ''
+    $rootToml = [System.IO.File]::ReadAllText("$d\Cargo.toml").Replace('"src/core",', "`"src/core`",`n    `"src/extra`",")
+    Write-Text "$d\Cargo.toml" $rootToml
+    Add-Text "$d\src\core\Cargo.toml" "`n[dependencies.kb-wasm-util]`npath = `"../extra`"`n"
+    Invoke-Script $d 'core-deps.ps1'
+    Test-Case 'core deps: a workspace crate is never banned' (Test-OkWith 'no platform')
+
+    $d = New-Copy 'deps-clean'
+    Invoke-Script $d 'core-deps.ps1'
+    Test-Case 'core deps: the clean tree passes' (Test-OkWith 'no platform')
+
+    # Guard harness scenarios, all on one copy with a feature g in kb-core.
+    $g = New-Copy 'guards'
+    Write-Text "$g\src\core\Cargo.toml" @'
+[package]
+name = "kb-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+g = []
+
+[dependencies]
+
+[lints]
+workspace = true
+'@
+    Write-Text "$g\src\core\src\lib.rs" @'
+//! Self test crate.
+#[cfg(test)]
+mod other {
+    #[test]
+    fn my_guard() {
+        assert!(!cfg!(feature = "g"));
+    }
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn real_guard() {
+        assert!(!cfg!(feature = "g"));
+    }
+    #[test]
+    fn noop() {}
+}
+'@
+    function Invoke-Guards([string]$content) {
+        Write-Text "$g\scripts\guards.txt" $content
+        Invoke-Script $g 'remove-guards.ps1'
+    }
+    Invoke-Guards ''
+    Test-Case 'guards: an empty file fails' (Test-FailedWith 'NO GUARDS')
+    Invoke-Guards "# only a comment`n`n# another`n"
+    Test-Case 'guards: only comments fails' (Test-FailedWith 'NO GUARDS')
+    Invoke-Guards "# c`nallow-empty`n"
+    Test-Case 'guards: allow-empty alone passes' (Test-OkWith '0 guards')
+    Invoke-Guards "allow-empty`nkb-core g real_guard`n"
+    Test-Case 'guards: allow-empty with a guard still runs it' (Test-OkWith 'noticed: kb-core g (real_guard)')
+    Invoke-Guards "allow-empty`nkb-core g noop`n"
+    Test-Case 'guards: allow-empty with an unnoticed guard fails' (Test-FailedWith 'NOT NOTICED')
+    Invoke-Guards 'kb-core g noop'
+    Test-Case 'guards: last line without newline is checked' (Test-FailedWith 'NOT NOTICED')
+    Invoke-Guards 'kb-core g real_guard'
+    Test-Case 'guards: last line without newline can be noticed' (Test-OkWith 'noticed')
+    Invoke-Guards "kb-core g`n"
+    Test-Case 'guards: a line with two fields fails' (Test-FailedWith 'BAD LINE')
+    Invoke-Guards "kb-core g guard`n"
+    Test-Case 'guards: guard does not match other::my_guard' (Test-FailedWith 'NOT NOTICED')
+    Invoke-Guards "kb-core g my_guard`n"
+    Test-Case 'guards: a module prefixed test is noticed' (Test-OkWith 'noticed')
+    Invoke-Guards "kb-core g real_guard`r`n"
+    Test-Case 'guards: a CRLF line is read' (Test-OkWith 'noticed')
+
+    # Docs style scenarios.
+    $d = New-Copy 'style-rs'
+    Add-Text "$d\src\core\src\lib.rs" "// a $em b`n"
+    Invoke-Script $d 'docs-style.ps1'
+    Test-Case 'docs style: an em dash in a .rs file fails' (Test-FailedWith 'lib.rs')
+    $d = New-Copy 'style-emoji'
+    Add-Text "$d\README.md" "hello $emoji`n"
+    Invoke-Script $d 'docs-style.ps1'
+    Test-Case 'docs style: an emoji in a .md file fails' (Test-FailedWith 'README.md')
+    $d = New-Copy 'style-yml'
+    Add-Text "$d\.github\workflows\ci.yml" "# a $em b`n"
+    Invoke-Script $d 'docs-style.ps1'
+    Test-Case 'docs style: an em dash in a .yml file fails' (Test-FailedWith 'ci.yml')
+    $d = New-Copy 'style-clean'
+    Invoke-Script $d 'docs-style.ps1'
+    Test-Case 'docs style: the clean tree passes' (Test-OkWith 'docs style ok')
+
+    # check.ps1 step handling: dot source the step library and run steps.
+    $lib = Join-Path $root 'scripts\step-lib.ps1'
+    $stepOk = $false; $stepLeak = $false; $stepThrow = $false
+    if (Test-Path -LiteralPath $lib) {
+        $sd2 = Join-Path $work 'steps'; New-Item -ItemType Directory -Force $sd2 | Out-Null
+        Write-Text "$sd2\boom.ps1" "cargo --version | Out-Null`nthrow 'boom'`n"
+        Write-Text "$sd2\leak.ps1" "Write-Output 'fine'`n"
+        $log = Join-Path $sd2 'step.log'
+        $res = & powershell -NoProfile -ExecutionPolicy Bypass -Command @"
+. '$lib'
+Initialize-Steps '$log'
+Invoke-Step 'boom' { & '$sd2\boom.ps1' }
+cmd /c exit 3
+Invoke-Step 'leak' { & '$sd2\leak.ps1' }
+Invoke-Step 'native' { cmd /c exit 2 }
+Write-Output "FAILCOUNT=`$(`$global:KbStepFail)"
+"@ 2>&1 | ForEach-Object { "$_" }
+        $txt = $res -join "`n"
+        $stepThrow = $txt.Contains('FAIL boom')
+        $stepLeak = $txt.Contains('PASS leak')
+        $stepOk = $txt.Contains('FAIL native') -and $txt.Contains('FAILCOUNT=2')
+    }
+    Test-Case 'check.ps1: a step that throws after a native success is FAIL' $stepThrow
+    Test-Case 'check.ps1: a stale exit code does not fail a later step' $stepLeak
+    Test-Case 'check.ps1: a non zero native exit is FAIL and counted' $stepOk
+
+    # Repository settings read from the real files.
+    $attr = [System.IO.File]::ReadAllText("$root\.gitattributes")
+    Test-Case '.gitattributes pins guards.txt to LF' ($attr -match '(?m)^scripts/guards\.txt text eol=lf\s*$')
+    $ci = [System.IO.File]::ReadAllText("$root\.github\workflows\ci.yml")
+    Test-Case 'ci: checkout does not persist credentials' $ci.Contains('persist-credentials: false')
+    Test-Case 'ci: job has a timeout of 30 minutes' $ci.Contains('timeout-minutes: 30')
+    Test-Case 'ci: runs on push to main and on pull_request only' ($ci -match '(?s)push:\s*\r?\n\s+branches:\s*\[?\s*main\s*\]?\s*\r?\n\s+pull_request:')
+    $gt = [System.IO.File]::ReadAllText("$root\scripts\guards.txt")
+    Test-Case 'guards.txt holds allow-empty' ($gt -match '(?m)^allow-empty\s*$')
+}
+finally {
+    Remove-Item -Recurse -Force -LiteralPath $work -ErrorAction SilentlyContinue
+}
+Write-Output "self test: $($script:pass) passed, $($script:failn) failed"
+if ($script:failn -ne 0) { exit 1 }
