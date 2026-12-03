@@ -726,6 +726,7 @@ fn absolute_section_reading() {
                 },
             ],
             left_out_lines: 0,
+            unreadable: Vec::new(),
         }
     );
 }
@@ -1792,10 +1793,12 @@ fn error_without_head_carries_empty_absolute_rules() {
             ToolError::Storage(HEAD_FAILURE),
         ),
         ("kb_router", json!({}), ToolError::Storage(HEAD_FAILURE)),
+        // The write tools read the rules at the head before writing, so
+        // the head failure comes from that read (review of slice 3c).
         (
             "kb_write",
             valid_args("kb_write", ""),
-            ToolError::Write(WriteError::Storage(HEAD_FAILURE)),
+            ToolError::Storage(HEAD_FAILURE),
         ),
     ] {
         let f = failed(call(&s, &writer(), tool, args));

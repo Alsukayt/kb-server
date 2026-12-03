@@ -18,6 +18,14 @@
 //! at the head. kb_status is the exception: it returns no note content at
 //! all, so neither its result nor its errors carry rules.
 //!
+//! Unreadable rules: when rules/org.md exists but is a link or a
+//! submodule, the read tools still answer and report it under
+//! `unreadable`, but the four write tools refuse before any storage write,
+//! so nothing is written while the organization rules cannot be shown. A
+//! rule file that fails to read for any other reason fails every tool that
+//! needs it, writes included, again before anything is written. The
+//! caller's own preferences.md being a link is only reported.
+//!
 //! Protected paths: the write tools refuse anything under `rules/` and
 //! anything under another person's `users/<folder>/`, before any storage
 //! call, so the answer never says whether the file exists. See
@@ -383,6 +391,9 @@ pub enum ToolError {
     /// A write tool named a path under `rules/` or under another person's
     /// folder. The same answer whether the file exists or not.
     Protected,
+    /// A write tool was called while the organization's rule file exists
+    /// but cannot be read as a file.
+    OrgRulesUnreadable,
     /// A write was refused or failed.
     Write(WriteError),
     /// The storage failed.
@@ -400,6 +411,9 @@ impl fmt::Display for ToolError {
             ToolError::Protected => f.write_str(
                 "this path cannot be changed through the server: rules/ and other people's folders under users/ are changed in git",
             ),
+            ToolError::OrgRulesUnreadable => {
+                f.write_str("the organization rules cannot be read, so writes are refused")
+            }
             ToolError::Write(e) => write!(f, "{e}"),
             ToolError::Storage(e) => write!(f, "{e}"),
         }
@@ -600,6 +614,7 @@ async fn run<S: Storage>(
         "kb_read" => read(store, caller, args).await,
         "kb_append" => {
             refuse_protected(caller, args.text("path"))?;
+            refuse_unreadable_org(store, caller).await?;
             let req = AppendRequest {
                 path: args.text("path"),
                 heading: args.text("heading"),
@@ -610,6 +625,7 @@ async fn run<S: Storage>(
         }
         "kb_edit" => {
             refuse_protected(caller, args.text("path"))?;
+            refuse_unreadable_org(store, caller).await?;
             let req = EditRequest {
                 path: args.text("path"),
                 expect_sha: args.text("expect_sha"),
@@ -621,6 +637,7 @@ async fn run<S: Storage>(
         }
         "kb_write" => {
             refuse_protected(caller, args.text("path"))?;
+            refuse_unreadable_org(store, caller).await?;
             let req = WriteRequest {
                 path: args.text("path"),
                 content: args.text("content"),
@@ -640,6 +657,7 @@ async fn run<S: Storage>(
             {
                 return Err(ToolError::Protected);
             }
+            refuse_unreadable_org(store, caller).await?;
             let req = MoveRequest {
                 from: args.text("from"),
                 to: args.text("to"),
@@ -659,6 +677,21 @@ fn refuse_protected(caller: &Caller, path: &str) -> Result<(), ToolError> {
     } else {
         Err(ToolError::Protected)
     }
+}
+
+/// Refuses a write while the organization's rule file exists but cannot be
+/// read as a file. It reads the rules at the head, so a rule file that fails
+/// to read for any other reason fails the write too. Both happen before any
+/// storage write.
+async fn refuse_unreadable_org<S: Storage>(store: &S, caller: &Caller) -> Result<(), ToolError> {
+    if cfg!(feature = "break_writes_org_unreadable") {
+        return Ok(());
+    }
+    let head = store.head().await?;
+    if Rules::read(store, &head, caller).await?.org_unreadable() {
+        return Err(ToolError::OrgRulesUnreadable);
+    }
+    Ok(())
 }
 
 /// Puts the full rules block into a success response.

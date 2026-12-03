@@ -5,7 +5,10 @@
 //! caller's `users/<folder>/preferences.md`. A file that does not exist is
 //! skipped without a word. One that is a link or a submodule is not read: the
 //! full block lists it under `unreadable` with its path and a fixed reason,
-//! never content. The full block names each file and keeps the
+//! never content, and so do the short absolute rules on an error. Any other
+//! failure to read a rule file fails the read of the rules. The write tools
+//! refuse while the organization file is unreadable; see
+//! [`Rules::org_unreadable`]. The full block names each file and keeps the
 //! order, under one fixed sentence ([`PRECEDENCE`]) saying that a personal
 //! rule never overrides an organization rule.
 //!
@@ -126,10 +129,25 @@ impl Rules {
                         reason: NOT_A_FILE,
                     });
                 }
+                Err(_) if cfg!(feature = "break_rules_swallow") => {
+                    unreadable.push(UnreadableRule {
+                        path,
+                        reason: NOT_A_FILE,
+                    });
+                }
                 Err(e) => return Err(e),
             }
         }
         Ok(Self { files, unreadable })
+    }
+
+    /// True when the organization's rule file exists but cannot be read as
+    /// a file. The write tools refuse then. The caller's own preferences
+    /// being unreadable is only reported.
+    pub fn org_unreadable(&self) -> bool {
+        self.unreadable
+            .iter()
+            .any(|u| u.path == ORG_RULES || cfg!(feature = "break_writes_unreadable_any"))
     }
 
     /// The full block as JSON: the fixed sentence, then each file whole.
@@ -141,18 +159,7 @@ impl Rules {
             .collect();
         let mut v = json!({ "precedence": PRECEDENCE, "files": files });
         if !self.unreadable.is_empty() {
-            let missing: Vec<Value> = self
-                .unreadable
-                .iter()
-                .map(|u| {
-                    if cfg!(feature = "break_rules_reason") {
-                        json!({ "path": u.path, "missing": true })
-                    } else {
-                        json!({ "path": u.path, "missing": true, "reason": u.reason })
-                    }
-                })
-                .collect();
-            v["unreadable"] = Value::Array(missing);
+            v["unreadable"] = unreadable_json(&self.unreadable);
         }
         v
     }
@@ -160,6 +167,9 @@ impl Rules {
     /// The short absolute rules of these files.
     pub fn absolute(&self) -> AbsoluteRules {
         let mut out = AbsoluteRules::default();
+        if !cfg!(feature = "break_absolute_unreadable") {
+            out.unreadable.clone_from(&self.unreadable);
+        }
         let mut used = 0;
         for file in &self.files {
             if cfg!(feature = "break_error_short_rules") {
@@ -192,6 +202,22 @@ impl Rules {
         }
         out
     }
+}
+
+/// The unreadable rule files as JSON: path, `missing` and the fixed
+/// reason, never content.
+fn unreadable_json(list: &[UnreadableRule]) -> Value {
+    let missing: Vec<Value> = list
+        .iter()
+        .map(|u| {
+            if cfg!(feature = "break_rules_reason") {
+                json!({ "path": u.path, "missing": true })
+            } else {
+                json!({ "path": u.path, "missing": true, "reason": u.reason })
+            }
+        })
+        .collect();
+    Value::Array(missing)
 }
 
 /// True when an ATX heading line opens an absolute rules section. See the
@@ -256,6 +282,9 @@ pub struct AbsoluteRules {
     pub files: Vec<RuleText>,
     /// Lines left out because the cap was reached.
     pub left_out_lines: usize,
+    /// Rule files that exist but are a link or a submodule, as in
+    /// [`Rules::unreadable`].
+    pub unreadable: Vec<UnreadableRule>,
 }
 
 impl AbsoluteRules {
@@ -266,6 +295,10 @@ impl AbsoluteRules {
             .iter()
             .map(|f| json!({ "path": f.path, "rules": f.text }))
             .collect();
-        json!({ "files": files, "left_out_lines": self.left_out_lines })
+        let mut v = json!({ "files": files, "left_out_lines": self.left_out_lines });
+        if !self.unreadable.is_empty() {
+            v["unreadable"] = unreadable_json(&self.unreadable);
+        }
+        v
     }
 }
