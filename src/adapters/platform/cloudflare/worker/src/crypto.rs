@@ -139,7 +139,9 @@ impl Cipher for WebCipher {
             let c = crypto()?;
             let f: Function = get(&c, "getRandomValues")?.dyn_into().map_err(|_| FAILED)?;
             f.call1(&c, &arr).map_err(|_| FAILED)?;
-            arr.copy_to(chunk);
+            if !cfg!(feature = "break_webcrypto_random") {
+                arr.copy_to(chunk);
+            }
         }
         Ok(())
     }

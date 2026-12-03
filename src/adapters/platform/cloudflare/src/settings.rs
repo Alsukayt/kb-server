@@ -54,8 +54,12 @@ pub const KB_MASTER_KEY_BACKUP_SHA256: &str = "KB_MASTER_KEY_BACKUP_SHA256";
 /// The encrypted folders: folder paths separated by commas, for example
 /// `users/sample-user/personal`. Optional: unset or empty, no folder is
 /// encrypted (encryption is off by default). Each listed folder needs its
-/// `.sensitive` marker in git. Set it as a secret or a variable of the
-/// Worker, never in the repository's wrangler.toml.
+/// `.sensitive` marker in git. A secret only (wrangler secret put), never
+/// a variable and never in the repository's wrangler.toml: the list names
+/// the private folders. The Worker cannot enforce this: a secret and a
+/// `[vars]` value reach it as the same plain string (workers-rs reads both
+/// the same way), so only the test of wrangler.toml
+/// (`master_key_is_not_a_required_secret`) and docs/SETUP.md hold it.
 pub const KB_ENCRYPTED_FOLDERS: &str = "KB_ENCRYPTED_FOLDERS";
 
 /// Local only: `on` makes the cipher self test fail, so the scripted

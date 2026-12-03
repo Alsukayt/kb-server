@@ -26,6 +26,11 @@
 //!   the files encrypted under the old one.
 //! - Any write into a listed folder whose marker is missing: a deleted
 //!   marker never turns writes plain.
+//! - Any write into a listed folder whose marker is empty while an
+//!   encrypted file below it has no key on its path: an emptied marker
+//!   never gets a new key that would orphan the old files. Before a first
+//!   key the server looks below the folder at most [`SCAN_LIMIT`] times
+//!   and refuses beyond that.
 //! - Any write into a folder that is not listed but whose marker holds a
 //!   key: it is never written plain and never given a new key.
 //!
@@ -55,7 +60,7 @@
 use crate::crypto::{Cipher, CryptoError, DataKey, KEY_BYTES, KeyId, MasterKey, NONCE_BYTES};
 use crate::seal::{self, FileForm, Marker, SealedFile, WrappedKey};
 use crate::storage::BlobSha;
-use crate::storage::{Change, CommitId, Entry, FileAtCommit, Storage, StorageError};
+use crate::storage::{Change, CommitId, Entry, EntryKind, FileAtCommit, Storage, StorageError};
 use std::collections::HashMap;
 use std::fmt;
 
@@ -608,6 +613,10 @@ enum Policy {
         folder: String,
         /// Its marker.
         marker: Marker,
+        /// The keys held by markers above the listed folder: files below
+        /// it sealed with one of these stay readable whatever its marker
+        /// holds.
+        outer: Vec<KeyId>,
     },
     /// Every change in the folder is refused with this error.
     Refused(EncryptionError),
@@ -649,6 +658,14 @@ fn policy(folders: &EncryptedFolders, folder: &str, markers: &PathMarkers) -> Po
         Some((f, m)) => Policy::Encrypted {
             folder: f.clone(),
             marker: m.clone(),
+            outer: markers
+                .iter()
+                .filter(|(above, _)| above.len() < listed.len())
+                .filter_map(|(_, m)| match m {
+                    Marker::Keyed(w) => Some(w.key),
+                    _ => None,
+                })
+                .collect(),
         },
         None if cfg!(feature = "break_listed_marker_missing") => Policy::Plain,
         None => Policy::Refused(EncryptionError::MarkerMissing),
@@ -723,12 +740,79 @@ impl<S: Storage, C: Cipher> EncryptingStore<S, C> {
         Ok(open_text(&self.cipher, path, &key, f).await?)
     }
 
+    /// Refuses a first key for the listed folder `listed`, whose marker is
+    /// empty, while a file below it is encrypted with a key that no marker
+    /// on its path holds, or only starts like an encrypted file. Such a
+    /// marker was emptied in git; a new key would leave those files
+    /// unreadable. Markers above `listed` hold `outer`; markers nested
+    /// below it are read on the way. Only notes (`.md`) are read. It looks
+    /// at most [`SCAN_LIMIT`] times (a listing or a read each) and refuses
+    /// beyond that.
+    async fn refuse_orphans(
+        &self,
+        at: &CommitId,
+        listed: &str,
+        outer: &[KeyId],
+    ) -> Result<(), StorageError> {
+        if cfg!(feature = "break_marker_emptied") {
+            return Ok(());
+        }
+        let mut looks = 0usize;
+        let mut look = || {
+            looks += 1;
+            if looks > SCAN_LIMIT && !cfg!(feature = "break_marker_scan_limit") {
+                return Err(StorageError::from(EncryptionError::ScanLimit));
+            }
+            Ok(())
+        };
+        let mut pending: Vec<(String, Vec<KeyId>)> = vec![(listed.to_owned(), outer.to_vec())];
+        while let Some((folder, mut keys)) = pending.pop() {
+            look()?;
+            let entries = self.inner.list(at, &folder).await?;
+            let nested = folder != listed
+                && entries
+                    .iter()
+                    .any(|e| e.kind == EntryKind::File && e.name == seal::MARKER);
+            if nested {
+                look()?;
+                if let Some(f) = self.inner.read(at, &seal::marker_path(&folder)).await?
+                    && let Marker::Keyed(w) = seal::parse_marker(&f.content)
+                {
+                    keys.push(w.key);
+                }
+            }
+            for e in &entries {
+                let path = format!("{folder}/{}", e.name);
+                match e.kind {
+                    EntryKind::Folder => pending.push((path, keys.clone())),
+                    EntryKind::File if e.name.ends_with(".md") => {
+                        look()?;
+                        let Some(f) = self.inner.read(at, &path).await? else {
+                            continue;
+                        };
+                        match seal::parse_file(&f.content) {
+                            FileForm::Plain => {}
+                            FileForm::Sealed(s) if keys.contains(&s.key) => {}
+                            _ => return Err(EncryptionError::MarkerEmptied.into()),
+                        }
+                    }
+                    EntryKind::File => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The data key of the governing marker for a write, creating one for
-    /// an empty marker. A new key comes with the marker's new text.
+    /// an empty marker. A new key comes with the marker's new text. An
+    /// empty marker gets a key only when no encrypted file below it would
+    /// be left without its key ([`Self::refuse_orphans`]).
     async fn write_key(
         &self,
+        at: &CommitId,
         folder: &str,
         marker: &Marker,
+        outer: &[KeyId],
     ) -> Result<(KeyId, DataKey, Option<String>), StorageError> {
         let master = self.keys.may_write()?;
         let existing = match marker {
@@ -740,7 +824,10 @@ impl<S: Storage, C: Cipher> EncryptingStore<S, C> {
                     Err(e) => return Err(e.into()),
                 }
             }
-            Marker::Empty => None,
+            Marker::Empty => {
+                self.refuse_orphans(at, folder, outer).await?;
+                None
+            }
         };
         if let Some((id, key)) = existing {
             return Ok((id, key, None));
@@ -848,7 +935,11 @@ impl<S: Storage, C: Cipher> Storage for EncryptingStore<S, C> {
                 out.push(c.clone());
                 continue;
             };
-            let Some(Policy::Encrypted { folder, marker }) = policies.get(seal::folder_of(path))
+            let Some(Policy::Encrypted {
+                folder,
+                marker,
+                outer,
+            }) = policies.get(seal::folder_of(path))
             else {
                 out.push(c.clone());
                 continue;
@@ -858,7 +949,7 @@ impl<S: Storage, C: Cipher> Storage for EncryptingStore<S, C> {
                 continue;
             }
             if !keys.contains_key(folder) {
-                let (id, key, new_marker) = self.write_key(folder, marker).await?;
+                let (id, key, new_marker) = self.write_key(parent, folder, marker, outer).await?;
                 if let Some(text) = new_marker {
                     markers.push(Change::Put {
                         path: seal::marker_path(folder),

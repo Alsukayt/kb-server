@@ -19,6 +19,10 @@ break_rotate_clean_tree = ["guard-removal"]
 break_rotate_upstream = ["guard-removal"]
 break_rotate_restore = ["guard-removal"]
 break_rotate_git_failure = ["guard-removal"]
+# The compile check that a release build holds no test only random source
+# (src/lib.rs, release_build_has_no_test_random). Only the check step
+# "kb-keys release build" sets it; any cargo test with it fails to compile.
+release-check = []
 
 [dependencies]
 # The formats and the pure Rust AES-256-GCM of the core.

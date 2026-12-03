@@ -7,9 +7,8 @@ use crate::commit::CommitContext;
 use crate::crypto::{DataKey, KeyId};
 use crate::crypto::{MasterKey, RustCipher};
 use crate::encrypted::{
-    Backup, EncryptedFolders, EncryptingStore, EncryptionError, KeyState, Rewrapped,
-    SCAN_LIMIT, WITHHELD_REASON, backup_digest, master_id, rewrap_marker, seal_text, unwrap_key,
-    wrap_key,
+    Backup, EncryptedFolders, EncryptingStore, EncryptionError, KeyState, Rewrapped, SCAN_LIMIT,
+    WITHHELD_REASON, backup_digest, master_id, rewrap_marker, seal_text, unwrap_key, wrap_key,
 };
 use crate::guard_suite::block_on;
 use crate::memory::MemoryStore;
@@ -1221,7 +1220,9 @@ fn empty_marker_over_plain_files_gets_its_first_key() {
 #[test]
 fn empty_marker_check_stops_at_its_limit() {
     // One listing and SCAN_LIMIT notes: one look more than the limit.
-    let names: Vec<String> = (0..SCAN_LIMIT).map(|n| format!("secret/n{n:02}.md")).collect();
+    let names: Vec<String> = (0..SCAN_LIMIT)
+        .map(|n| format!("secret/n{n:02}.md"))
+        .collect();
     let mut files: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "# Plain\n")).collect();
     files.push(("secret/.sensitive", ""));
     let s = wrap(memory(&files), confirmed(master(1)));

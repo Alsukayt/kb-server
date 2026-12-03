@@ -10,7 +10,7 @@ Invoke-Step 'clippy' { cargo clippy --workspace --all-targets -- -D warnings }
 Invoke-Step 'test' { cargo test --workspace }
 Invoke-Step 'wasm32 build' { cargo build --workspace --target wasm32-unknown-unknown }
 # A release build of kb-keys holds no test only random source (compile check in tools/kb-keys/src/lib.rs).
-Invoke-Step 'kb-keys release build' { cargo build -p kb-keys --release }
+Invoke-Step 'kb-keys release build' { cargo build -p kb-keys --release --features release-check }
 # The Worker crate has its own Cargo.lock and builds for wasm32 only (see its Cargo.toml).
 Invoke-Step 'worker fmt' { cargo fmt --manifest-path src/adapters/platform/cloudflare/worker/Cargo.toml --check; if ($LASTEXITCODE -eq 0) { cargo fmt --manifest-path src/adapters/platform/cloudflare/tools/wbg/Cargo.toml --check } }
 Invoke-Step 'worker clippy (wasm32)' { cargo clippy --locked --manifest-path src/adapters/platform/cloudflare/worker/Cargo.toml --target wasm32-unknown-unknown -- -D warnings }

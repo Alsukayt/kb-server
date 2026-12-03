@@ -32,7 +32,8 @@
 //! ```
 //!
 //! A marker that holds only blank lines and lines starting with `#` has no
-//! key yet; a leading byte order mark and CRLF endings are ignored. In a
+//! key yet; a leading byte order mark and CRLF endings are ignored, and a
+//! CR not followed by LF makes the marker unreadable. In a
 //! folder that is not listed, such an empty marker only allows personal
 //! data there (check 7). Any other text that is not exactly these four fields makes the
 //! marker unreadable, and the server then refuses every encrypted write and
@@ -189,6 +190,13 @@ pub fn parse_marker(text: &str) -> Marker {
     // An editor may add a UTF-8 byte order mark; CRLF endings are read by
     // lines() and trim().
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    // A lone CR is not a line break here: it would put a key line behind
+    // a comment, and a marker read as empty gets a new key. The rule of
+    // the encrypted file: every CR is followed by LF.
+    let lone_cr = text.matches('\r').count() != text.matches("\r\n").count();
+    if lone_cr && !cfg!(feature = "break_marker_lone_cr") {
+        return Marker::Unreadable;
+    }
     let lines: Vec<&str> = text
         .lines()
         .map(str::trim)

@@ -42,9 +42,13 @@ mod tests;
 /// tool must not hold `RustCipher::counter`, the deterministic random
 /// source for tests. When kb-core offers it, the inherent function wins
 /// over the trait's one below, its type does not fit, and the release
-/// build fails. Debug builds skip the check, because `cargo test` turns on
-/// kb-core's test-support feature for the whole workspace.
-#[cfg(not(debug_assertions))]
+/// build fails. It compiles only with this crate's feature release-check,
+/// which only the check step "kb-keys release build" of scripts/check.ps1
+/// and scripts/check.sh sets: `cargo build -p kb-keys --release --features
+/// release-check`. Any `cargo test`, release or not, turns on kb-core's
+/// test-support for the whole build and would fail here, so the check is
+/// never on by itself.
+#[cfg(feature = "release-check")]
 #[allow(dead_code)]
 fn release_build_has_no_test_random() {
     trait NoTestRandom {
@@ -309,6 +313,26 @@ fn check_clone(opts: &RotateOptions) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// True when the folder is in a git work tree. A `.git` at or above the
+/// folder means a clone: then git must answer, and a git that fails
+/// (missing, or a clone it calls dubious) refuses the rotation rather
+/// than skip the checks of [`check_clone`]. With no `.git` above, the
+/// folder is a plain copy and git is not needed.
+fn in_clone(opts: &RotateOptions) -> Result<bool, Refusal> {
+    let start =
+        fs::canonicalize(&opts.folder).map_err(|e| io_err("cannot open", &opts.folder, &e))?;
+    if !start.ancestors().any(|a| a.join(".git").exists()) {
+        return Ok(false);
+    }
+    match git(opts, &["rev-parse", "--is-inside-work-tree"]) {
+        Ok(out) if out == "true" => Ok(true),
+        Ok(_) => Err(Refusal::Git(
+            "git says the folder is not in a work tree".to_owned(),
+        )),
+        Err(e) => Err(Refusal::Git(e)),
+    }
+}
+
 /// Puts back the text each marker had before the rotation. Returns the
 /// markers that could not be put back.
 fn restore(originals: &[(PathBuf, String)]) -> Vec<String> {
@@ -332,7 +356,11 @@ pub fn rotate(cipher: &RustCipher, opts: &RotateOptions) -> Result<Rotation, Ref
     if opts.old == opts.new {
         return Err(Refusal::SameKey);
     }
-    let in_git = git(opts, &["rev-parse", "--is-inside-work-tree"]).as_deref() == Ok("true");
+    let in_git = if cfg!(feature = "break_rotate_git_failure") {
+        git(opts, &["rev-parse", "--is-inside-work-tree"]).as_deref() == Ok("true")
+    } else {
+        in_clone(opts)?
+    };
     if in_git {
         check_clone(opts)?;
     }
