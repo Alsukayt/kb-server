@@ -1,16 +1,31 @@
 //! GitHub storage adapter.
 //!
-//! Will implement the core's storage interface through the Git Data API:
-//! read the branch, read the parent commit, create a tree, create the commit,
-//! and move the branch with force set to false.
+//! [`GitHubStore`] implements kb-core's storage interface for one branch of
+//! one repository through the Git Data API: read the branch, read the
+//! parent commit, create a tree, create the commit, and move the branch
+//! with force set to false. See the module [`store`] for the order of the
+//! requests, the checks, and the one known limit.
+//!
+//! The crate sends nothing itself. Requests go through the [`Transport`]
+//! trait, which the platform adapter implements with its own fetch. So this
+//! crate has no HTTP library and builds for wasm32 and for the host.
 
-// The adapters will use the core. Keep the dependency declared from the start.
-use kb_core as _;
+// A break_ feature removes a guard. It compiles only in this crate's own
+// unit tests (`cargo test -p kb-storage-github --lib --features <feature>`),
+// never in a build, as in kb-core.
+#[cfg(all(feature = "guard-removal", not(test)))]
+compile_error!(
+    "a break_ feature removes a guard. It compiles only under cargo test --lib, for the guard removal harness only, never in a build."
+);
+
+mod base64;
+pub mod store;
+pub mod transport;
+
+pub use store::{API_VERSION, ConfigError, GitHubStore, MAX_FILE_BYTES, USER_AGENT};
+pub use transport::{API_BASE, Method, Request, Response, Transport, TransportError};
 
 #[cfg(test)]
-mod tests {
-    #[test]
-    fn scaffold_runs() {
-        assert_eq!(2 + 2, 4);
-    }
-}
+mod sim;
+#[cfg(test)]
+mod tests;
