@@ -2,32 +2,45 @@
 //!
 //! A finding names the kind and the position. It never quotes the match.
 
-use crate::notes::{Notes, is_router, re, skipped_as_archive, user_of};
+use std::io;
+use std::path::Path;
+
+use crate::notes::{Notes, Scanned, is_archive, is_router, re, scan, skipped_as_archive, user_of};
 use crate::report::{Level, Report};
 
 // ---------------------------------------------------------------- check 6
 
-/// Placeholder words. A value that holds one is an example, not a secret.
-const PLACEHOLDERS: &[&str] = &[
+/// Words that mark a placeholder. A value is a placeholder when it is one
+/// of these words, or when it is short and one of its words is one of
+/// these. A word is a run of letters and digits, so a real value that
+/// holds one of these inside a longer word is not a placeholder.
+const PLACEHOLDER_WORDS: &[&str] = &[
     "example",
     "changeme",
-    "change-me",
     "placeholder",
     "your",
-    "xxxx",
-    "****",
-    "....",
-    "<",
-    ">",
-    "${",
-    "{{",
     "dummy",
     "sample",
     "redacted",
     "todo",
-    "secret-here",
     "password",
+    "passwd",
+    "pass",
+    "secret",
+    "here",
+    "fake",
+    "none",
+    "null",
+    "hidden",
+    "masked",
 ];
+
+/// A value up to this many characters is short: one placeholder word in
+/// it is enough to make it a placeholder.
+const SHORT_VALUE: usize = 40;
+
+/// Characters that mask a value when four of the same stand in a row.
+const MASK_RUN: &[char] = &['*', '.', '\u{2022}', '#'];
 
 fn entropy(s: &str) -> f64 {
     let mut counts = std::collections::HashMap::new();
@@ -45,9 +58,54 @@ fn entropy(s: &str) -> f64 {
         .sum()
 }
 
+/// The words of a value: runs of letters and digits, lower case.
+fn words(v: &str) -> Vec<String> {
+    v.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// A template or a reference to a value kept elsewhere: `<name>`,
+/// `${NAME}`, `$NAME`, `{{ name }}`, `%NAME%`.
+fn is_template(v: &str) -> bool {
+    (v.starts_with('<') && v.ends_with('>'))
+        || v.starts_with('$')
+        || (v.starts_with("{{") && v.ends_with("}}"))
+        || (v.len() > 2 && v.starts_with('%') && v.ends_with('%'))
+}
+
+/// A masked value: four of the same mask character in a row (`****`,
+/// `....`), or words made only of x (`xxxx-xxxx`).
+fn is_masked(v: &str) -> bool {
+    let chars: Vec<char> = v.chars().collect();
+    let run = chars
+        .windows(4)
+        .any(|w| MASK_RUN.contains(&w[0]) && w.iter().all(|c| *c == w[0]));
+    let ws = words(v);
+    run || (!ws.is_empty()
+        && ws
+            .iter()
+            .all(|w| w.len() >= 4 && w.chars().all(|c| c == 'x')))
+}
+
+/// True when the value is a placeholder: a template, a mask, a placeholder
+/// word as the whole value, or a short value with a placeholder word in it.
 fn is_placeholder(v: &str) -> bool {
-    let l = v.to_lowercase();
-    v.starts_with('$') || PLACEHOLDERS.iter().any(|p| l.contains(p))
+    if cfg!(feature = "break_placeholder_whole") {
+        let l = v.to_lowercase();
+        return v.starts_with('$') || PLACEHOLDER_WORDS.iter().any(|p| l.contains(p));
+    }
+    if is_template(v) || is_masked(v) {
+        return true;
+    }
+    let ws = words(v);
+    if v.chars().count() <= SHORT_VALUE {
+        ws.iter().any(|w| PLACEHOLDER_WORDS.contains(&w.as_str()))
+    } else {
+        ws.len() == 1 && PLACEHOLDER_WORDS.contains(&ws[0].as_str())
+    }
 }
 
 /// A value that looks random: long enough, letters and digits, and enough
@@ -98,35 +156,87 @@ fn secret_kinds(line: &str) -> Vec<&'static str> {
     {
         kinds.push("bearer-token");
     }
-    if re!(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s:/@]+:([^\s/@]{3,})@")
-        .captures_iter(line)
-        .any(|c| !is_placeholder(&c[1]))
+    if url_passwords(line)
+        .iter()
+        .any(|p| !is_port(p) && !is_placeholder(p))
     {
         kinds.push("url-with-password");
     }
-    if re!(
-        r#"(?i)\b(?:password|passwd|pwd|secret|api[_-]?key|apikey|access[_-]?token|auth[_-]?token|token|client[_-]?secret)\b["']?\s*[:=]\s*["']?([^\s"'`,;]{12,})"#
-    )
-    .captures_iter(line)
-    .any(|c| {
-        let v = &c[1];
-        !v.contains("://") && looks_random(v) && !is_placeholder(v)
-    }) {
+    if credential_values(line)
+        .iter()
+        .any(|v| !v.contains("://") && looks_random(v) && !is_placeholder(v))
+    {
         kinds.push("credential-assignment");
     }
     kinds
 }
 
-/// Check 6. Fails the push. Every note is checked, archive/ included.
-pub fn check_secrets(notes: &Notes, report: &mut Report) {
+/// The passwords of `scheme://user:password@host` forms on one line. The
+/// password runs to the last `@` before the host, so a password that holds
+/// `@` or `/` is found whole. The user may be empty.
+fn url_passwords(line: &str) -> Vec<String> {
+    let re = if cfg!(feature = "break_url_password_span") {
+        re!(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s:/@]+:([^\s/@]{3,})@")
+    } else {
+        re!(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s:/@]*:(\S{3,})@[^\s@/?#]+")
+    };
+    re.captures_iter(line).map(|c| c[1].to_string()).collect()
+}
+
+/// `host:8443/path@x` is a port and a path, not a password.
+fn is_port(p: &str) -> bool {
+    re!(r"^\d{1,5}(?:[/?#]|$)").is_match(p)
+}
+
+/// The values assigned to a credential name on one line. The name may sit
+/// inside a longer name joined by `_` or `-` (`GITHUB_TOKEN`,
+/// `DB_PASSWORD`), in quotes, or in markdown emphasis (`**token**:`).
+fn credential_values(line: &str) -> Vec<String> {
+    let re = if cfg!(feature = "break_credential_names") {
+        re!(
+            r#"(?i)\b(?:password|passwd|pwd|secret|api[_-]?key|apikey|access[_-]?token|auth[_-]?token|token|client[_-]?secret)\b["']?\s*[:=]\s*["']?([^\s"'`,;]{12,})"#
+        )
+    } else {
+        re!(
+            r#"(?i)(?:^|[^A-Za-z0-9])(?:(?:aws[_ -]?)?secret[_ -]?access[_ -]?key|secret[_ -]?key|private[_ -]?key|password|passwd|pwd|secret|api[_-]?key|apikey|access[_-]?token|auth[_-]?token|token|client[_-]?secret)["'*_`]*\s*[:=]\s*["'*_`]*([^\s"'`,;*]{12,})"#
+        )
+    };
+    re.captures_iter(line).map(|c| c[1].to_string()).collect()
+}
+
+/// Check 6. Fails the push. It has its own walk over every file but
+/// `.git`, archive/ included, and warns for each file it could not scan or
+/// had to decode, so nothing is skipped in silence.
+pub fn check_secrets(root: &Path, report: &mut Report) -> io::Result<()> {
     if cfg!(feature = "break_check_secrets") {
-        return;
+        return Ok(());
     }
-    for n in &notes.notes {
-        let Some(text) = n.text.as_deref() else {
-            continue;
+    let warn = !cfg!(feature = "break_secret_skip_warn");
+    for item in scan(root)? {
+        let (path, text) = match item {
+            Scanned::Skipped { path, reason } => {
+                if warn {
+                    report.push(6, Level::Warn, &path, 0, reason);
+                }
+                continue;
+            }
+            Scanned::Text {
+                path,
+                text,
+                warning,
+            } => {
+                if let Some(w) = warning {
+                    if cfg!(feature = "break_secret_decoding") {
+                        continue;
+                    }
+                    if warn {
+                        report.push(6, Level::Warn, &path, 0, w);
+                    }
+                }
+                (path, text)
+            }
         };
-        if cfg!(feature = "break_secrets_archive") && crate::notes::is_archive(&n.path) {
+        if cfg!(feature = "break_secrets_archive") && is_archive(&path) {
             continue;
         }
         for (i, line) in text.lines().enumerate() {
@@ -134,13 +244,14 @@ pub fn check_secrets(notes: &Notes, report: &mut Report) {
                 report.push(
                     6,
                     Level::Fail,
-                    &n.path,
+                    &path,
                     i + 1,
                     &format!("possible secret, kind {kind}"),
                 );
             }
         }
     }
+    Ok(())
 }
 
 // ---------------------------------------------------------------- check 7

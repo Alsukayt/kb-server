@@ -5,31 +5,51 @@ use std::collections::HashSet;
 use crate::notes::{Notes, is_archive, is_router, prose_lines, re, skipped_as_archive, user_of};
 use crate::report::{Level, Report};
 
-/// One thing in a line that can name a file: the target of a markdown link
-/// or the text of a backticked span.
+/// How a reference was written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefKind {
+    /// A markdown link `[text](path)` or a reference definition
+    /// `[label]: path`.
+    Link,
+    /// A backticked span.
+    Code,
+    /// An Obsidian wikilink `[[path]]`, `[[path|alias]]` or `[[path#heading]]`.
+    Wiki,
+}
+
+/// One thing in a line that can name a file.
 pub struct Reference {
     pub line: usize,
     pub target: String,
-    pub is_link: bool,
+    pub kind: RefKind,
 }
 
-/// Every link target and backticked span outside fenced code blocks.
+/// Every link target, reference definition, wikilink and backticked span
+/// outside fenced code blocks.
 pub fn references(text: &str) -> Vec<Reference> {
     let mut out = Vec::new();
+    let forms = !cfg!(feature = "break_router_link_forms");
     for (line, l) in prose_lines(text) {
-        for c in re!(r"\]\(\s*<?([^)\s>]+)").captures_iter(l) {
+        let mut push = |target: &str, kind| {
             out.push(Reference {
                 line,
-                target: c[1].to_string(),
-                is_link: true,
-            });
+                target: target.to_string(),
+                kind,
+            })
+        };
+        for c in re!(r"\]\(\s*<?([^)\s>]+)").captures_iter(l) {
+            push(&c[1], RefKind::Link);
+        }
+        if forms {
+            if let Some(c) = re!(r"^ {0,3}\[[^\]^][^\]]*\]:\s*<?([^\s>]+)").captures(l) {
+                push(&c[1], RefKind::Link);
+            }
+            for c in re!(r"\[\[([^\]|#]+)(?:[#|][^\]]*)?\]\]").captures_iter(l) {
+                push(c[1].trim(), RefKind::Wiki);
+            }
         }
         for c in re!(r"`([^`\s]+)`").captures_iter(l) {
-            out.push(Reference {
-                line,
-                target: c[1].to_string(),
-                is_link: false,
-            });
+            push(&c[1], RefKind::Code);
         }
     }
     out
@@ -48,6 +68,24 @@ pub fn router_path(target: &str) -> Option<String> {
     }
     let t = t.trim_start_matches("./").trim_start_matches('/');
     (t.ends_with(".md") && t.len() > 3).then(|| t.to_string())
+}
+
+/// The path a wikilink names, root relative like every router path.
+/// Obsidian leaves out `.md`, so a target with no file extension names the
+/// note `<target>.md`. A target with another extension (`diagram.png`)
+/// names no note.
+fn wiki_path(target: &str) -> Option<String> {
+    if target.ends_with(".md") {
+        return router_path(target);
+    }
+    let last = target.rsplit('/').next()?;
+    let attachment = last.rsplit_once('.').is_some_and(|(_, ext)| {
+        (1..=5).contains(&ext.len()) && ext.chars().all(|c| c.is_ascii_alphanumeric())
+    });
+    if attachment {
+        return None;
+    }
+    router_path(&format!("{target}.md"))
 }
 
 /// Joins a link target to the folder of the note that holds it and removes
@@ -73,16 +111,35 @@ fn resolve(from: &str, target: &str) -> Option<String> {
     Some(segs.join("/"))
 }
 
+/// A path named by a router. `bare` is true for a name with no `/` that
+/// was not written as a markdown link, for example `overview.md` in a
+/// sentence about projects.
+struct Named {
+    router: String,
+    line: usize,
+    path: String,
+    bare: bool,
+}
+
 /// Paths named by routers, with the router and line that name them.
-fn named_paths(notes: &Notes) -> Vec<(String, usize, String)> {
+fn named_paths(notes: &Notes) -> Vec<Named> {
     let mut out = Vec::new();
     for n in &notes.notes {
         let (true, Some(text)) = (is_router(&n.path), n.text.as_deref()) else {
             continue;
         };
         for r in references(text) {
-            if let Some(p) = router_path(&r.target) {
-                out.push((n.path.clone(), r.line, p));
+            let path = match r.kind {
+                RefKind::Wiki => wiki_path(&r.target),
+                RefKind::Link | RefKind::Code => router_path(&r.target),
+            };
+            if let Some(path) = path {
+                out.push(Named {
+                    router: n.path.clone(),
+                    line: r.line,
+                    bare: r.kind != RefKind::Link && !path.contains('/'),
+                    path,
+                });
             }
         }
     }
@@ -93,20 +150,27 @@ fn is_clean_path(p: &str) -> bool {
     p.split('/').all(|s| !s.is_empty() && s != "." && s != "..")
 }
 
-/// Check 1. A path named in a router that does not exist fails. A path that
-/// exists under archive/ warns.
+/// Check 1. A path named in a router that does not exist fails. A bare name
+/// that is not a file at the root only warns, because prose often names a
+/// file without its folder. A path that exists under archive/ warns.
 pub fn check_router_paths(notes: &Notes, report: &mut Report) {
-    for (router, line, p) in named_paths(notes) {
+    for Named {
+        router,
+        line,
+        path: p,
+        bare,
+    } in named_paths(notes)
+    {
         if !is_clean_path(&p) || !notes.has(&p) {
-            if !cfg!(feature = "break_check_router_paths") {
-                report.push(
-                    1,
-                    Level::Fail,
-                    &router,
-                    line,
-                    "path named in the router does not exist",
-                );
+            if cfg!(feature = "break_check_router_paths") {
+                continue;
             }
+            let (level, message) = if bare {
+                (Level::Warn, "name in the router is not a file at the root")
+            } else {
+                (Level::Fail, "path named in the router does not exist")
+            };
+            report.push(1, level, &router, line, message);
         } else if is_archive(&p) && !cfg!(feature = "break_check_router_archive") {
             report.push(1, Level::Warn, &router, line, "router points into archive/");
         }
@@ -118,7 +182,7 @@ pub fn check_unnamed_notes(notes: &Notes, report: &mut Report) {
     if cfg!(feature = "break_check_unnamed_notes") {
         return;
     }
-    let named: HashSet<String> = named_paths(notes).into_iter().map(|(_, _, p)| p).collect();
+    let named: HashSet<String> = named_paths(notes).into_iter().map(|n| n.path).collect();
     for n in &notes.notes {
         let p = n.path.as_str();
         let in_scope = p.starts_with("projects/") || p.starts_with("users/");
@@ -153,7 +217,7 @@ pub fn check_personal_links(notes: &Notes, report: &mut Report) {
                 lines.push(line);
             }
         }
-        for r in references(text).iter().filter(|r| r.is_link) {
+        for r in references(text).iter().filter(|r| r.kind == RefKind::Link) {
             let Some(full) = resolve(&n.path, &r.target) else {
                 continue;
             };

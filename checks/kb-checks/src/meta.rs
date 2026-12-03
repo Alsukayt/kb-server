@@ -14,8 +14,13 @@ pub struct Frontmatter {
 
 /// Reads the block at the top of a note: a first line `---`, then fields,
 /// then a closing `---`. Indented lines, comments and list items are not
-/// fields. `None` when the note has no frontmatter.
+/// fields. A leading byte order mark is ignored. `None` when the note has
+/// no frontmatter.
 pub fn frontmatter(text: &str) -> Option<Frontmatter> {
+    let text = match text.strip_prefix('\u{FEFF}') {
+        Some(t) if !cfg!(feature = "break_strip_bom") => t,
+        _ => text,
+    };
     let mut lines = text.lines().enumerate();
     let (_, first) = lines.next()?;
     if first.trim_end() != "---" {

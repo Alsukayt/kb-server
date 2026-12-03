@@ -641,7 +641,7 @@ fn run_fails_only_for_a_failing_check() {
     assert!(!r.has_failures());
     let failing = Fx::new(&[("a.md", &format!("{secret}\n"))]);
     assert!(failing.report().has_failures());
-    let missing = Fx::new(&[("README.md", "- `nope.md`\n")]);
+    let missing = Fx::new(&[("README.md", "- `projects/nope.md`\n")]);
     assert!(missing.report().has_failures());
 }
 
@@ -1188,5 +1188,18 @@ fn bom_frontmatter_stale_updated_warns() {
     assert_eq!(
         fx.lines(3),
         vec!["3\twarn\ta.md\t3\tupdated is older than the last commit of the file"]
+    );
+}
+
+#[test]
+fn decoding_rules() {
+    use crate::notes::{Decoded, decode};
+    assert_eq!(decode(b"\xEF\xBB\xBFa", false), Decoded::Utf8("a".into()));
+    assert_eq!(decode(b"a", true), Decoded::Encrypted);
+    assert_eq!(decode(b"a\x00b", false), Decoded::Binary);
+    assert_eq!(decode(b"\xFF\xFEa\x00", false), Decoded::Utf16("a".into()));
+    assert_eq!(
+        decode(b"a\xE9", false),
+        Decoded::Lossy(format!("a{}", char::REPLACEMENT_CHARACTER))
     );
 }

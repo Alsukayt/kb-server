@@ -36,7 +36,7 @@ pub fn run(root: &Path) -> io::Result<Report> {
     meta::check_updated_date(root, &notes, &mut report);
     meta::check_frontmatter(&notes, &mut report);
     links::check_personal_links(&notes, &mut report);
-    content::check_secrets(&notes, &mut report);
+    content::check_secrets(root, &mut report)?;
     content::check_personal_data(&notes, &mut report);
     content::check_instructions(&notes, &mut report);
     report.sort();

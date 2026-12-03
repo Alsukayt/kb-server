@@ -42,14 +42,25 @@ or message are replaced by `?`.
 ### Routers and how a path is recognised (checks 1 and 2)
 
 Routers are the root `README.md`, `projects/README.md` and
-`users/<login>/README.md`. In a router, a path is recognised in two places
-outside fenced code blocks: the target of a markdown link `[text](path)`, and
-a backticked span `` `path` ``. After cutting a `#fragment` or `?query`, the
+`users/<login>/README.md`. In a router, a path is recognised in four places
+outside fenced code blocks: the target of a markdown link `[text](path)`, a
+reference definition `[label]: path`, an Obsidian wikilink `[[path]]` (also
+`[[path|alias]]`, `[[path#heading]]` and `![[path]]`), and a backticked span
+`` `path` ``. After cutting a `#fragment` or `?query`, the
 text is a path when it ends in `.md`, has no scheme such as `https://`, and
 holds none of `< > * { } $`. Those characters mark a placeholder or a pattern,
 for example `users/<login>/README.md`. A leading `./` or `/` is dropped. Paths
 are relative to the root of the notes, the way the tools read them, never
 relative to the router's folder. A path with a `..` segment counts as missing.
+
+A wikilink is read the same way, root relative. Obsidian leaves out `.md`, so
+`[[projects/a/overview]]` names `projects/a/overview.md`. A wikilink to a file
+with another extension, such as `![[diagram.png]]`, names no note.
+
+A missing path fails when it holds a `/` or was written as a markdown link. A
+bare name with no `/` in backticks or a wikilink, for example "each project
+holds `overview.md`", only warns when there is no such file at the root,
+because prose often names a file without its folder.
 
 ### Dates (check 3)
 
@@ -69,16 +80,40 @@ the newest commit.
 - Check 8 skips rule files, because instructing the assistant is their
   purpose: the routers, everything under rules/ and skills/, and
   `users/<login>/preferences.md`.
-- Folders whose name starts with a dot are never read. Symbolic links are
-  never followed. A file that is not UTF-8 text is skipped.
+- Checks 1 to 5, 7 and 8 read the `.md` files only. They never read folders
+  whose name starts with a dot, never follow symbolic links, and stop 64
+  folders deep.
+- Check 6 has its own walk, see below.
+- Text is decoded the same way for every check. A UTF-8 byte order mark is
+  removed. A file that starts with a UTF-16 byte order mark is decoded as
+  UTF-16. Other bytes that are not valid UTF-8 are replaced, and the rest of
+  the text is still read.
 - Encrypted files cannot be read by any check. The function that detects
   them, `looks_encrypted` in `kb-checks/src/notes.rs`, says no for now. When
-  encryption lands it returns true for an encrypted file and every check
-  skips that file. Nothing else changes.
+  encryption lands it returns true for an encrypted file, every check skips
+  that file, and check 6 warns that it was not scanned.
 
 ### Secrets (check 6)
 
-The message names the kind. Patterns, on one line each:
+Check 6 reads every regular file in the folder, whatever its name or
+extension, dot folders such as `.obsidian/` and `.trash/` and files such as
+`.env` included. Only `.git` is left out. Nothing is skipped in silence. Each
+of these gives a warning for check 6, with no line number:
+
+| Message | When |
+| --- | --- |
+| file is UTF-16 text, scanned after decoding | a UTF-16 byte order mark. The file is still scanned |
+| file is not UTF-8 text, scanned after lossy decoding | bytes that are not UTF-8. The file is still scanned |
+| binary file, not scanned | a NUL byte in the first 8192 bytes, and no UTF-16 byte order mark |
+| file is larger than the scan limit, not scanned | more than 4 MiB |
+| symbolic link, not followed | a symbolic link or a Windows junction |
+| name is not UTF-8, not scanned | a file or folder name that is not UTF-8. The path shows the replacement character U+FFFD |
+| folder is deeper than the walk limit, not scanned | a folder more than 64 levels below the root |
+| file looks encrypted, not scanned | `looks_encrypted` says so. Never, until encryption lands |
+| not a regular file, not scanned | a device, a socket or a pipe |
+| file cannot be read, not scanned | or a folder: a read error |
+
+The message of a finding names the kind. Patterns, on one line each:
 
 | Kind | Shape |
 | --- | --- |
@@ -92,14 +127,28 @@ The message names the kind. Patterns, on one line each:
 | google-api-key | `AIza` followed by 35 characters |
 | json-web-token | three dot separated parts, the first two starting `eyJ` |
 | bearer-token | `Bearer` followed by a random looking value of 24 or more characters |
-| url-with-password | `scheme://user:password@host` with a password that is not a placeholder |
-| credential-assignment | `password`, `passwd`, `pwd`, `secret`, `api_key`, `apikey`, `access_token`, `auth_token`, `token` or `client_secret`, then `:` or `=`, then a value of 12 or more characters |
+| url-with-password | `scheme://user:password@host` with a password that is not a placeholder. The user may be empty. The password runs to the last `@` before the host, so it may hold `@` or `/`. A password of digits followed by `/`, `?`, `#` or nothing is a port, not a password |
+| credential-assignment | a name, then `:` or `=`, then a value of 12 or more characters that looks random. The names: `password`, `passwd`, `pwd`, `secret`, `api_key`, `apikey`, `access_token`, `auth_token`, `token`, `client_secret`, `secret_key`, `private_key`, `aws_secret_access_key`. A name may end a longer name joined by `_` or `-` (`GITHUB_TOKEN`, `DB_PASSWORD`, `MY_API_KEY`), and may stand in quotes or markdown emphasis (`**token**:`). It must not follow a letter or digit (`dbpassword` is not matched) |
 
 A random looking value has a letter, a digit and at least 3.0 bits of entropy
-per character. A value is a placeholder, and is skipped, when it starts with
-`$` or holds one of: example, changeme, change-me, placeholder, your, xxxx,
-`****`, `....`, `<`, `>`, `${`, `{{`, dummy, sample, redacted, todo,
-secret-here, password. A value holding `://` is skipped for credential-assignment.
+per character. A value holding `://` is skipped for credential-assignment.
+
+A value is a placeholder, and is skipped, when:
+
+- it is a template or a reference: `<name>`, `{{ name }}`, `%NAME%`, or it
+  starts with `$` (`$NAME`, `${NAME}`);
+- it is masked: four of the same `*`, `.`, `#` or bullet in a row, or words
+  made only of x (`xxxx-xxxx`);
+- it is one placeholder word, or it is 40 characters or shorter and one of
+  its words is a placeholder word. A word is a run of letters and digits, so
+  `your-token-here` is a placeholder and `yourZq8w...` is not.
+
+The placeholder words: example, changeme, placeholder, your, dummy, sample,
+redacted, todo, password, passwd, pass, secret, here, fake, none, null,
+hidden, masked.
+
+Known limits: a token split across two lines is not found, and neither is
+the body of a private key whose `-----BEGIN` line was removed.
 
 ### Personal data (check 7)
 
