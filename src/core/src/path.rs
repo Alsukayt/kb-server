@@ -460,6 +460,44 @@ mod tests {
         }
     }
 
+    /// Format characters (Unicode category Cf), the set the commit message
+    /// already refuses for the client and the session: bidi controls, zero
+    /// width characters, the byte order mark, tag characters. A path holding
+    /// one can look like another path.
+    #[test]
+    fn read_rule_refuses_format_characters() {
+        for p in [
+            "users/other-user/\u{200b}personal/x.md",
+            "a\u{200d}b.md",
+            "a\u{202e}b.md",
+            "notes/\u{2066}a\u{2069}.md",
+            "\u{feff}a.md",
+            "a\u{ad}b.md",
+            "a\u{61c}b.md",
+            "a\u{e0041}.md",
+        ] {
+            assert_eq!(
+                format!("{:?}", read_rule(p)),
+                "Err(Control)",
+                "{:?}",
+                p.escape_unicode().to_string()
+            );
+        }
+    }
+
+    /// The line and paragraph separators U+2028 and U+2029.
+    #[test]
+    fn read_rule_refuses_line_separators() {
+        for p in ["a\u{2028}b.md", "notes/\u{2029}a.md"] {
+            assert_eq!(
+                format!("{:?}", read_rule(p)),
+                "Err(Control)",
+                "{:?}",
+                p.escape_unicode().to_string()
+            );
+        }
+    }
+
     #[test]
     fn read_rule_refuses_non_markdown() {
         for p in ["a.txt", "a", "a.md.txt", "notes/a.mdx"] {

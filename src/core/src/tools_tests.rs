@@ -2082,12 +2082,23 @@ fn read_failure(s: &MemoryStore, c: &Caller, path: &str, at: Option<&str>) -> (T
     (f.error, j)
 }
 
+/// A path the caller may read and that exists at no commit: the baseline
+/// every refused read is compared with. It is not itself a refused path,
+/// so the baseline goes through the plain read of a missing file.
+const READABLE_MISSING: &str = "notes/nothing.md";
+
 /// Asserts that reading each path answers exactly like reading a file that
 /// does not exist, in every field, for both scopes.
+///
+/// The error answer of kb_read does not echo the path (the test checks
+/// that its only keys are `error` and `absolute_rules`), so the whole JSON
+/// is compared, with nothing left out.
 fn all_answer_like_missing(s: &MemoryStore, paths: &[&str], at: Option<&str>, want: ToolError) {
     for c in [reader(), writer()] {
-        let missing = read_failure(s, &c, "users/other-user/personal/nothing.md", at);
+        assert!(c.may_read(READABLE_MISSING));
+        let missing = read_failure(s, &c, READABLE_MISSING, at);
         assert_eq!(missing.0, want);
+        assert_eq!(keys(&missing.1), vec!["absolute_rules", "error"]);
         for path in paths {
             let got = read_failure(s, &c, path, at);
             assert_eq!(got, missing, "{path}");

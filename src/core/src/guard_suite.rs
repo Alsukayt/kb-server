@@ -61,6 +61,9 @@ macro_rules! guard_suite {
             storage_commit_refuses_empty_changes,
             storage_commit_is_all_or_nothing,
             storage_refuses_file_and_folder_on_one_path,
+            storage_refuses_change_of_kind_in_one_commit,
+            storage_reads_compare_paths_exactly,
+            storage_unknown_commit_is_not_found,
             append_adds_text_at_end_of_section,
             append_to_empty_section,
             append_ignores_headings_in_code,
@@ -597,6 +600,96 @@ pub async fn storage_refuses_file_and_folder_on_one_path<S: Storage>(store: S) {
         );
         assert_eq!(head(&store).await, h);
     }
+}
+
+/// A path that changes kind inside one commit is refused, although the
+/// final tree alone holds no clash: the check runs over the parent and the
+/// result together. A Put under a file that the same commit deletes is
+/// `ParentIsFile`. A Put over a folder that the same commit empties is
+/// `PathIsFolder`. The order of the changes does not matter.
+pub async fn storage_refuses_change_of_kind_in_one_commit<S: Storage>(store: S) {
+    seed(
+        &store,
+        &[("notes/alpha", "plain file\n"), ("old/y.md", "y\n")],
+    )
+    .await;
+    let h = head(&store).await;
+    let delete = |path: &str| Change::Delete {
+        path: path.to_owned(),
+    };
+    let cases = [
+        (
+            vec![delete("notes/alpha"), put("notes/alpha/b.md", "b\n")],
+            StorageError::ParentIsFile,
+        ),
+        (
+            vec![put("notes/alpha/b.md", "b\n"), delete("notes/alpha")],
+            StorageError::ParentIsFile,
+        ),
+        (
+            vec![delete("old/y.md"), put("old", "x\n")],
+            StorageError::PathIsFolder,
+        ),
+        (
+            vec![put("old", "x\n"), delete("old/y.md")],
+            StorageError::PathIsFolder,
+        ),
+    ];
+    for (changes, want) in cases {
+        let got = store.commit(&h, &changes, "guard suite: kind change").await;
+        assert_eq!(got, Err(want), "{changes:?}");
+        assert_eq!(head(&store).await, h, "{changes:?}");
+    }
+    assert_eq!(
+        at_head(&store, "notes/alpha").await.as_deref(),
+        Some("plain file\n")
+    );
+    assert_eq!(at_head(&store, "old/y.md").await.as_deref(), Some("y\n"));
+}
+
+/// Reads and listings compare paths byte for byte: no folding of letter
+/// case, no trimming of spaces. The core's read privacy rule relies on it:
+/// a path it lets through in another case or with a space must not reach
+/// a private file.
+pub async fn storage_reads_compare_paths_exactly<S: Storage>(store: S) {
+    seed(&store, &[("users/a/personal/x.md", "x\n")]).await;
+    let h = head(&store).await;
+    let found = store.read(&h, "users/a/personal/x.md").await;
+    assert!(matches!(found, Ok(Some(_))), "{found:?}");
+    for p in [
+        "Users/a/personal/x.md",
+        "users/A/personal/x.md",
+        "users/a/Personal/x.md",
+        "users/a/personal/X.md",
+        "users/a/personal /x.md",
+        "users/a/personal/x.md ",
+        " users/a/personal/x.md",
+    ] {
+        assert_eq!(store.read(&h, p).await, Ok(None), "{p:?}");
+    }
+    for folder in ["Users/a/personal", "users/a/personal ", "users/A"] {
+        assert_eq!(
+            store.list(&h, folder).await,
+            Err(StorageError::NotFound),
+            "{folder:?}"
+        );
+    }
+}
+
+/// An unknown commit is `NotFound` for a read and for a listing of the
+/// root alike. kb_read answers a private path by listing the root, and
+/// relies on that answer matching the answer of a read.
+pub async fn storage_unknown_commit_is_not_found<S: Storage>(store: S) {
+    seed(&store, &[("a.md", "a\n")]).await;
+    let h = head(&store).await;
+    let listed = store.list(&h, "").await;
+    assert!(listed.is_ok(), "{listed:?}");
+    let unknown = CommitId::new("0".repeat(40));
+    assert_eq!(
+        store.read(&unknown, "a.md").await,
+        Err(StorageError::NotFound)
+    );
+    assert_eq!(store.list(&unknown, "").await, Err(StorageError::NotFound));
 }
 
 // Tests: append.
