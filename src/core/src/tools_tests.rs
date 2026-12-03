@@ -1,7 +1,7 @@
 //! Tests of the tools, the rules, the router and the scope, on the in
 //! memory store. Every value here is invented.
 
-use crate::caller::{Caller, FolderRefused, Scope};
+use crate::caller::{Caller, CallerRefused, Scope};
 use crate::commit::ContextField;
 use crate::guard_suite::block_on;
 use crate::memory::MemoryStore;
@@ -281,7 +281,7 @@ fn caller_folder_must_be_one_segment() {
     ] {
         assert_eq!(
             Caller::new(bad, Scope::Write, CLIENT, SESSION),
-            Err(FolderRefused),
+            Err(CallerRefused::Folder),
             "{bad:?}"
         );
     }
@@ -859,29 +859,14 @@ fn read_returns_file_sha_commit_and_rules() {
 fn read_at_an_old_commit() {
     let s = seeded();
     let old = head(&s);
-    let new_org = format!(
-        "{ORG}
-## Absolute rules
-
-- Newer absolute NEWER-ABS-7c1.
-"
-    );
-    let new_prefs = "# Preferences
-
-Changed later.
-";
+    let new_org = format!("{ORG}\n## Absolute rules\n\n- Newer absolute NEWER-ABS-7c1.\n");
+    let new_prefs = "# Preferences\n\nChanged later.\n";
     let new_head = seed_files(
         &s,
         &[
             (ORG_PATH, new_org.as_str()),
             (PREFS_PATH, new_prefs),
-            (
-                "projects/alpha/overview.md",
-                "# Alpha
-
-Rewritten.
-",
-            ),
+            ("projects/alpha/overview.md", "# Alpha\n\nRewritten.\n"),
         ],
     );
     let v = ok(call(

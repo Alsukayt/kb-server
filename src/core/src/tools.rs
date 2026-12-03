@@ -9,11 +9,22 @@
 //! calls a write tool by name, the answer is exactly the answer to a tool
 //! that does not exist, so it learns nothing about the write tools.
 //!
-//! Rules: every successful response carries the full standing rules, read
-//! at the same commit as the rest of the response. Every error carries only
-//! the short absolute rules, read at the head. kb_status is the exception:
-//! it returns no note content at all, so neither its result nor its errors
-//! carry rules.
+//! Rules: every successful response carries the full standing rules. kb_router
+//! reads them at the same commit as the routers. kb_read reads them at the
+//! head and names that commit as `rules_commit`, so a file read at an old
+//! commit never comes with old rules that miss a newer absolute rule; without
+//! `at` the file and the rules are read at the same head. A write reads them
+//! at its new commit. Every error carries only the short absolute rules, read
+//! at the head. kb_status is the exception: it returns no note content at
+//! all, so neither its result nor its errors carry rules.
+//!
+//! Protected paths: the write tools refuse anything under `rules/` and
+//! anything under another person's `users/<folder>/`, before any storage
+//! call, so the answer never says whether the file exists. See
+//! [`Caller::may_write`].
+//!
+//! Size: every text argument holds at most [`MAX_TEXT_ARG_BYTES`] bytes,
+//! checked with the schema, before any storage call.
 //!
 //! The core does not log. Responses never hold a token, a credential or a
 //! query string: the credential reaches kb_status as a [`Secret`] and only
@@ -33,6 +44,11 @@ use crate::writes::{
 };
 use serde_json::{Map, Value, json};
 use std::fmt;
+
+/// The most bytes a text argument may hold: content, text, passage,
+/// replacement and every other one. The platform also caps the request
+/// body.
+pub const MAX_TEXT_ARG_BYTES: usize = 1_048_576;
 
 /// The JSON type of an argument.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,7 +133,7 @@ pub const TOOLS: &[ToolSpec] = &[
     },
     ToolSpec {
         name: "kb_read",
-        description: "Returns one file at one commit, its blob sha, that commit, and the standing rules at the same commit. Files under archive/ are opened only when the user names them.",
+        description: "Returns one file at one commit, its blob sha and that commit, with the standing rules read at the head and the commit they were read at (rules_commit). Files under archive/ are opened only when the user names them.",
         writes: false,
         fields: &[
             PATH,
@@ -303,6 +319,11 @@ pub enum ArgProblem {
     },
     /// `at` is not a full commit id.
     BadCommit,
+    /// A text argument is longer than [`MAX_TEXT_ARG_BYTES`].
+    TooLong {
+        /// The argument.
+        field: &'static str,
+    },
 }
 
 impl fmt::Display for ArgProblem {
@@ -324,6 +345,10 @@ impl fmt::Display for ArgProblem {
             ArgProblem::BadCommit => {
                 f.write_str("argument at must be a full commit id: 40 or 64 lowercase hex digits")
             }
+            ArgProblem::TooLong { field } => write!(
+                f,
+                "argument {field} is longer than {MAX_TEXT_ARG_BYTES} bytes"
+            ),
         }
     }
 }
@@ -342,6 +367,9 @@ pub enum ToolError {
     CommitNotFound,
     /// kb_read: the file does not exist at that commit.
     FileNotFound,
+    /// A write tool named a path under `rules/` or under another person's
+    /// folder. The same answer whether the file exists or not.
+    Protected,
     /// A write was refused or failed.
     Write(WriteError),
     /// The storage failed.
@@ -356,6 +384,9 @@ impl fmt::Display for ToolError {
             ToolError::InvalidPath(rule) => write!(f, "path refused: {rule}"),
             ToolError::CommitNotFound => f.write_str("the commit does not exist"),
             ToolError::FileNotFound => f.write_str("the file does not exist at that commit"),
+            ToolError::Protected => f.write_str(
+                "this path cannot be changed through the server: rules/ and other people's folders under users/ are changed in git",
+            ),
             ToolError::Write(e) => write!(f, "{e}"),
             ToolError::Storage(e) => write!(f, "{e}"),
         }
@@ -410,26 +441,28 @@ impl fmt::Display for ToolFailure {
 
 impl std::error::Error for ToolFailure {}
 
-/// The checked arguments of one call.
-struct Args(Map<String, Value>);
+/// The checked arguments of one call, borrowed from the request.
+struct Args<'a>(Option<&'a Map<String, Value>>);
 
-impl Args {
+impl<'a> Args<'a> {
     /// Checks `raw` against the schema of `spec`. `null` counts as no
-    /// arguments.
-    fn check(spec: &ToolSpec, raw: &Value) -> Result<Self, ArgProblem> {
+    /// arguments. Nothing is copied.
+    fn check(spec: &ToolSpec, raw: &'a Value) -> Result<Self, ArgProblem> {
         let map = match raw {
-            Value::Null => Map::new(),
-            Value::Object(m) => m.clone(),
+            Value::Null => None,
+            Value::Object(m) => Some(m),
             _ => return Err(ArgProblem::NotObject),
         };
         let known = |k: &str| spec.fields.iter().any(|f| f.name == k);
-        if map.keys().any(|k| !known(k)) && !cfg!(feature = "break_args_unknown_field") {
+        if map.is_some_and(|m| m.keys().any(|k| !known(k)))
+            && !cfg!(feature = "break_args_unknown_field")
+        {
             return Err(ArgProblem::Unknown {
                 allowed: spec.fields.iter().map(|f| f.name).collect(),
             });
         }
         for f in spec.fields {
-            match map.get(f.name) {
+            match map.and_then(|m| m.get(f.name)) {
                 None if f.required && !cfg!(feature = "break_args_required") => {
                     return Err(ArgProblem::Missing(f.name));
                 }
@@ -439,6 +472,11 @@ impl Args {
                         expected: f.kind,
                     });
                 }
+                Some(Value::String(t))
+                    if t.len() > MAX_TEXT_ARG_BYTES && !cfg!(feature = "break_args_text_cap") =>
+                {
+                    return Err(ArgProblem::TooLong { field: f.name });
+                }
                 _ => {}
             }
         }
@@ -446,19 +484,22 @@ impl Args {
     }
 
     /// A text argument, or `None` when absent.
-    fn opt(&self, name: &str) -> Option<&str> {
-        self.0.get(name).and_then(Value::as_str)
+    fn opt(&self, name: &str) -> Option<&'a str> {
+        self.0.and_then(|m| m.get(name)).and_then(Value::as_str)
     }
 
     /// A required text argument. Already checked; empty when a break_
     /// feature removed the check.
-    fn text(&self, name: &str) -> &str {
+    fn text(&self, name: &str) -> &'a str {
         self.opt(name).unwrap_or("")
     }
 
     /// A flag, false when absent.
     fn flag(&self, name: &str) -> bool {
-        self.0.get(name).and_then(Value::as_bool).unwrap_or(false)
+        self.0
+            .and_then(|m| m.get(name))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
     }
 }
 
@@ -498,7 +539,7 @@ pub async fn dispatch<S: Storage>(
     };
     match result {
         Ok(v) => Ok(v),
-        Err(e) if status && !cfg!(feature = "break_status_note_content") => Err(ToolFailure {
+        Err(e) if status && !cfg!(feature = "break_status_rules_on_error") => Err(ToolFailure {
             error: e,
             absolute_rules: None,
         }),
@@ -506,14 +547,20 @@ pub async fn dispatch<S: Storage>(
     }
 }
 
-/// A failure carrying the short absolute rules at the head. When the rules
-/// cannot be read, the error goes out with none.
+/// A failure carrying the short absolute rules at the head. When the head
+/// or the rules cannot be read, the error goes out with an empty list.
 async fn failure<S: Storage>(store: &S, caller: &Caller, error: ToolError) -> ToolFailure {
     let absolute = match store.head().await {
         Ok(h) => Rules::read(store, &h, caller)
             .await
             .map(|r| r.absolute())
             .unwrap_or_default(),
+        Err(_) if cfg!(feature = "break_failure_head_rules") => {
+            return ToolFailure {
+                error,
+                absolute_rules: None,
+            };
+        }
         Err(_) => AbsoluteRules::default(),
     };
     ToolFailure {
@@ -527,7 +574,7 @@ async fn run<S: Storage>(
     server: &ServerInfo,
     caller: &Caller,
     spec: &ToolSpec,
-    args: &Args,
+    args: &Args<'_>,
 ) -> Result<Value, ToolError> {
     match spec.name {
         "kb_status" => status(store, server, caller).await,
@@ -539,6 +586,7 @@ async fn run<S: Storage>(
         }
         "kb_read" => read(store, caller, args).await,
         "kb_append" => {
+            refuse_protected(caller, args.text("path"))?;
             let req = AppendRequest {
                 path: args.text("path"),
                 heading: args.text("heading"),
@@ -548,6 +596,7 @@ async fn run<S: Storage>(
             written(store, caller, out).await
         }
         "kb_edit" => {
+            refuse_protected(caller, args.text("path"))?;
             let req = EditRequest {
                 path: args.text("path"),
                 expect_sha: args.text("expect_sha"),
@@ -558,6 +607,7 @@ async fn run<S: Storage>(
             written(store, caller, out).await
         }
         "kb_write" => {
+            refuse_protected(caller, args.text("path"))?;
             let req = WriteRequest {
                 path: args.text("path"),
                 content: args.text("content"),
@@ -568,6 +618,15 @@ async fn run<S: Storage>(
             written(store, caller, out).await
         }
         "kb_move" => {
+            if !caller.may_write(args.text("from")) && !cfg!(feature = "break_protect_move_source")
+            {
+                return Err(ToolError::Protected);
+            }
+            if !caller.may_write(args.text("to"))
+                && !cfg!(feature = "break_protect_move_destination")
+            {
+                return Err(ToolError::Protected);
+            }
             let req = MoveRequest {
                 from: args.text("from"),
                 to: args.text("to"),
@@ -576,6 +635,16 @@ async fn run<S: Storage>(
             written(store, caller, out).await
         }
         _ => Err(ToolError::UnknownTool),
+    }
+}
+
+/// Refuses a path the caller may not change. It looks at the path only, so
+/// the answer never says whether the file exists.
+fn refuse_protected(caller: &Caller, path: &str) -> Result<(), ToolError> {
+    if caller.may_write(path) {
+        Ok(())
+    } else {
+        Err(ToolError::Protected)
     }
 }
 
@@ -589,7 +658,7 @@ fn with_rules(v: &mut Value, rules: &Rules) {
     }
 }
 
-fn context(caller: &Caller, args: &Args) -> CommitContext {
+fn context(caller: &Caller, args: &Args<'_>) -> CommitContext {
     CommitContext {
         client: caller.client().to_owned(),
         session: caller.session().to_owned(),
@@ -617,7 +686,7 @@ async fn status<S: Storage>(
                 json!(cred.map(|c| c.expose().to_owned())),
             );
         }
-        if cfg!(feature = "break_status_note_content") {
+        if cfg!(feature = "break_status_rules_on_success") {
             let rules = Rules::read(store, &head, caller).await?;
             m.insert("rules".to_owned(), rules.to_json());
         }
@@ -637,32 +706,37 @@ fn commit_arg(s: &str) -> Result<CommitId, ArgProblem> {
     }
 }
 
-async fn read<S: Storage>(store: &S, caller: &Caller, args: &Args) -> Result<Value, ToolError> {
+/// kb_read: the file at `at` (default: the head) and the rules at the head.
+/// The head is resolved once, so without `at` the file and the rules come
+/// from the same commit.
+async fn read<S: Storage>(store: &S, caller: &Caller, args: &Args<'_>) -> Result<Value, ToolError> {
     let raw = args.text("path");
     let path = match NotePath::parse(raw) {
         Ok(p) => p,
         Err(_) if cfg!(feature = "break_read_path") => NotePath::unchecked(raw),
         Err(rule) => return Err(ToolError::InvalidPath(rule)),
     };
-    let at = match args.opt("at") {
-        Some(s) => commit_arg(s)?,
-        None => store.head().await?,
-    };
+    let asked = args.opt("at").map(commit_arg).transpose()?;
+    let head = store.head().await?;
+    let at = asked.unwrap_or_else(|| head.clone());
     let file = match store.read(&at, path.as_str()).await {
         Ok(Some(f)) => f,
         Ok(None) => return Err(ToolError::FileNotFound),
         Err(StorageError::NotFound) => return Err(ToolError::CommitNotFound),
         Err(e) => return Err(e.into()),
     };
-    let rules_at = if cfg!(feature = "break_read_rules_commit") {
+    let rules_at = if cfg!(feature = "break_read_rules_at_head") {
+        at.clone()
+    } else if cfg!(feature = "break_read_rules_commit") {
         store.head().await?
     } else {
-        at.clone()
+        head
     };
     let rules = Rules::read(store, &rules_at, caller).await?;
     let mut v = json!({
         "path": path.as_str(),
         "commit": at.as_str(),
+        "rules_commit": rules_at.as_str(),
         "sha": file.sha.as_str(),
         "content": file.content,
     });
@@ -672,8 +746,9 @@ async fn read<S: Storage>(store: &S, caller: &Caller, args: &Args) -> Result<Val
 
 /// The response to a write: the new commit, the file and its new blob sha,
 /// and the rules at the new commit. The write has landed even when the
-/// rules cannot be read afterwards; the response then says so instead of
-/// carrying them.
+/// rules cannot be read afterwards; the response then says so with
+/// `rules_unavailable: true` and, when a second read succeeds, carries the
+/// short absolute rules in `absolute_rules`.
 async fn written<S: Storage>(
     store: &S,
     caller: &Caller,
@@ -685,12 +760,24 @@ async fn written<S: Storage>(
         "path": out.path,
         "sha": out.sha.as_str(),
     });
-    match Rules::read(store, &out.commit, caller).await {
-        Ok(rules) => with_rules(&mut v, &rules),
-        Err(_) => {
-            if let Some(m) = v.as_object_mut() {
-                m.insert("rules_unavailable".to_owned(), json!(true));
-            }
+    if let Ok(rules) = Rules::read(store, &out.commit, caller).await {
+        with_rules(&mut v, &rules);
+        return Ok(v);
+    }
+    let absolute = if cfg!(feature = "break_written_absolute_rules") {
+        None
+    } else {
+        Rules::read(store, &out.commit, caller)
+            .await
+            .ok()
+            .map(|r| r.absolute().to_json())
+    };
+    if let Some(m) = v.as_object_mut() {
+        if !cfg!(feature = "break_written_rules_unavailable") {
+            m.insert("rules_unavailable".to_owned(), json!(true));
+        }
+        if let Some(a) = absolute {
+            m.insert("absolute_rules".to_owned(), a);
         }
     }
     Ok(v)

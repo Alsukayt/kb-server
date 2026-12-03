@@ -133,6 +133,14 @@ fn checked(field: ContextField, value: &str, required_off: bool) -> Result<&str,
     Ok(v)
 }
 
+/// Checks one commit context value as the commit message does: trimmed, it
+/// is non empty, at most [`MAX_CONTEXT_BYTES`] bytes, and holds no control,
+/// separator or format character. The caller uses it for the client and the
+/// session.
+pub(crate) fn check_context(field: ContextField, value: &str) -> Result<(), WriteError> {
+    checked(field, value, false).map(|_| ())
+}
+
 /// Builds the commit message. Refuses an empty, long or multi line value,
 /// and one holding a format character.
 pub(crate) fn message(action: Action<'_>, ctx: &CommitContext) -> Result<String, WriteError> {

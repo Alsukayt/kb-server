@@ -94,6 +94,7 @@ kb-core break_debug_redaction debug_of_tool_types_hides_rules
 
 # The caller and the scope of a grant.
 kb-core break_caller_folder caller_folder_must_be_one_segment
+kb-core break_caller_context caller_refuses_bad_client_and_session
 kb-core break_scope_list read_grant_lists_only_read_tools
 kb-core break_scope_call read_grant_calling_write_tool_is_unknown_tool
 kb-core break_tool_name_exact unknown_tool_is_refused
@@ -103,23 +104,46 @@ kb-core break_args_unknown_field unknown_argument_is_refused
 kb-core break_args_required missing_required_argument_is_refused
 kb-core break_args_types wrong_argument_type_is_refused
 kb-core break_args_reason_required write_tools_require_reason
+kb-core break_args_text_cap text_arguments_are_capped
 
 # Rules: organization first, full on success, short on error.
 kb-core break_rules_order organization_rules_come_first
 kb-core break_error_short_rules error_carries_absolute_rules_only
 kb-core break_absolute_cap absolute_rules_are_capped
+kb-core break_absolute_cap absolute_unclosed_fence_runs_to_end_under_cap
+kb-core break_absolute_sticky absolute_cap_keeps_organization_first
+kb-core break_absolute_heading_form absolute_heading_forms_are_normalised
+kb-core break_absolute_setext absolute_section_ends_at_setext_heading
 kb-core break_success_rules success_carries_full_rules
 
 # kb_router: one commit, the caller's own area only.
 kb-core break_router_one_commit router_reads_everything_at_one_commit
 kb-core break_router_privacy router_shows_only_callers_own_area
 
-# kb_read: path rule, commit id shape, rules at the file's commit.
+# kb_read: path rule, commit id shape; rules at the head, and without at the
+# file and the rules at one head.
 kb-core break_read_path read_checks_path
 kb-core break_read_commit_format read_refuses_malformed_commit
 kb-core break_read_rules_commit read_rules_and_file_at_same_commit
-kb-core break_read_rules_commit read_at_an_old_commit
+kb-core break_read_rules_at_head read_at_an_old_commit
 
 # kb_status: no note content, never the credential value.
-kb-core break_status_note_content status_returns_no_note_content
+kb-core break_status_rules_on_success status_success_carries_no_rules
+kb-core break_status_rules_on_error status_errors_carry_no_rules
 kb-core break_status_credential_value status_never_returns_credential_value
+
+# The write tools refuse rules/ and other people's folders under users/.
+kb-core break_protect_rules write_tools_refuse_rules_folder
+kb-core break_protect_other_users write_tools_refuse_other_users_folders
+kb-core break_protect_move_source move_refuses_protected_source
+kb-core break_protect_move_destination move_refuses_protected_destination
+
+# Errors and writes when rules or the head cannot be read.
+kb-core break_failure_head_rules error_without_head_carries_empty_absolute_rules
+kb-core break_written_rules_unavailable write_reports_rules_unavailable
+kb-core break_written_absolute_rules write_attaches_absolute_rules_when_full_rules_fail
+
+# The commit limits hold through the tool layer.
+kb-core break_commit_length tool_layer_enforces_commit_limits
+kb-core break_commit_line_separators tool_layer_enforces_commit_limits
+kb-core break_commit_control_chars tool_layer_enforces_commit_limits

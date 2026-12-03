@@ -7,13 +7,27 @@
 //! order, under one fixed sentence ([`PRECEDENCE`]) saying that a personal
 //! rule never overrides an organization rule.
 //!
-//! The short absolute rules are the lines of every section headed
-//! `## Absolute rules` (case of the words ignored, level 2 exactly) in the
-//! same files, in the same order, at most [`MAX_ABSOLUTE_BYTES`] in all.
+//! The short absolute rules are the lines of every absolute rules section in
+//! the same files, in the same order, at most [`MAX_ABSOLUTE_BYTES`] in all.
 //! Whole lines are kept in order until the next line would pass the cap;
-//! the lines left out are counted. Error responses carry only these, never
-//! the full block: a long rules block on an error was once refused by the
-//! model as untrusted text.
+//! from then on every line is left out, the personal file's too, so a short
+//! personal line never takes the place of an organization line. The lines
+//! left out are counted. Error responses carry only these, never the full
+//! block: a long rules block on an error was once refused by the model as
+//! untrusted text.
+//!
+//! The accepted heading: an ATX heading of level 2 (exactly two `#`) whose
+//! words are `Absolute rules`, in any case, with any run of spaces or tabs
+//! between and around the words, and at most one colon at the end. So
+//! `## Absolute rules`, `##  absolute  RULES` and `## Absolute rules:` all
+//! open a section; `### Absolute rules`, `## Absolute rules::` and a setext
+//! heading do not. Headings in frontmatter and in fenced code are ignored.
+//!
+//! The section ends at the next ATX heading of level 1 or 2, at the next
+//! setext heading (a paragraph underlined with `=` or `-`, both level 1 or
+//! 2), or at the end of the file. A fence that is never closed hides every
+//! heading after it, so the section then runs to the end of the file; the
+//! cap still applies to it.
 //!
 //! No type here prints rule text in its `Debug` output.
 
@@ -30,7 +44,8 @@ pub const ORG_RULES: &str = "rules/org.md";
 pub const PRECEDENCE: &str =
     "Organization rules come first. A personal rule never overrides an organization rule.";
 
-/// The heading of the section that holds a file's absolute rules.
+/// The usual heading of the section that holds a file's absolute rules.
+/// Other spacing, any case and one trailing colon are accepted too.
 pub const ABSOLUTE_HEADING: &str = "## Absolute rules";
 
 /// The most bytes of absolute rules an error carries.
@@ -116,7 +131,8 @@ impl Rules {
             let mut kept: Vec<&str> = Vec::new();
             for line in absolute_lines(&file.text) {
                 let cost = line.len() + 1;
-                let over = used + cost > MAX_ABSOLUTE_BYTES || out.left_out_lines > 0;
+                let sticky = out.left_out_lines > 0 && !cfg!(feature = "break_absolute_sticky");
+                let over = used + cost > MAX_ABSOLUTE_BYTES || sticky;
                 if over && !cfg!(feature = "break_absolute_cap") {
                     if !line.trim().is_empty() {
                         out.left_out_lines += 1;
@@ -140,20 +156,45 @@ impl Rules {
     }
 }
 
+/// True when an ATX heading line opens an absolute rules section. See the
+/// module documentation for the accepted form.
+fn is_absolute_heading(h: &markdown::Heading) -> bool {
+    if h.level != 2 {
+        return false;
+    }
+    if cfg!(feature = "break_absolute_heading_form") {
+        return h.text.eq_ignore_ascii_case(ABSOLUTE_HEADING);
+    }
+    let words: Vec<&str> = h.text.trim_start_matches('#').split_whitespace().collect();
+    let joined = words.join(" ");
+    let name = joined.strip_suffix(':').unwrap_or(&joined).trim_end();
+    name.eq_ignore_ascii_case("absolute rules")
+}
+
 /// The lines of every absolute rules section of one file, outer blank
 /// lines removed, line ends trimmed.
 fn absolute_lines(content: &str) -> Vec<&str> {
     let lines: Vec<&str> = content.split('\n').map(str::trim_end).collect();
     let headings = markdown::headings(&lines);
+    let setext = if cfg!(feature = "break_absolute_setext") {
+        Vec::new()
+    } else {
+        markdown::setext_headings(&lines)
+    };
     let mut out = Vec::new();
     for (i, h) in headings.iter().enumerate() {
-        if h.level != 2 || !h.text.eq_ignore_ascii_case(ABSOLUTE_HEADING) {
+        if !is_absolute_heading(h) {
             continue;
         }
-        let end = headings[i + 1..]
+        let atx_end = headings[i + 1..]
             .iter()
             .find(|n| n.level <= 2)
             .map_or(lines.len(), |n| n.line);
+        let setext_end = setext
+            .iter()
+            .find(|n| n.line > h.line)
+            .map_or(lines.len(), |n| n.line);
+        let end = atx_end.min(setext_end);
         let mut section = &lines[h.line + 1..end];
         while section.first().is_some_and(|l| l.trim().is_empty()) {
             section = &section[1..];

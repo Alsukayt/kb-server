@@ -3,8 +3,9 @@
 //!
 //! The platform resolves the signed in account to a folder under `users/`
 //! through the identity map, reads the grant's scope, and names the client
-//! and the session. The core trusts these values and checks only the shape
-//! of the folder name.
+//! and the session. The core checks the shape of the folder name, and holds
+//! the client and the session to the rules of the commit message, so a bad
+//! value is refused here and not after every write guard has passed.
 //!
 //! Room for organizations, not built in version 1: a caller will also carry
 //! the groups it belongs to, and the permissions file will map folders to
@@ -12,8 +13,17 @@
 //! tools check them before every read and write. An agent team will be a
 //! second kind of caller with its own folder outside `users/`.
 
+use crate::commit::{self, ContextField};
 use crate::path::NotePath;
+use crate::writes::WriteError;
 use std::fmt;
+
+/// The folder of the organization's rule files. Never written through the
+/// server.
+pub const RULES_FOLDER: &str = "rules";
+
+/// The folder that holds one folder per person.
+pub const USERS_FOLDER: &str = "users";
 
 /// What a grant allows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,19 +42,29 @@ impl Scope {
     }
 }
 
-/// The folder name given for a caller breaks the rule.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct FolderRefused;
+/// Why a caller was refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CallerRefused {
+    /// The folder name breaks the rule.
+    Folder,
+    /// The client or the session breaks the rules of the commit message:
+    /// [`WriteError::MissingContext`], [`WriteError::ContextTooLong`] or
+    /// [`WriteError::ContextControlChar`], naming the field.
+    Context(WriteError),
+}
 
-impl fmt::Display for FolderRefused {
+impl fmt::Display for CallerRefused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(
-            "a caller folder must be one lowercase path segment under users/, not named archive",
-        )
+        match self {
+            CallerRefused::Folder => f.write_str(
+                "a caller folder must be one lowercase path segment under users/, not named archive",
+            ),
+            CallerRefused::Context(e) => write!(f, "{e}"),
+        }
     }
 }
 
-impl std::error::Error for FolderRefused {}
+impl std::error::Error for CallerRefused {}
 
 /// The caller of one tool call.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,21 +79,29 @@ impl Caller {
     /// A caller whose own folder is `users/<folder>/`.
     ///
     /// `folder` must be one segment that the path rule accepts, and not
-    /// `archive`. `client` and `session` go into every commit message; the
-    /// commit refuses an empty one, so the platform gives a fixed value
-    /// such as `unknown` when the client sends none.
+    /// `archive`. `client` and `session` go into every commit message, so
+    /// they follow its rules: after trimming, non empty, at most
+    /// [`MAX_CONTEXT_BYTES`](crate::commit::MAX_CONTEXT_BYTES) bytes, and no
+    /// control, line separator, paragraph separator or format character.
+    /// The platform gives a fixed value such as `unknown` when the client
+    /// sends none, and decides what to do with a client name refused here.
     pub fn new(
         folder: &str,
         scope: Scope,
         client: &str,
         session: &str,
-    ) -> Result<Self, FolderRefused> {
+    ) -> Result<Self, CallerRefused> {
         let one_segment = !folder.is_empty() && !folder.contains('/');
         let fits = one_segment
             && NotePath::parse(&format!("users/{folder}/README.md"))
                 .is_ok_and(|p| !p.is_in_archive());
         if !fits && !cfg!(feature = "break_caller_folder") {
-            return Err(FolderRefused);
+            return Err(CallerRefused::Folder);
+        }
+        if !cfg!(feature = "break_caller_context") {
+            commit::check_context(ContextField::Client, client).map_err(CallerRefused::Context)?;
+            commit::check_context(ContextField::Session, session)
+                .map_err(CallerRefused::Context)?;
         }
         Ok(Self {
             folder: folder.to_owned(),
@@ -101,6 +129,28 @@ impl Caller {
     /// The session, for commit messages.
     pub fn session(&self) -> &str {
         &self.session
+    }
+
+    /// True when this caller may change `path` through the server.
+    ///
+    /// Two places are refused for every write tool, for the source and the
+    /// destination of a move too: anything under `rules/`, because
+    /// organization rules outrank a person's own and are edited in git, not
+    /// through the server; and anything under `users/` outside the caller's
+    /// own folder, so one person never writes another's rules or notes. The
+    /// answer depends on the path only, never on whether the file exists.
+    /// The caller's own `users/<folder>/` stays writable, preferences.md
+    /// included. Permissions per folder for organizations go here later.
+    pub fn may_write(&self, path: &str) -> bool {
+        let mut segments = path.split('/');
+        match segments.next() {
+            Some(RULES_FOLDER) => cfg!(feature = "break_protect_rules"),
+            Some(USERS_FOLDER) => {
+                segments.next() == Some(self.folder.as_str())
+                    || cfg!(feature = "break_protect_other_users")
+            }
+            _ => true,
+        }
     }
 
     /// The router of the caller's own area: `users/<folder>/README.md`.

@@ -6,6 +6,10 @@
 //! block at the top of the file (between two `---` lines) are not headings.
 //! A section is a heading and every line after it up to the next heading of
 //! the same or a higher level (fewer or equal `#`), or the end of the file.
+//!
+//! The write guards know ATX headings only. Setext headings (a paragraph
+//! underlined with `=` or `-`) are found by [`setext_headings`] and used
+//! only to end the absolute rules section.
 
 /// A heading found in a file. Its `Debug` output shows the line and the
 /// level, never the text.
@@ -61,31 +65,41 @@ fn fence(line: &str) -> Option<(char, usize)> {
     (n >= 3).then_some((c, n))
 }
 
-/// Every heading of the file, in order. `lines` is the file split on `\n`.
-pub(crate) fn headings(lines: &[&str]) -> Vec<Heading> {
-    let mut out = Vec::new();
+/// For each line, true when it is plain text: outside a frontmatter block
+/// at the top and outside fenced code, and not a fence line itself.
+fn plain_lines(lines: &[&str]) -> Vec<bool> {
+    let mut plain = vec![true; lines.len()];
     let mut start = 0;
     if lines.first().map(|l| l.trim_end()) == Some("---")
         && let Some(end) = lines.iter().skip(1).position(|l| l.trim_end() == "---")
     {
         start = end + 2;
+        plain[..start].fill(false);
     }
     let mut open: Option<(char, usize)> = None;
     for (i, line) in lines.iter().enumerate().skip(start) {
         if let Some((c, n)) = fence(line) {
             match open {
-                None => {
-                    open = Some((c, n));
-                    continue;
-                }
-                Some((oc, on)) if oc == c && n >= on && line.trim().len() == n => {
-                    open = None;
-                    continue;
-                }
-                Some(_) => continue,
+                None => open = Some((c, n)),
+                Some((oc, on)) if oc == c && n >= on && line.trim().len() == n => open = None,
+                Some(_) => {}
             }
+            plain[i] = false;
+            continue;
         }
         if open.is_some() {
+            plain[i] = false;
+        }
+    }
+    plain
+}
+
+/// Every heading of the file, in order. `lines` is the file split on `\n`.
+pub(crate) fn headings(lines: &[&str]) -> Vec<Heading> {
+    let plain = plain_lines(lines);
+    let mut out = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        if !plain[i] {
             continue;
         }
         if let Some(level) = heading_level(line) {
@@ -95,6 +109,93 @@ pub(crate) fn headings(lines: &[&str]) -> Vec<Heading> {
                 text: line.trim().to_owned(),
             });
         }
+    }
+    out
+}
+
+/// The level of a setext underline: 1 for a run of `=`, 2 for a run of `-`,
+/// with up to three spaces before it and spaces after it.
+fn underline_level(line: &str) -> Option<usize> {
+    let t = line.trim_start_matches(' ');
+    if line.len() - t.len() > 3 {
+        return None;
+    }
+    let t = t.trim_end();
+    if !t.is_empty() && t.chars().all(|c| c == '=') {
+        Some(1)
+    } else if !t.is_empty() && t.chars().all(|c| c == '-') {
+        Some(2)
+    } else {
+        None
+    }
+}
+
+/// True when a line starts a list item or a block quote.
+fn starts_block(line: &str) -> bool {
+    let t = line.trim_start_matches(' ');
+    if line.len() - t.len() > 3 {
+        return false;
+    }
+    if t.starts_with('>') {
+        return true;
+    }
+    let marker_end = |rest: &str| rest.is_empty() || rest.starts_with([' ', '\t']);
+    if let Some(rest) = t.strip_prefix(['-', '*', '+']) {
+        return marker_end(rest);
+    }
+    let digits = t.len() - t.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    if (1..=9).contains(&digits)
+        && let Some(rest) = t[digits..].strip_prefix(['.', ')'])
+    {
+        return marker_end(rest);
+    }
+    false
+}
+
+/// Every setext heading of the file (a paragraph underlined with `=` or
+/// `-`), in order. `line` is the first line of the paragraph, `text` its
+/// lines joined by a space. A line of `-` under a list item or a quote is a
+/// thematic break, not a heading. Lines in frontmatter and fenced code are
+/// never part of one.
+pub(crate) fn setext_headings(lines: &[&str]) -> Vec<Heading> {
+    let plain = plain_lines(lines);
+    let mut out = Vec::new();
+    let mut used_as_underline = vec![false; lines.len()];
+    for i in 1..lines.len() {
+        if !plain[i] {
+            continue;
+        }
+        let Some(level) = underline_level(lines[i]) else {
+            continue;
+        };
+        let mut start = i;
+        let mut lazy = false;
+        while start > 0 {
+            let prev = start - 1;
+            let line = lines[prev];
+            if !plain[prev]
+                || line.trim().is_empty()
+                || heading_level(line).is_some()
+                || used_as_underline[prev]
+            {
+                break;
+            }
+            if starts_block(line) {
+                lazy = true;
+                break;
+            }
+            start = prev;
+        }
+        if start == i || lazy {
+            continue;
+        }
+        used_as_underline[i] = true;
+        let text: Vec<&str> = lines[start..i].iter().map(|l| l.trim()).collect();
+        out.push(Heading {
+            line: start,
+            level,
+            text: text.join(" "),
+        });
     }
     out
 }

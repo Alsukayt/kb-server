@@ -40,7 +40,7 @@ pub mod guard_suite;
 #[cfg(any(test, feature = "test-support"))]
 pub mod memory;
 
-pub use caller::{Caller, FolderRefused, Scope};
+pub use caller::{Caller, CallerRefused, Scope};
 pub use commit::{CommitContext, ContextField};
 pub use path::{NotePath, PathRule};
 pub use rules::{AbsoluteRules, Rules};
