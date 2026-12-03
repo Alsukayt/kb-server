@@ -122,13 +122,13 @@ Seven tools. Three read, four write, and all four writes go through one commit f
 | --- | --- | --- |
 | kb_status | Diagnostics only: build marker, whether the repository credential is set and its length (never its value), head commit. | Returns no note content. |
 | kb_router | Returns the standing rules and the router whole, both at one commit, and names that commit. | Nothing. Everything in one answer comes from one version of the repository. |
-| kb_read | Returns one file at a given commit, its blob sha, and the rules. | Nothing. |
-| kb_append | Adds text at the end of a named section. | A heading that does not exist (it lists the ones that do). A heading that appears twice. |
+| kb_read | Returns one file at a given commit, its blob sha, and the rules. | A path outside the read rule. Another person's users/<login>/personal/ folder, answered as if the file were missing. |
+| kb_append | Adds text at the end of a named section. | A heading that does not exist (it lists the ones that do). A heading that appears twice. Only ATX headings are read. |
 | kb_edit | Replaces one exact passage. | A passage found zero times or more than once. A stale expect_sha. A file with Windows line endings, rather than rewriting every line. |
 | kb_write | Creates or replaces a whole file. | Replacing an existing file without its sha. A replacement under half the old length, unless allow_shrink is set. |
 | kb_move | Renames a file in one commit. | A destination that exists. A source that reads back empty. |
 
-Every write commits with a check that the branch has not moved, so a change made elsewhere at the same moment makes the write fail rather than overwrite it.
+Every write commits with a check that the branch has not moved, so a change made elsewhere at the same moment makes the write fail rather than overwrite it. The write tools also refuse rules/ and every folder under users/ except the caller's own, so a planted note can never change the rules. Rules are edited in git. When rules/org.md exists but cannot be read, every write is refused.
 
 Every commit message records which client wrote it, in which session, and why. Git history becomes the record of who changed what, without adding a frontmatter field.
 
@@ -138,7 +138,7 @@ The standing rules ride on every response. On error responses the template sends
 
 The server is closed by default. Identity comes from the storage provider's login, and the server's own credential can reach the notes repository and nothing else.
 
-**Two separate login relationships.** To the assistant, the server is an OAuth server, and the assistant identifies itself with a Client ID Metadata Document, which the MCP specification of 28 July 2026 prefers. Dynamic client registration stays only as a fallback, because that revision deprecates it. To GitHub, the server is an OAuth client, registered by hand. The callback reads the GitHub login and compares it against an allowed list. Only a match gets a grant.
+**Two separate login relationships.** To the assistant, the server is an OAuth server, and the assistant identifies itself with a Client ID Metadata Document, which the MCP specification of 28 July 2026 prefers. Dynamic client registration stays only as a fallback, because that revision deprecates it. To GitHub, the server is an OAuth client, registered by hand. The callback reads the GitHub account and compares its permanent numeric id, never the login name, against an allowed list. Only a match gets a grant, and only if the identity map names a folder for that id. A consent page, shown before the GitHub sign in, names the app and asks for read or write.
 
 What the template enforces:
 
@@ -155,11 +155,11 @@ What the owner must do, and the setup guide checks:
 - Turn on two factor authentication for the storage account, with a security key or an authenticator app rather than SMS. Whoever holds that account can sign in to the server and read every note.
 - Accept that the notes pass through three providers: the storage provider, the hosting platform and the assistant's provider.
 
-What version 1 does not do: inside the boundary, a rule such as "keep personal notes out of work answers" is a request to the model, not a permission. Real permissions per folder arrive with organizations.
+What version 1 does not do: apart from another person's personal/ folder and the write limits above, a rule such as "keep personal notes out of work answers" is a request to the model, not a permission. Real permissions per folder arrive with organizations. The at argument of kb_read accepts any commit GitHub serves, so a note that was outside personal/ in an older commit stays readable there. Keep private notes in personal/ from the first commit.
 
 ## Optional encryption
 
-Off by default, chosen per folder. Files in a folder marked sensitive are stored encrypted in the repository. The server decrypts them at read time with a key held as a platform secret, and encrypts before every commit.
+Off by default, chosen per folder. Files in a folder that the owner lists in a platform setting are stored encrypted in the repository. The server decrypts them at read time and encrypts before every commit. Each file is sealed with AES-256-GCM under a data key for its folder. Each data key is wrapped by a master key that the platform keeps as a secret. The first encrypted write is refused until the owner has confirmed a backup of the master key.
 
 | Threat | Protected? | Why |
 | --- | --- | --- |
@@ -167,12 +167,15 @@ Off by default, chosen per folder. Files in a folder marked sensitive are stored
 | A local clone is copied from a lost or shared laptop | Yes | Same reason. |
 | The owner's storage login is taken | No | The thief signs in to the server, and the server decrypts for them. |
 | The hosting platform account is taken | No | The key lives there. |
+| Someone reads file names, note lengths or the time of each change | No | Only file content is encrypted. |
+| Someone who can write to the repository deletes a marker file | Refused by the server when the folder is listed in the platform setting | Otherwise new notes of that folder would be written in plain text. |
+| An old master key leaks after a rotation | No | Rotation rewraps the data keys and does not re-encrypt files, and history keeps the old wrapped keys. |
 
 What it costs: encrypted files cannot be read by local editors, by a direct repository connector, or by the checks, and their history shows no readable changes.
 
 Guidance in the template: encrypt little, and do not store what the assistant never needs, such as identity numbers or bank account numbers. The best protection for those is to leave them out.
 
-Open for the build: which encryption library to use, and how the key is rotated.
+The server uses the platform's Web Crypto. Rotation makes a new master key and rewraps the data keys, and the files are not re-encrypted. A lost master key loses the encrypted notes for good.
 
 ## Checks in version 1
 
@@ -200,9 +203,9 @@ The core holds routing, rules injection, the tools, the write guards and the log
 | Interface | What it must provide | Version 1 | Later |
 | --- | --- | --- | --- |
 | Storage | Resolve the head commit. Read a file at a commit with its blob sha. List a folder. Commit several file changes at once, refusing if the branch moved. | GitHub, through the Git Data API | GitLab, a self hosted git server, Cloudflare Artifacts |
-| Platform | Receive HTTP requests. Read secrets. A key value store for login grants. A deploy step that fails when a required secret is missing. | Cloudflare Workers | Any serverless or container host |
+| Platform | Receive HTTP requests. Read secrets. A store for login grants that applies each change once (a Durable Object on Cloudflare). A deploy step that fails when a required secret is missing. | Cloudflare Workers | Any serverless or container host |
 
-On GitHub, one commit costs five API requests however many files it carries: read the branch, read the parent commit, create a tree, create the commit, move the branch. That is what lets a rename be one commit.
+On GitHub, one commit costs seven API requests however many files it carries: read the branch, read the parent commit, read the tree, create a tree, create the commit, read the branch again, move the branch with force off. That is what lets a rename be one commit.
 
 A new adapter is accepted only when the same test suite that proves the guards on the first adapter passes on it unchanged.
 
@@ -231,7 +234,7 @@ The approval step is there because an agent can be wrong, and because a planted 
 | Need | Version 1, one person | Organization |
 | --- | --- | --- |
 | Who may connect | One allowed login | Each person signs in through the organization's identity provider, using the MCP Enterprise-Managed Authorization extension |
-| What a reader may see | Everything, with a request to the model to keep personal notes apart | A permissions file maps folders to groups, for reading and for writing. The server enforces it on every read and write. |
+| What a reader may see | Everything except another person's personal/ folder, which answers as missing. Writes are limited to the caller's own folder. The rest is a request to the model, not a permission. | A permissions file maps folders to groups, for reading and for writing. The server enforces it on every read and write. |
 | The person's own layer | One folder under users/ | One folder per person. Its profile is readable by everyone. Its rules and private notes are readable only by that person. |
 | The router a reader gets | The whole router | Only the lines that point at paths the reader may open, plus the reader's own folder |
 | The rules a reader gets | The person's rules | The organization's rules first, then the reader's own. A personal rule never overrides an organization rule. |

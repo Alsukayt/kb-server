@@ -1,5 +1,5 @@
 # docs
 
-ARCHITECTURE.md explains the design. SETUP.md, SETUP.ar.md, and the
-CHANGELOG, SECURITY and CONTRIBUTING files do not exist yet. Slice 9 writes
-them.
+ARCHITECTURE.md explains the design. SETUP.md is the setup guide, and
+SETUP.ar.md is the short Arabic guide. The CHANGELOG, SECURITY and
+CONTRIBUTING files are in the root of the repository.

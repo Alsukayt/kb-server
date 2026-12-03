@@ -25,6 +25,12 @@ scripts/                        local checks and the guard removal harness
 
 The design is in docs/ARCHITECTURE.md.
 
+## Set it up
+
+Follow docs/SETUP.md, from clone to a working connector. A short Arabic
+guide is in docs/SETUP.ar.md. To report a flaw, read SECURITY.md. To help,
+read CONTRIBUTING.md.
+
 ## Run the checks
 
 From the repository root, in PowerShell. The flag lets the script run for this one command when the machine blocks scripts:
