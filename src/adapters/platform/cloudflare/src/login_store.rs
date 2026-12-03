@@ -1453,6 +1453,75 @@ mod tests {
         );
     }
 
+    /// The sweep removes a client that never connected and was made more
+    /// than an hour ago, but not one a live pending sign in names: a slow
+    /// sign in must not lose its client between the consent page and the
+    /// GitHub callback.
+    #[tokio::test]
+    async fn sweep_keeps_a_client_a_live_sign_in_names() {
+        let t = MemoryTables::default();
+        let now = Utc::now();
+        let before = now - Duration::hours(1);
+        let client = |id: &str| WClient {
+            client_id: id.into(),
+            registration: "metadata_document".into(),
+            name: "Test client".into(),
+            client_uri: None,
+            redirect_uris: vec!["http://127.0.0.1:1/cb".into()],
+            secret_hash: None,
+            metadata_fetched_at: None,
+            created_at: now - Duration::hours(2),
+            last_connected_at: None,
+        };
+        let (waiting, idle, gone) = (
+            "https://waiting.example.test/c.json",
+            "https://idle.example.test/c.json",
+            "https://gone.example.test/c.json",
+        );
+        for id in [waiting, idle, gone] {
+            apply(&t, Op::InsertClient { client: client(id) }).unwrap();
+        }
+        let named = |id: &str, expires_at: DateTime<Utc>| Pending {
+            params: format!(
+                "response_type=code&client_id={}&state=s",
+                url::form_urlencoded::byte_serialize(id.as_bytes()).collect::<String>()
+            ),
+            bind_digest: token::digest("b"),
+            scope: Some("read".into()),
+            expires_at,
+        };
+        apply(
+            &t,
+            Op::PutPending {
+                id: "slow".into(),
+                pending: named(waiting, now + Duration::minutes(5)),
+            },
+        )
+        .unwrap();
+        apply(
+            &t,
+            Op::PutPending {
+                id: "old".into(),
+                pending: named(gone, now - Duration::hours(2)),
+            },
+        )
+        .unwrap();
+        let swept = apply(&t, Op::Sweep { before }).unwrap();
+        let kept = |id: &str| t.get(&format!("c/{}", hex_sha256(id))).unwrap().is_some();
+        assert!(kept(waiting), "the client of a live sign in was swept");
+        assert!(!kept(idle), "an idle client was kept");
+        assert!(!kept(gone), "the client of an expired sign in was kept");
+        assert_eq!(
+            swept,
+            Reply::Swept {
+                codes: 0,
+                tokens: 0,
+                clients: 2
+            }
+        );
+        assert!(t.get("p/slow").unwrap().is_some());
+    }
+
     #[tokio::test]
     async fn store_refuses_unreadable_ops() {
         let t = MemoryTables::default();

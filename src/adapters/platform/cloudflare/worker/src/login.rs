@@ -129,7 +129,7 @@ pub async fn authorize(req: Request, env: &Env, s: &Settings) -> Result<Response
         })
         .await
         .map_err(worker::Error::RustError)?;
-    let set_cookie = cookie::set(&id, &bind, s.loopback);
+    let set_cookie = cookie::set(&id, &bind, s);
     if cfg!(feature = "break_consent_step") {
         // Breakage: no consent step; the scope is set to write and the
         // browser goes straight on to GitHub.
@@ -222,12 +222,7 @@ pub async fn decide(mut req: Request, env: &Env, s: &Settings) -> Result<Respons
     else {
         return expired();
     };
-    let bound = cookie::bound(
-        cookies.as_deref(),
-        &d.pending_id,
-        &pending.bind_digest,
-        s.loopback,
-    );
+    let bound = cookie::bound(cookies.as_deref(), &d.pending_id, &pending.bind_digest, s);
     if !bound && !cfg!(feature = "break_decide_cookie") {
         return not_this_browser();
     }
@@ -245,7 +240,7 @@ pub async fn decide(mut req: Request, env: &Env, s: &Settings) -> Result<Respons
         };
         let mut r = redirect(&p.deny(&a))?;
         r.headers_mut()
-            .set("Set-Cookie", &cookie::clear(&d.pending_id, s.loopback))?;
+            .set("Set-Cookie", &cookie::clear(&d.pending_id, s))?;
         return Ok(r);
     }
     let op = Op::SetPendingScope {
@@ -402,7 +397,7 @@ pub async fn callback(req: Request, env: &Env, s: &Settings) -> Result<Response>
             );
         }
     };
-    if !cookie::bound(cookies.as_deref(), &id, &pending.bind_digest, s.loopback)
+    if !cookie::bound(cookies.as_deref(), &id, &pending.bind_digest, s)
         && !cfg!(feature = "break_callback_cookie")
     {
         return not_this_browser();
@@ -460,8 +455,7 @@ pub async fn callback(req: Request, env: &Env, s: &Settings) -> Result<Response>
         .await
         .map_err(|e| worker::Error::RustError(e.to_string()))?;
     let mut r = redirect(&to)?;
-    r.headers_mut()
-        .set("Set-Cookie", &cookie::clear(&id, s.loopback))?;
+    r.headers_mut().set("Set-Cookie", &cookie::clear(&id, s))?;
     Ok(r)
 }
 

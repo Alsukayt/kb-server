@@ -355,7 +355,7 @@ pub(crate) mod tests {
         Settings::load(|n| m.get(n).cloned())
     }
 
-    fn with(
+    pub(crate) fn with(
         mut m: HashMap<&'static str, String>,
         k: &'static str,
         v: &str,

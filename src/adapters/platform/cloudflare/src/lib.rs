@@ -13,6 +13,7 @@
 //! - [`provider`]: the oauth-provider setup built from the settings.
 //! - [`cimd`]: the limits on fetching a Client ID Metadata Document.
 //! - [`consent`], [`cookie`]: the consent page and the browser binding.
+//! - [`signin`]: the binding check of the consent answer and the callback.
 //! - [`github`]: the OAuth client towards GitHub.
 //! - [`identity`]: the identity map, `.kb/identities.toml`.
 //! - [`grant`]: what a grant records: account, folder and scope.
@@ -44,6 +45,7 @@ pub mod provider;
 pub mod revoke;
 pub mod routes;
 pub mod settings;
+pub mod signin;
 
 #[cfg(test)]
 mod flow_tests;
