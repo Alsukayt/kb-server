@@ -162,6 +162,13 @@ pub enum StorageError {
     BranchMoved,
     /// The commit, folder or file named does not exist.
     NotFound,
+    /// A change would put a file where the parent commit, or another change
+    /// of the same commit, has a folder. Nothing was committed.
+    PathIsFolder,
+    /// A change would put a file under a path that is a file in the parent
+    /// commit or in another change of the same commit. Nothing was
+    /// committed.
+    ParentIsFile,
     /// Any other failure of the adapter.
     Adapter {
         /// A fixed description, written in the adapter's source.
@@ -176,6 +183,8 @@ impl fmt::Display for StorageError {
         match self {
             StorageError::BranchMoved => f.write_str("the branch moved since it was read"),
             StorageError::NotFound => f.write_str("not found in storage"),
+            StorageError::PathIsFolder => f.write_str("the destination is a folder"),
+            StorageError::ParentIsFile => f.write_str("a parent of the destination is a file"),
             StorageError::Adapter {
                 what,
                 status: Some(s),
@@ -203,7 +212,8 @@ pub trait Storage {
     async fn read(&self, at: &CommitId, path: &str) -> Result<Option<FileAtCommit>, StorageError>;
 
     /// The entries directly inside `folder` at a commit, sorted by name.
-    /// The root folder is `""`. `NotFound` when the folder does not exist.
+    /// The root folder is `""`. `NotFound` when the commit or the folder
+    /// does not exist.
     async fn list(&self, at: &CommitId, folder: &str) -> Result<Vec<Entry>, StorageError>;
 
     /// Commits all `changes` at once as one new commit whose parent is
@@ -218,9 +228,12 @@ pub trait Storage {
     ///    exist at `parent` fails the whole commit (`NotFound` or an adapter
     ///    error). An empty `changes` list is refused with an adapter error.
     /// 3. One path is never both a file and a folder. A change that would
-    ///    put a file where `parent` (or another change) has a folder, or a
-    ///    file under a path that is a file, fails the whole commit with an
-    ///    adapter error.
+    ///    put a file where `parent` (or another change) has a folder fails
+    ///    the whole commit with `PathIsFolder`. A change that would put a
+    ///    file under a path that is a file fails it with `ParentIsFile`.
+    ///    When one commit breaks both ways, either answer will do. These two
+    ///    are typed so the model is told plainly what is wrong, whatever
+    ///    text the provider gave.
     /// 4. The branch is never forced. The adapter reads the branch head
     ///    immediately before it moves the branch, refuses with
     ///    `BranchMoved` when that head is not `parent`, and moves the branch

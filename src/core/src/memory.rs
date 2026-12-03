@@ -11,7 +11,8 @@
 //!
 //! It enforces the storage contract of [`Storage::commit`]: a commit needs
 //! at least one change, a Delete of a missing file fails the whole commit,
-//! and no path may be both a file and a folder.
+//! and no path may be both a file and a folder (`PathIsFolder` or
+//! `ParentIsFile`).
 
 use crate::storage::{
     BlobSha, Change, CommitId, Entry, EntryKind, FileAtCommit, Storage, StorageError,
@@ -60,6 +61,37 @@ fn file_and_folder(tree: &BTreeMap<String, String>) -> bool {
         path.match_indices('/')
             .any(|(i, _)| tree.contains_key(&path[..i]))
     })
+}
+
+/// The typed refusal for a tree where one path is both a file and a folder,
+/// told from the first Put that causes it: a Put over a folder is
+/// `PathIsFolder`, a Put under a file is `ParentIsFile`.
+fn clash(tree: &BTreeMap<String, String>, changes: &[Change]) -> StorageError {
+    if cfg!(feature = "break_memory_conflict_typed") {
+        return StorageError::Adapter {
+            what: "a path would be both a file and a folder",
+            status: None,
+        };
+    }
+    for change in changes {
+        let Change::Put { path, .. } = change else {
+            continue;
+        };
+        let folder = format!("{path}/");
+        if tree.keys().any(|p| p.starts_with(&folder)) {
+            return StorageError::PathIsFolder;
+        }
+        let under_file = path
+            .match_indices('/')
+            .any(|(i, _)| tree.contains_key(&path[..i]));
+        if under_file {
+            if cfg!(feature = "break_memory_conflict_kind") {
+                return StorageError::PathIsFolder;
+            }
+            return StorageError::ParentIsFile;
+        }
+    }
+    StorageError::PathIsFolder
 }
 
 fn commit_id(counter: u64, parent: Option<&CommitId>, message: &str) -> CommitId {
@@ -200,10 +232,7 @@ impl Storage for MemoryStore {
             }
         }
         if file_and_folder(&tree) && !cfg!(feature = "break_memory_file_folder") {
-            return Err(StorageError::Adapter {
-                what: "a path would be both a file and a folder",
-                status: None,
-            });
+            return Err(clash(&tree, changes));
         }
         state.counter += 1;
         let id = commit_id(state.counter, Some(parent), message);

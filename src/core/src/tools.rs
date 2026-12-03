@@ -23,6 +23,11 @@
 //! call, so the answer never says whether the file exists. See
 //! [`Caller::may_write`].
 //!
+//! Reads: kb_read takes any path that follows the read rule
+//! ([`ReadPath`]), wider than the write rule, so notes moved in from before
+//! the template can be read. Another person's `users/<folder>/personal/` is
+//! answered exactly like a missing file. See [`Caller::may_read`].
+//!
 //! Size: every text argument holds at most [`MAX_TEXT_ARG_BYTES`] bytes,
 //! checked with the schema, before any storage call.
 //!
@@ -34,7 +39,7 @@
 
 use crate::caller::Caller;
 use crate::commit::CommitContext;
-use crate::path::{NotePath, PathRule};
+use crate::path::{ReadPath, ReadRule};
 use crate::router;
 use crate::rules::{AbsoluteRules, Rules};
 use crate::server::ServerInfo;
@@ -147,7 +152,11 @@ pub const TOOLS: &[ToolSpec] = &[
     },
     ToolSpec {
         name: "kb_append",
-        description: "Adds text at the end of one section of a file. Refuses a heading that is missing (it lists the headings) or that appears more than once.",
+        description: if cfg!(feature = "break_append_atx_description") {
+            "Adds text at the end of one section of a file. Refuses a heading that is missing (it lists the headings) or that appears more than once."
+        } else {
+            "Adds text at the end of one section of a file. Only ATX headings count as section headings: lines that start with #, such as ## Decisions. A heading underlined with = or - is not one. Refuses a heading that is missing (it lists the headings) or that appears more than once."
+        },
         writes: true,
         fields: &[
             PATH,
@@ -361,11 +370,12 @@ pub enum ToolError {
     UnknownTool,
     /// The arguments break the schema.
     Arguments(ArgProblem),
-    /// kb_read: the path breaks the path rule.
-    InvalidPath(PathRule),
+    /// kb_read: the path breaks the read rule.
+    InvalidPath(ReadRule),
     /// kb_read: the commit does not exist.
     CommitNotFound,
-    /// kb_read: the file does not exist at that commit.
+    /// kb_read: the file does not exist at that commit, or it lies in
+    /// another person's `personal/` folder. The two are one answer.
     FileNotFound,
     /// A write tool named a path under `rules/` or under another person's
     /// folder. The same answer whether the file exists or not.
@@ -709,16 +719,34 @@ fn commit_arg(s: &str) -> Result<CommitId, ArgProblem> {
 /// kb_read: the file at `at` (default: the head) and the rules at the head.
 /// The head is resolved once, so without `at` the file and the rules come
 /// from the same commit.
+///
+/// The path follows the read rule ([`ReadPath`]), wider than the write rule.
+/// A path in another person's `users/<folder>/personal/` gets exactly the
+/// answer of a missing file: the commit is checked the same way, the file
+/// itself is never opened, so no error it could raise tells that it exists.
 async fn read<S: Storage>(store: &S, caller: &Caller, args: &Args<'_>) -> Result<Value, ToolError> {
     let raw = args.text("path");
-    let path = match NotePath::parse(raw) {
+    let path = match ReadPath::parse(raw) {
         Ok(p) => p,
-        Err(_) if cfg!(feature = "break_read_path") => NotePath::unchecked(raw),
+        Err(_) if cfg!(feature = "break_read_path") => ReadPath::unchecked(raw),
         Err(rule) => return Err(ToolError::InvalidPath(rule)),
     };
     let asked = args.opt("at").map(commit_arg).transpose()?;
     let head = store.head().await?;
     let at = asked.unwrap_or_else(|| head.clone());
+    if !caller.may_read(path.as_str()) {
+        if cfg!(feature = "break_read_personal_answer") {
+            return Err(ToolError::Protected);
+        }
+        if cfg!(feature = "break_read_personal_commit") {
+            return Err(ToolError::FileNotFound);
+        }
+        return match store.list(&at, "").await {
+            Ok(_) => Err(ToolError::FileNotFound),
+            Err(StorageError::NotFound) => Err(ToolError::CommitNotFound),
+            Err(e) => Err(e.into()),
+        };
+    }
     let file = match store.read(&at, path.as_str()).await {
         Ok(Some(f)) => f,
         Ok(None) => return Err(ToolError::FileNotFound),

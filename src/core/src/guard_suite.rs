@@ -98,6 +98,7 @@ macro_rules! guard_suite {
             write_refuses_moved_branch,
             write_refuses_file_under_a_file,
             write_refuses_file_over_a_folder,
+            write_refuses_file_under_a_plain_file,
             move_renames_in_one_commit,
             move_out_of_archive,
             move_refuses_existing_destination,
@@ -107,6 +108,7 @@ macro_rules! guard_suite {
             move_checks_destination_path,
             move_refuses_moved_branch,
             move_refuses_destination_over_a_folder,
+            move_refuses_destination_under_a_plain_file,
             commit_message_holds_client_session_reason,
             commit_message_accepts_200_bytes,
             every_write_refuses_empty_reason,
@@ -349,14 +351,15 @@ fn refused_as(got: Result<WriteOutcome, WriteError>, want: &str) {
     }
 }
 
-/// Asserts the write was refused by the storage with an adapter error.
-fn refused_by_storage(got: Result<WriteOutcome, WriteError>) {
+/// Asserts the write was refused by the storage with `want`, and that the
+/// answer says so in plain words.
+fn refused_by_storage(got: Result<WriteOutcome, WriteError>, want: StorageError, text: &str) {
     match got {
         Ok(o) => panic!("expected a storage refusal, the write succeeded: {o:?}"),
-        Err(e) => assert!(
-            matches!(e, WriteError::Storage(StorageError::Adapter { .. })),
-            "expected a storage refusal, got {e:?}"
-        ),
+        Err(e) => {
+            assert_eq!(e, WriteError::Storage(want));
+            assert_eq!(e.to_string(), text);
+        }
     }
 }
 
@@ -570,22 +573,27 @@ pub async fn storage_commit_is_all_or_nothing<S: Storage>(store: S) {
     assert_eq!(at_head(&store, "notes/b.md").await, None);
 }
 
-/// A commit that would leave one path both a file and a folder is refused
-/// with an adapter error, and nothing is committed: a file under a file, a
-/// file over a folder, and both inside one commit.
+/// A commit that would leave one path both a file and a folder is refused,
+/// and nothing is committed: a file under a file is `ParentIsFile`, a file
+/// over a folder is `PathIsFolder`, and both inside one commit is either.
 pub async fn storage_refuses_file_and_folder_on_one_path<S: Storage>(store: S) {
     seed(&store, &[("notes/a.md", "a\n"), ("notes/x.md/y.md", "y\n")]).await;
     let h = head(&store).await;
+    let either = [StorageError::ParentIsFile, StorageError::PathIsFolder];
     let cases = [
-        vec![put("notes/a.md/b.md", "b\n")],
-        vec![put("notes/x.md", "x\n")],
-        vec![put("new/f.md", "f\n"), put("new/f.md/g.md", "g\n")],
+        (vec![put("notes/a.md/b.md", "b\n")], &either[..1]),
+        (vec![put("notes/a.md/c/d.md", "d\n")], &either[..1]),
+        (vec![put("notes/x.md", "x\n")], &either[1..]),
+        (
+            vec![put("new/f.md", "f\n"), put("new/f.md/g.md", "g\n")],
+            &either[..],
+        ),
     ];
-    for changes in cases {
+    for (changes, allowed) in cases {
         let got = store.commit(&h, &changes, "guard suite: clash").await;
         assert!(
-            matches!(got, Err(StorageError::Adapter { .. })),
-            "{changes:?}: {got:?}"
+            got.as_ref().is_err_and(|e| allowed.contains(e)),
+            "{changes:?}: want one of {allowed:?}, got {got:?}"
         );
         assert_eq!(head(&store).await, h);
     }
@@ -1211,12 +1219,55 @@ pub async fn write_refuses_file_over_a_folder<S: Storage>(store: S) {
     seed(&s, &[("notes/x.md/y.md", "# Y\n")]).await;
     let before = head(&s).await;
     let got = writes::write(&s, &context(), write_req("notes/x.md", "# X\n", None)).await;
-    refused_by_storage(got);
+    refused_by_storage(
+        got,
+        StorageError::PathIsFolder,
+        "the destination is a folder",
+    );
     assert_eq!(head(&s).await, before);
     assert_eq!(
         at_head(&s, "notes/x.md/y.md").await.as_deref(),
         Some("# Y\n")
     );
+}
+
+/// Write refuses a file under a file that the path rule cannot catch: a
+/// file with no extension, from before the template. The read finds no file
+/// at the path, and the storage refuses the commit with a plain answer.
+pub async fn write_refuses_file_under_a_plain_file<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    seed(&s, &[("notes/alpha", "plain file\n")]).await;
+    let before = head(&s).await;
+    let got = writes::write(&s, &context(), write_req("notes/alpha/b.md", "# B\n", None)).await;
+    refused_by_storage(
+        got,
+        StorageError::ParentIsFile,
+        "a parent of the destination is a file",
+    );
+    assert_eq!(head(&s).await, before);
+    assert_eq!(
+        at_head(&s, "notes/alpha").await.as_deref(),
+        Some("plain file\n")
+    );
+}
+
+/// Move refuses a destination under a file, with the plain answer.
+pub async fn move_refuses_destination_under_a_plain_file<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    seed(
+        &s,
+        &[("notes/a.md", "# A\n"), ("notes/alpha", "plain file\n")],
+    )
+    .await;
+    let before = head(&s).await;
+    let got = writes::move_note(&s, &context(), move_req("notes/a.md", "notes/alpha/a.md")).await;
+    refused_by_storage(
+        got,
+        StorageError::ParentIsFile,
+        "a parent of the destination is a file",
+    );
+    assert_eq!(head(&s).await, before);
+    assert_eq!(at_head(&s, "notes/a.md").await.as_deref(), Some("# A\n"));
 }
 
 // Tests: move.
@@ -1328,7 +1379,11 @@ pub async fn move_refuses_destination_over_a_folder<S: Storage>(store: S) {
     seed(&s, &[("notes/a.md", "# A\n"), ("notes/x.md/y.md", "# Y\n")]).await;
     let before = head(&s).await;
     let got = writes::move_note(&s, &context(), move_req("notes/a.md", "notes/x.md")).await;
-    refused_by_storage(got);
+    refused_by_storage(
+        got,
+        StorageError::PathIsFolder,
+        "the destination is a folder",
+    );
     assert_eq!(head(&s).await, before);
     assert_eq!(at_head(&s, "notes/a.md").await.as_deref(), Some("# A\n"));
 }
