@@ -7,6 +7,11 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
+# Runs the guard suite against a real repository. It compiles only in this
+# crate's own unit tests, and it also needs the settings in environment
+# variables at run time. See the module live in src/live.rs.
+live-github = []
+
 # Guard removal, as in kb-core. Each break_ feature removes exactly one
 # guard of this adapter, so that scripts/remove-guards.* can check a test
 # notices. Every break_ feature has a line in scripts/guards.txt and enables

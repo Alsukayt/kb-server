@@ -18,6 +18,10 @@ compile_error!(
     "a break_ feature removes a guard. It compiles only under cargo test --lib, for the guard removal harness only, never in a build."
 );
 
+// The live test runs only in this crate's own unit tests.
+#[cfg(all(feature = "live-github", not(test)))]
+compile_error!("live-github is for cargo test --lib only.");
+
 mod base64;
 pub mod store;
 pub mod transport;
@@ -29,3 +33,6 @@ pub use transport::{API_BASE, Method, Request, Response, Transport, TransportErr
 mod sim;
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, feature = "live-github"))]
+mod live;
