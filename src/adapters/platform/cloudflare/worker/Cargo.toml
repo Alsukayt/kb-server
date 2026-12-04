@@ -44,6 +44,14 @@ break_cimd_timeout = []
 break_cimd_content_type = []
 break_cimd_failure_cache = []
 break_revoke_command = []
+# Slice 8: encryption per folder.
+break_encrypting_store = []
+break_backup_setting = []
+break_webcrypto_aad = []
+# Review of slice 8: the 503 when the cipher self test fails.
+break_selftest_gate = []
+# Second review of slice 8: Web Crypto random bytes reach the caller.
+break_webcrypto_random = []
 
 [dependencies]
 kb-core = { path = "../../../../core" }

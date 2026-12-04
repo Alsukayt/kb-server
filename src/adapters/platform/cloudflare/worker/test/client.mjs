@@ -6,14 +6,21 @@
 //   MAIN (8787): complete local settings;
 //   MISSING (8788): NOTES_TOKEN missing;
 //   REMOTE (8789): BASE_URL is not a loopback address but a local only
-//   switch is on.
+//   switch is on;
+//   NOBACKUP (8794): complete local settings, no master key backup
+//   confirmed;
+//   SELFTEST (8795): complete local settings, the cipher self test made to
+//   fail with the local only switch LOCAL_BREAK_SELF_TEST.
+// MAIN, NOBACKUP and SELFTEST list the encrypted folders of LISTED in
+// KB_ENCRYPTED_FOLDERS.
 // It prints PASS or FAIL per item and per named sub check, writes a results
 // file, and exits non zero on any failure. scripts/remove-worker-guards.ps1
 // reads the names of the failed sub checks.
 //
 // Env: KB_MAIN, KB_MISSING, KB_REMOTE, KB_RESULTS_FILE, KB_TEST_WORKER_LOG,
 //      KB_SUBREQUEST_BUDGET (default 33: two thirds of the free plan's 50),
-//      KB_REVOKE_KEY, KB_WASM.
+//      KB_REVOKE_KEY, KB_WASM, KB_NOBACKUP, KB_SELFTEST, KB_MASTER_KEY_TEST
+//      (a master key made for the run by run-worker-test.ps1).
 
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -33,6 +40,16 @@ const BUDGET = Number(process.env.KB_SUBREQUEST_BUDGET ?? 33);
 const RESULTS = process.env.KB_RESULTS_FILE ?? path.join(here, "..", "..", "..", "..", "..", "logs", "worker-client-results.json");
 const WORKER_LOG = process.env.KB_TEST_WORKER_LOG ?? "";
 const REVOKE_KEY = process.env.KB_REVOKE_KEY ?? "";
+// Slice 8: the Worker without a confirmed key backup, and the master key
+// made for this run (never a real key).
+const NOBACKUP = process.env.KB_NOBACKUP ?? "http://127.0.0.1:8794";
+const SELFTEST = process.env.KB_SELFTEST ?? "http://127.0.0.1:8795";
+// What run-worker-test.ps1 lists in KB_ENCRYPTED_FOLDERS (kept in step by
+// hand). personal has an empty marker, vault a key Node made, locked no
+// marker at all. old-vault holds a key but is not listed; journal has an
+// empty marker and is not listed, so it is a plain folder.
+// LISTED = "users/sample-user/personal,users/sample-user/vault,users/sample-user/locked"
+const MASTER = process.env.KB_MASTER_KEY_TEST ?? "";
 const WASM = process.env.KB_WASM ?? path.join(here, "..", "build", "worker", "index.wasm");
 const CLIENT_ID = cimdId("client");
 
@@ -53,6 +70,70 @@ const SEED = {
   "users/sample-user/to-move.md": "# To move\n\nMoves once.\n",
   ".kb/identities.toml": 'version = 1\n\n[[person]]\naccount = "github:1000001"\nfolder = "sample-user"\n\n[[person]]\naccount = "github:1000004"\nfolder = "other-user"\n',
 };
+
+// ---------------------------------------------------------------- encryption
+//
+// The formats of src/core/src/seal.rs, written again here on Node's own
+// AES-GCM (OpenSSL), so the Worker's Web Crypto is checked against an
+// independent implementation in both directions.
+
+const masterBytes = () => Buffer.from(MASTER.slice("kbmk1_".length), "base64url");
+const masterId = () => crypto.createHash("sha256").update(Buffer.concat([Buffer.from("kb-template master key id\0"), masterBytes()])).digest().subarray(0, 8).toString("hex");
+const keyAad = (folder, id) => Buffer.from(`kb-template key 1\0${folder}\0${id}`);
+const fileAad = (p, id) => Buffer.from(`kb-template file 1\0${p}\0${id}`);
+
+function gcmSeal(key, aad, plain) {
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv("aes-256-gcm", key, iv);
+  c.setAAD(aad);
+  const body = Buffer.concat([c.update(plain), c.final()]);
+  return Buffer.concat([iv, body, c.getAuthTag()]);
+}
+
+function gcmOpen(key, aad, raw) {
+  const d = crypto.createDecipheriv("aes-256-gcm", key, raw.subarray(0, 12));
+  d.setAAD(aad);
+  d.setAuthTag(raw.subarray(raw.length - 16));
+  return Buffer.concat([d.update(raw.subarray(12, raw.length - 16)), d.final()]);
+}
+
+function nodeMarker(folder, dataKey, id) {
+  const wrapped = gcmSeal(masterBytes(), keyAad(folder, id), dataKey).toString("base64");
+  return `version = 1\nkey = "${id}"\nmaster = "${masterId()}"\nwrapped = "${wrapped}"\n`;
+}
+
+function nodeSeal(p, dataKey, id, text) {
+  const b64 = gcmSeal(dataKey, fileAad(p, id), Buffer.from(text, "utf8")).toString("base64");
+  return `kb-sealed 1 ${id}\n${b64.match(/.{1,76}/g).join("\n")}\n`;
+}
+
+function nodeOpen(p, text) {
+  const lines = text.split("\n");
+  const id = lines[0].split(" ")[2];
+  const folder = p.slice(0, p.lastIndexOf("/"));
+  const fields = {};
+  for (const l of (sim.repo.fileAtHead(`${folder}/.sensitive`) ?? "").split("\n")) {
+    const m = /^(\w+) = "?([^"]*)"?$/.exec(l.trim());
+    if (m) fields[m[1]] = m[2];
+  }
+  check(fields.key === id && fields.master === masterId(), "the marker does not name this key and master key");
+  const dataKey = gcmOpen(masterBytes(), keyAad(folder, id), Buffer.from(fields.wrapped, "base64"));
+  return gcmOpen(dataKey, fileAad(p, id), Buffer.from(lines.slice(1).join(""), "base64")).toString("utf8");
+}
+
+const NODE_TEXT = "# From the test\n\nEncrypted by Node, read by the Worker.\n";
+if (MASTER) {
+  const vaultKey = crypto.randomBytes(32);
+  const vaultId = crypto.randomBytes(16).toString("hex");
+  SEED["users/sample-user/personal/.sensitive"] = "";
+  SEED["users/sample-user/vault/.sensitive"] = nodeMarker("users/sample-user/vault", vaultKey, vaultId);
+  SEED["users/sample-user/vault/from-node.md"] = nodeSeal("users/sample-user/vault/from-node.md", vaultKey, vaultId, NODE_TEXT);
+  const oldKey = crypto.randomBytes(32);
+  const oldId = crypto.randomBytes(16).toString("hex");
+  SEED["users/sample-user/old-vault/.sensitive"] = nodeMarker("users/sample-user/old-vault", oldKey, oldId);
+  SEED["users/sample-user/old-vault/from-node.md"] = nodeSeal("users/sample-user/old-vault/from-node.md", oldKey, oldId, NODE_TEXT);
+  SEED["users/sample-user/journal/.sensitive"] = "";
+}
 
 // ---------------------------------------------------------------- helpers
 
@@ -141,10 +222,10 @@ async function callbackUrl(opts = {}) {
 
 const showRefusal = (a) => (a.code ? `a code was issued` : `${a.stage ?? ""} ${a.status} ${String(a.text ?? a.error ?? "").replace(/\s+/g, " ").slice(0, 120)}`);
 
-async function exchange(code, verifier, resource) {
+async function exchange(code, verifier, resource, base = BASE) {
   const f = { grant_type: "authorization_code", code, code_verifier: verifier, client_id: CLIENT_ID, redirect_uri: REDIRECT };
   if (resource) f.resource = resource;
-  const r = await form(`${BASE}/oauth/token`, f);
+  const r = await form(`${base}/oauth/token`, f);
   if (r.body?.access_token) { seen.add(r.body.access_token); seen.add(r.body.refresh_token); }
   return r;
 }
@@ -155,21 +236,21 @@ async function refresh(token, extra = {}) {
   return r;
 }
 
-async function grant(scope = "write") {
-  const a = await authorize({ scope });
+async function grant(scope = "write", base = BASE) {
+  const a = await authorize({ scope, base });
   check(!a.refused, `sign in refused: ${showRefusal(a)}`);
-  const t = await exchange(a.code, a.verifier);
+  const t = await exchange(a.code, a.verifier, undefined, base);
   check(t.status === 200 && t.body?.access_token, `token failed (${t.status} ${JSON.stringify(t.body)})`);
   return t.body;
 }
 
 let rpcId = 0;
-async function mcp(token, method, params = {}, { session, raw } = {}) {
+async function mcp(token, method, params = {}, { session, raw, base = BASE } = {}) {
   const headers = { "Content-Type": "application/json", Accept: "application/json, text/event-stream", "MCP-Protocol-Version": "2025-11-25" };
   if (token) headers.Authorization = `Bearer ${token}`;
   if (session) headers["Mcp-Session-Id"] = session;
   const body = raw ?? JSON.stringify({ jsonrpc: "2.0", id: ++rpcId, method, params });
-  const r = await fetch(MCP, { method: "POST", headers, body });
+  const r = await fetch(base === BASE ? MCP : `${base}/mcp`, { method: "POST", headers, body });
   const text = await r.text();
   let json = null;
   if ((r.headers.get("content-type") ?? "").includes("text/event-stream")) {
@@ -181,16 +262,16 @@ async function mcp(token, method, params = {}, { session, raw } = {}) {
   return { status: r.status, headers: r.headers, body: json, text, subrequests: Number(r.headers.get("x-kb-subrequests") ?? NaN) };
 }
 
-async function session(token, name = CLIENT_NAME) {
-  const init = await mcp(token, "initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name, version: "0.0.0" } });
+async function session(token, name = CLIENT_NAME, base = BASE) {
+  const init = await mcp(token, "initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name, version: "0.0.0" } }, { base });
   check(init.status === 200, `initialize answered ${init.status} ${init.text.slice(0, 120)}`);
   const sid = init.headers.get("mcp-session-id");
   check(sid, "initialize gave no Mcp-Session-Id");
   return sid;
 }
 
-async function call(token, sid, name, args) {
-  const r = await mcp(token, "tools/call", { name, arguments: args }, { session: sid });
+async function call(token, sid, name, args, base = BASE) {
+  const r = await mcp(token, "tools/call", { name, arguments: args }, { session: sid, base });
   const text = r.body?.result?.content?.[0]?.text;
   let value = null;
   try { value = JSON.parse(text); } catch { value = null; }
@@ -752,6 +833,127 @@ item(15, "The login store sweep runs on its schedule", async (sub) => {
     check(lines > before && last.startsWith("CRON /sweep 200 "), `no sweep line in the Worker log (${last})`);
     check(/ subrequests=1$/.test(last), `the sweep sent no op to the login store (${last})`);
     return last;
+  });
+});
+
+item(16, "Encrypted folders: Web Crypto, the format, the backup refusal", async (sub) => {
+  const PRIVATE = "users/sample-user/personal/diary.md";
+  const TEXT = "# Diary\n\nAn invented private line 5d1c.\n";
+  let t;
+  let sid;
+  await sub("16.status_reports_encryption", async () => {
+    check(MASTER, "KB_MASTER_KEY_TEST not set");
+    t = await grant("write");
+    sid = await session(t.access_token);
+    const r = await call(t.access_token, sid, "kb_status", {});
+    const e = r.value?.encryption;
+    check(e?.master_key_set === true && e?.backup_confirmed === true, JSON.stringify(e));
+    check(!r.text.includes(MASTER.slice(6)), "the master key is in the answer");
+    return JSON.stringify(e);
+  });
+  await sub("16.worker_writes_ciphertext", async () => {
+    const before = sim.repo.head;
+    const r = await call(t.access_token, sid, "kb_write", { path: PRIVATE, content: TEXT, reason: "encrypted write" });
+    check(!r.isError, r.text.slice(0, 300));
+    check(headCommit().parents[0] === before, "not one commit on the old head");
+    const stored = sim.repo.fileAtHead(PRIVATE) ?? "";
+    check(/^kb-sealed 1 [0-9a-f]{32}\n/.test(stored), `stored: ${JSON.stringify(stored.slice(0, 40))}`);
+    check(!stored.includes("5d1c") && !stored.includes("Diary"), "plain text in the repository");
+    check(/wrapped = "/.test(sim.repo.fileAtHead("users/sample-user/personal/.sensitive") ?? ""), "no key in the marker");
+    const back = await call(t.access_token, sid, "kb_read", { path: PRIVATE });
+    check(back.value?.content === TEXT, `kb_read: ${back.text.slice(0, 200)}`);
+    return `${stored.length} bytes of ciphertext in the repository, the text through kb_read`;
+  });
+  await sub("16.reason_withheld", async () => {
+    const msg = headCommit().message ?? "";
+    check(msg.startsWith(`kb write ${PRIVATE}\n`), `first line: ${msg.split("\n")[0]}`);
+    check(msg.includes("\nReason: withheld (encrypted folder)\n"), "the reason is not withheld");
+    check(!msg.includes("encrypted write"), "the reason the client gave is in the commit message");
+    check(/\nClient: \S/.test(msg) && /\nSession: \S/.test(msg), "client or session missing");
+    const p = await call(t.access_token, sid, "kb_write", { path: "users/sample-user/plain-reason.md", content: "# Plain\n", reason: "plain reason 2c9d" });
+    check(!p.isError, p.text.slice(0, 200));
+    check((headCommit().message ?? "").includes("\nReason: plain reason 2c9d\n"), "a plain write lost its reason");
+    return "an encrypted write records client and session, not the reason; a plain write keeps it";
+  });
+  await sub("16.two_writes_differ", async () => {
+    const first = sim.repo.fileAtHead(PRIVATE) ?? "";
+    const r0 = await call(t.access_token, sid, "kb_read", { path: PRIVATE });
+    const r = await call(t.access_token, sid, "kb_write", { path: PRIVATE, content: TEXT, expect_sha: r0.value?.sha, reason: "same text again" });
+    check(!r.isError, r.text.slice(0, 200));
+    const second = sim.repo.fileAtHead(PRIVATE) ?? "";
+    check(second !== first, "the same text gave the same file twice");
+    const nonce = (f) => Buffer.from(f.split("\n").slice(1).join(""), "base64").subarray(0, 12).toString("hex");
+    check(nonce(first) !== nonce(second), "the same nonce twice");
+    check(nodeOpen(PRIVATE, second) === TEXT, "the second file does not open to the text");
+    return "two writes of the same text: different nonces and ciphertexts";
+  });
+  await sub("16.unlisted_empty_marker_is_plain", async () => {
+    const p = "users/sample-user/journal/day.md";
+    const r = await call(t.access_token, sid, "kb_write", { path: p, content: "# Day\n\nA plain line.\n", reason: "plain folder" });
+    check(!r.isError, r.text.slice(0, 200));
+    check(sim.repo.fileAtHead(p) === "# Day\n\nA plain line.\n", "not stored as plain text");
+    check(sim.repo.fileAtHead("users/sample-user/journal/.sensitive") === "", "the marker changed");
+    return "an empty marker in a folder not listed only marks personal data: the write is plain";
+  });
+  await sub("16.unlisted_keyed_refused", async () => {
+    const rd = await call(t.access_token, sid, "kb_read", { path: "users/sample-user/old-vault/from-node.md" });
+    check(!rd.isError && rd.value?.content === NODE_TEXT, `read: ${rd.text.slice(0, 200)}`);
+    const before = sim.repo.head;
+    const w = await call(t.access_token, sid, "kb_write", { path: "users/sample-user/old-vault/new.md", content: "# New\n", reason: "must fail" });
+    check(w.isError && w.text.includes("KB_ENCRYPTED_FOLDERS"), w.text.slice(0, 200));
+    check(sim.repo.head === before, "the branch moved");
+    return "a keyed folder that is not listed: reads decrypt, writes are refused";
+  });
+  await sub("16.listed_marker_missing_refused", async () => {
+    const before = sim.repo.head;
+    const w = await call(t.access_token, sid, "kb_write", { path: "users/sample-user/locked/a.md", content: "# Locked\n", reason: "must fail" });
+    check(w.isError && w.text.includes("marker is missing"), w.text.slice(0, 200));
+    check(sim.repo.head === before && !sim.repo.fileAtHead("users/sample-user/locked/a.md"), "something was committed");
+    return "a listed folder without its marker refuses writes";
+  });
+  await sub("16.node_opens_worker_file", async () => {
+    const plain = nodeOpen(PRIVATE, sim.repo.fileAtHead(PRIVATE) ?? "");
+    check(plain === TEXT, "Node decrypted something else");
+    return "Node's AES-GCM opens the Worker's file, with its path as associated data";
+  });
+  await sub("16.worker_opens_node_file", async () => {
+    const r = await call(t.access_token, sid, "kb_read", { path: "users/sample-user/vault/from-node.md" });
+    check(!r.isError && r.value?.content === NODE_TEXT, r.text.slice(0, 200));
+    return "the Worker opens a file Node encrypted";
+  });
+  await sub("16.move_out_refused", async () => {
+    const before = sim.repo.head;
+    const r = await call(t.access_token, sid, "kb_move", { from: PRIVATE, to: "users/sample-user/diary-out.md", reason: "must fail" });
+    check(r.isError && r.text.includes("cannot be moved"), r.text.slice(0, 200));
+    check(sim.repo.head === before, "the branch moved");
+    return "a move out of the encrypted folder is refused, nothing committed";
+  });
+  await sub("16.refused_before_backup", async () => {
+    const n = await grant("write", NOBACKUP);
+    const s2 = await session(n.access_token, CLIENT_NAME, NOBACKUP);
+    const st = await call(n.access_token, s2, "kb_status", {}, NOBACKUP);
+    check(st.value?.encryption?.backup_confirmed === false, JSON.stringify(st.value?.encryption));
+    const before = sim.repo.head;
+    const w = await call(n.access_token, s2, "kb_write", { path: "users/sample-user/personal/other.md", content: "# Other\n", reason: "must fail" }, NOBACKUP);
+    check(w.isError && w.text.includes("KB_MASTER_KEY_BACKUP_SHA256"), w.text.slice(0, 200));
+    check(sim.repo.head === before, "the branch moved");
+    const rd = await call(n.access_token, s2, "kb_read", { path: PRIVATE }, NOBACKUP);
+    check(!rd.isError && rd.value?.content === TEXT, `read refused: ${rd.text.slice(0, 200)}`);
+    const p = await call(n.access_token, s2, "kb_write", { path: "users/sample-user/plain-ok.md", content: "# Plain\n", reason: "plain write" }, NOBACKUP);
+    check(!p.isError, p.text.slice(0, 200));
+    return "without the backup digest: encrypted write refused naming the setting; reads and plain writes work";
+  });
+  await sub("16.self_test_gate_503", async () => {
+    const g = await grant("write", SELFTEST);
+    const r = await mcp(g.access_token, "initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: CLIENT_NAME, version: "0.0.0" } }, { base: SELFTEST });
+    check(r.status === 503 && r.text.includes("Encryption is not available"), `answered ${r.status} ${r.text.slice(0, 120)}`);
+    return "a failed cipher self test closes the MCP endpoint with 503";
+  });
+  await sub("16.no_key_or_text_in_logs", async () => {
+    check(WORKER_LOG && fs.existsSync(WORKER_LOG), "no Worker log to read");
+    const text = fs.readFileSync(WORKER_LOG, "utf8");
+    check(!text.includes(MASTER.slice(6)) && !text.includes("5d1c"), "the master key or the note text is in the log");
+    return "neither the master key nor the note text is in the Worker log";
   });
 });
 

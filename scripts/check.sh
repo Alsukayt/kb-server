@@ -16,6 +16,8 @@ step "fmt" cargo fmt --all --check
 step "clippy" cargo clippy --workspace --all-targets -- -D warnings
 step "test" cargo test --workspace
 step "wasm32 build" cargo build --workspace --target wasm32-unknown-unknown
+# A release build of kb-keys holds no test only random source (compile check in tools/kb-keys/src/lib.rs).
+step "kb-keys release build" cargo build -p kb-keys --release --features release-check
 # The Worker crate has its own Cargo.lock and builds for wasm32 only (see its Cargo.toml).
 step "worker fmt" bash -c 'cargo fmt --manifest-path src/adapters/platform/cloudflare/worker/Cargo.toml --check && cargo fmt --manifest-path src/adapters/platform/cloudflare/tools/wbg/Cargo.toml --check'
 step "worker clippy (wasm32)" cargo clippy --locked --manifest-path src/adapters/platform/cloudflare/worker/Cargo.toml --target wasm32-unknown-unknown -- -D warnings

@@ -12,7 +12,7 @@
 //! when `BASE_URL` is not a loopback address. A deploy that carried one by
 //! mistake serves nothing.
 
-use kb_core::Secret;
+use kb_core::{EncryptedFolders, MasterKey, Secret};
 use std::fmt;
 use url::{Host, Url};
 
@@ -40,6 +40,31 @@ pub const DYNAMIC_REGISTRATION: &str = "DYNAMIC_REGISTRATION";
 /// The lowercase hex SHA-256 of the revoke key. Unset closes the revoke
 /// route (404).
 pub const REVOKE_KEY_SHA256: &str = "REVOKE_KEY_SHA256";
+/// The master key of encrypted folders: `kbmk1_` and 43 base64url
+/// characters. A secret. Optional, but required as soon as
+/// KB_ENCRYPTED_FOLDERS lists a folder. It wraps each encrypted folder's
+/// data key; without it those notes cannot be read again. When set, its
+/// form is checked whether or not a folder is listed.
+pub const KB_MASTER_KEY: &str = "KB_MASTER_KEY";
+/// The owner's confirmation of a backup of the master key: the lowercase
+/// hex SHA-256 of the key's text, computed from the backed up copy.
+/// Optional: unset or wrong, every write into an encrypted folder is
+/// refused (reads are not).
+pub const KB_MASTER_KEY_BACKUP_SHA256: &str = "KB_MASTER_KEY_BACKUP_SHA256";
+/// The encrypted folders: folder paths separated by commas, for example
+/// `users/sample-user/personal`. Optional: unset or empty, no folder is
+/// encrypted (encryption is off by default). Each listed folder needs its
+/// `.sensitive` marker in git. A secret only (wrangler secret put), never
+/// a variable and never in the repository's wrangler.toml: the list names
+/// the private folders. The Worker cannot enforce this: a secret and a
+/// `[vars]` value reach it as the same plain string (workers-rs reads both
+/// the same way), so only the test of wrangler.toml
+/// (`master_key_is_not_a_required_secret`) and docs/SETUP.md hold it.
+pub const KB_ENCRYPTED_FOLDERS: &str = "KB_ENCRYPTED_FOLDERS";
+
+/// Local only: `on` makes the cipher self test fail, so the scripted
+/// client test can see the MCP endpoint refuse with 503.
+pub const LOCAL_BREAK_SELF_TEST: &str = "LOCAL_BREAK_SELF_TEST";
 
 /// Local only: `https://<origin>=http://127.0.0.1:<port>` sends metadata
 /// documents of that https origin to a local http server.
@@ -67,7 +92,12 @@ pub const REQUIRED: [&str; 6] = [
 pub const REQUIRED_SECRETS: [&str; 6] = REQUIRED;
 
 /// Every local only switch.
-pub const LOCAL_SWITCHES: [&str; 3] = [LOCAL_CIMD_MAP, LOCAL_GITHUB, LOCAL_LOGIN_STORE_PROXY];
+pub const LOCAL_SWITCHES: [&str; 4] = [
+    LOCAL_CIMD_MAP,
+    LOCAL_GITHUB,
+    LOCAL_LOGIN_STORE_PROXY,
+    LOCAL_BREAK_SELF_TEST,
+];
 
 /// Why the settings were refused. Names the setting, never its value.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,6 +129,8 @@ pub struct LocalSwitches {
     pub github: Option<String>,
     /// The login store route for the native conformance run.
     pub login_store_proxy: bool,
+    /// The cipher self test is made to fail.
+    pub break_self_test: bool,
 }
 
 /// The accounts that may get a grant, by permanent id.
@@ -145,6 +177,14 @@ pub struct Settings {
     pub dynamic_registration: bool,
     /// The SHA-256 of the revoke key, when the revoke route is open.
     pub revoke_key_sha256: Option<String>,
+    /// The master key of encrypted folders, when set. Its `Debug` shows the
+    /// length only.
+    pub master_key: Option<MasterKey>,
+    /// The folders listed in KB_ENCRYPTED_FOLDERS.
+    pub encrypted_folders: EncryptedFolders,
+    /// The backup digest the owner set, when set: 64 lowercase hex digits.
+    /// Compared by the core ([`kb_core::KeyState`]).
+    pub master_key_backup_sha256: Option<String>,
     /// The local only switches.
     pub local: LocalSwitches,
 }
@@ -252,6 +292,12 @@ impl Settings {
             }
             local.login_store_proxy = true;
         }
+        if let Some(v) = get(LOCAL_BREAK_SELF_TEST) {
+            if v != "on" {
+                return refuse(LOCAL_BREAK_SELF_TEST, "must be on or unset");
+            }
+            local.break_self_test = true;
+        }
 
         let mut allowed = Vec::new();
         for a in value(ALLOWED_ACCOUNTS)
@@ -311,6 +357,50 @@ impl Settings {
             Some(_) => return refuse(REVOKE_KEY_SHA256, "must be 64 lowercase hex digits"),
         };
 
+        let encrypted_folders = match get(KB_ENCRYPTED_FOLDERS) {
+            None => EncryptedFolders::none(),
+            Some(v) => match EncryptedFolders::parse(&v) {
+                Ok(f) => f,
+                Err(e) => return refuse(KB_ENCRYPTED_FOLDERS, e.0),
+            },
+        };
+        let master_key = match get(KB_MASTER_KEY).map(|v| MasterKey::parse(&v)) {
+            None if !encrypted_folders.is_empty()
+                && !cfg!(feature = "break_settings_master_key_needed") =>
+            {
+                return refuse(
+                    KB_MASTER_KEY,
+                    "is missing while KB_ENCRYPTED_FOLDERS lists folders",
+                );
+            }
+            None => None,
+            Some(Ok(k)) => Some(k),
+            Some(Err(_)) if cfg!(feature = "break_settings_master_key_form") => {
+                Some(MasterKey::from_bytes([0; 32]))
+            }
+            Some(Err(_)) => {
+                return refuse(
+                    KB_MASTER_KEY,
+                    "is not a master key: kbmk1_ followed by 43 base64url characters",
+                );
+            }
+        };
+        let master_key_backup_sha256 = match get(KB_MASTER_KEY_BACKUP_SHA256) {
+            None => None,
+            Some(h)
+                if h.len() == 64 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) =>
+            {
+                Some(h)
+            }
+            Some(_) if cfg!(feature = "break_settings_master_key_digest") => None,
+            Some(_) => {
+                return refuse(
+                    KB_MASTER_KEY_BACKUP_SHA256,
+                    "must be 64 lowercase hex digits",
+                );
+            }
+        };
+
         Ok(Self {
             base_url,
             loopback,
@@ -324,6 +414,9 @@ impl Settings {
             author,
             dynamic_registration,
             revoke_key_sha256,
+            master_key,
+            encrypted_folders,
+            master_key_backup_sha256,
             local,
         })
     }
@@ -348,7 +441,148 @@ pub(crate) mod tests {
             (ALLOWED_ACCOUNTS, "github:1000001".to_owned()),
             (NOTES_REPOSITORY, "example-owner/example-notes".to_owned()),
             (NOTES_TOKEN, "local-test-notes-token".to_owned()),
+            (KB_MASTER_KEY, TEST_MASTER_KEY.to_owned()),
         ])
+    }
+
+    /// An invented master key for the tests only: 32 bytes, all zero.
+    pub(crate) const TEST_MASTER_KEY: &str = "kbmk1_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+    /// A listing of encrypted folders for the tests.
+    const LISTED: &str = "users/sample-user/personal, users/sample-user/vault";
+
+    // Review of slice 8, finding 10: the key's form and the digest's form
+    // are two guards, each with its own test.
+    #[test]
+    fn master_key_setting_form_is_checked() {
+        let s = load(&local()).unwrap();
+        assert_eq!(
+            s.master_key.as_ref().map(MasterKey::to_text).as_deref(),
+            Some(TEST_MASTER_KEY)
+        );
+        assert_eq!(s.master_key_backup_sha256, None);
+        let bad_keys = [
+            "kbmk1_AAAA",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "kbmk1_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA+",
+            "kbmk1_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB",
+        ];
+        for bad in bad_keys {
+            for listed in ["", LISTED] {
+                let m = with(
+                    with(local(), KB_MASTER_KEY, bad),
+                    KB_ENCRYPTED_FOLDERS,
+                    listed,
+                );
+                let e = load(&m).unwrap_err();
+                assert_eq!(e.setting, KB_MASTER_KEY, "{bad} listed {listed:?}");
+                assert!(!e.to_string().contains(bad), "{e}");
+            }
+        }
+    }
+
+    #[test]
+    fn backup_digest_setting_form_is_checked() {
+        let digest = "0123456789abcdef".repeat(4);
+        let s = load(&with(local(), KB_MASTER_KEY_BACKUP_SHA256, &digest)).unwrap();
+        assert_eq!(s.master_key_backup_sha256.as_deref(), Some(digest.as_str()));
+        for bad in ["0123", &digest.to_uppercase(), &format!("{digest}0")] {
+            let e = load(&with(local(), KB_MASTER_KEY_BACKUP_SHA256, bad)).unwrap_err();
+            assert_eq!(e.setting, KB_MASTER_KEY_BACKUP_SHA256, "{bad}");
+        }
+    }
+
+    // Findings 2, 3 and 11: encryption is opted in through
+    // KB_ENCRYPTED_FOLDERS, and the master key is needed only then.
+    #[test]
+    fn master_key_is_optional_without_encrypted_folders() {
+        let mut m = local();
+        m.remove(KB_MASTER_KEY);
+        let s = load(&m).unwrap();
+        assert!(s.master_key.is_none());
+        assert!(s.encrypted_folders.is_empty());
+        let s = load(&with(m, KB_ENCRYPTED_FOLDERS, "  ")).unwrap();
+        assert!(s.encrypted_folders.is_empty());
+    }
+
+    #[test]
+    fn encrypted_folders_need_a_master_key() {
+        let mut m = with(local(), KB_ENCRYPTED_FOLDERS, LISTED);
+        let s = load(&m).unwrap();
+        assert_eq!(
+            s.encrypted_folders.folders(),
+            ["users/sample-user/personal", "users/sample-user/vault"]
+        );
+        assert!(s.master_key.is_some());
+        m.remove(KB_MASTER_KEY);
+        let e = load(&m).unwrap_err();
+        assert_eq!(e.setting, KB_MASTER_KEY);
+        assert!(e.to_string().contains(KB_ENCRYPTED_FOLDERS), "{e}");
+    }
+
+    #[test]
+    fn encrypted_folders_setting_is_checked() {
+        for bad in [
+            "/users/x",
+            "Users/Sample-Private-9f2e",
+            "a,,b",
+            "a,a/b",
+            ".kb",
+        ] {
+            let e = load(&with(local(), KB_ENCRYPTED_FOLDERS, bad)).unwrap_err();
+            assert_eq!(e.setting, KB_ENCRYPTED_FOLDERS, "{bad}");
+            assert!(!e.to_string().contains("9f2e"), "{e}");
+        }
+    }
+
+    #[test]
+    fn master_key_is_not_a_required_secret() {
+        assert!(!REQUIRED.contains(&KB_MASTER_KEY));
+        assert!(!REQUIRED_SECRETS.contains(&KB_MASTER_KEY));
+        let w: toml::Table = toml::from_str(include_str!("../worker/wrangler.toml")).unwrap();
+        let declared = w["secrets"]["required"].as_array().unwrap();
+        let vars = w["vars"].as_table().unwrap();
+        for name in [
+            KB_MASTER_KEY,
+            KB_MASTER_KEY_BACKUP_SHA256,
+            KB_ENCRYPTED_FOLDERS,
+        ] {
+            assert!(!declared.iter().any(|v| v.as_str() == Some(name)), "{name}");
+            assert!(!vars.contains_key(name), "{name} is in [vars]");
+        }
+    }
+
+    #[test]
+    fn self_test_switch_must_be_on_or_unset() {
+        let s = load(&with(local(), LOCAL_BREAK_SELF_TEST, "on")).unwrap();
+        assert!(s.local.break_self_test);
+        let e = load(&with(local(), LOCAL_BREAK_SELF_TEST, "yes")).unwrap_err();
+        assert_eq!(e.setting, LOCAL_BREAK_SELF_TEST);
+        assert!(!load(&local()).unwrap().local.break_self_test);
+    }
+
+    #[test]
+    fn settings_give_the_core_the_key_and_the_backup_digest() {
+        use kb_core::crypto::{RustCipher, block_on};
+        use kb_core::encrypted::{Backup, KeyState, backup_digest};
+        let c = RustCipher::counter(1);
+        let s = load(&local()).unwrap();
+        let d = block_on(backup_digest(&c, s.master_key.as_ref().unwrap())).unwrap();
+        let state = |s: &Settings| {
+            let k = block_on(KeyState::new(
+                &c,
+                s.master_key.clone(),
+                s.master_key_backup_sha256.as_deref(),
+            ))
+            .unwrap();
+            k.status().backup
+        };
+        assert_eq!(state(&s), Backup::NotSet);
+        let s = load(&with(local(), KB_MASTER_KEY_BACKUP_SHA256, &d)).unwrap();
+        assert_eq!(state(&s), Backup::Confirmed);
+        let other = "ab".repeat(32);
+        let s = load(&with(local(), KB_MASTER_KEY_BACKUP_SHA256, &other)).unwrap();
+        assert_eq!(state(&s), Backup::Mismatch);
     }
 
     pub(crate) fn load(m: &HashMap<&'static str, String>) -> Result<Settings, SettingsError> {
@@ -403,6 +637,7 @@ pub(crate) mod tests {
             ),
             (LOCAL_GITHUB, "http://127.0.0.1:8793"),
             (LOCAL_LOGIN_STORE_PROXY, "on"),
+            (LOCAL_BREAK_SELF_TEST, "on"),
         ];
         for (name, v) in values {
             let on_loopback = with(local(), name, v);
@@ -492,5 +727,6 @@ pub(crate) mod tests {
         let d = format!("{s:?}");
         assert!(!d.contains("local-test-client-secret"), "{d}");
         assert!(!d.contains("local-test-notes-token"), "{d}");
+        assert!(!d.contains(&TEST_MASTER_KEY[6..]), "{d}");
     }
 }

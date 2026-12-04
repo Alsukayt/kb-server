@@ -5,6 +5,7 @@ members = [
     "src/adapters/storage/github",
     "src/adapters/platform/cloudflare",
     "checks/kb-checks",
+    "tools/kb-keys",
     "tools/kb-migrate",
 ]
 # trial/ is a git ignored folder with its own Cargo project. The Worker

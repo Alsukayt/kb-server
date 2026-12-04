@@ -341,6 +341,87 @@ kb-storage-github break_github_conflict_kind move_refuses_destination_under_a_pl
 kb-storage-github break_github_conflict_kind change_of_kind_at_a_path_sends_no_write
 kb-storage-github break_github_conflict_kind storage_refuses_change_of_kind_in_one_commit
 
+# slice 8
+# Encryption per folder (src/core/src/encrypted.rs, crypto.rs, seal.rs).
+# Key types never print their bytes.
+kb-core break_key_debug debug_of_keys_is_redacted
+kb-core break_key_debug debug_and_errors_hold_no_key_or_note_text
+# No plain text is written into an encrypted folder, by any write tool.
+kb-core break_seal_plaintext write_into_encrypted_folder_stores_only_ciphertext
+kb-core break_seal_plaintext every_write_tool_stores_only_ciphertext
+# The ciphertext is bound to its path: moved by hand, it does not decrypt.
+kb-core break_seal_path_binding moved_ciphertext_does_not_decrypt
+# A wrong master key is refused, and its marker is never replaced.
+kb-core break_seal_keep_marker wrong_master_key_is_refused
+# Content that is already an encrypted file is refused.
+kb-core break_sealed_content write_of_sealed_text_is_refused
+# An unreadable marker refuses writes instead of writing plain text.
+kb-core break_marker_unreadable unreadable_marker_refuses_writes
+# A move out of an encrypted folder into a plain one is refused.
+kb-core break_move_out_plain move_out_of_encrypted_folder_is_refused
+# Encrypted writes need the backup of the master key confirmed.
+kb-core break_backup_required encrypted_write_needs_backup_confirmation
+kb-core break_backup_required first_encrypted_write_needs_backup_confirmation
+kb-core break_backup_digest_compare wrong_backup_digest_refuses_encrypted_writes
+# Rotation rewraps the data keys under the new master key.
+kb-core break_rotate_new_key rotation_rewraps_without_reencrypting
+# Review of slice 8. Encryption is opted in through KB_ENCRYPTED_FOLDERS,
+# read strictly. A listed folder without its marker refuses writes; a
+# deleted marker never turns writes plain. A keyed folder that is not
+# listed is never written plain nor newly keyed.
+kb-core break_folders_validation encrypted_folders_setting_is_parsed_strictly
+kb-core break_listed_marker_missing listed_folder_without_marker_refuses_writes
+kb-core break_listed_marker_missing deleted_marker_never_turns_writes_plain
+kb-core break_unlisted_keyed unlisted_keyed_folder_reads_but_refuses_writes
+# The reason is withheld from commit messages of encrypted folders.
+kb-core break_reason_withheld commit_reason_is_withheld_for_encrypted_folders
+# Every seal and every wrap takes a new nonce.
+kb-core break_seal_fixed_nonce sealing_twice_uses_fresh_nonces
+kb-core break_wrap_fixed_nonce wrapping_twice_uses_fresh_nonces
+# A marker is never changed through the core.
+kb-core break_marker_path marker_changes_through_the_core_are_refused
+# The listed folder's own marker governs writes, not one nested below it.
+kb-core break_outermost_marker nested_markers_keep_old_files_readable
+# Rotation: a marker that names the new key must open with it.
+kb-core break_rotate_already_new_unwrap rotation_refuses_a_marker_that_claims_the_new_key_but_does_not_open
+# One master key has one text.
+kb-core break_master_key_canonical master_key_text_must_be_canonical
+# Second review of slice 8. A marker whose line breaks are a lone CR is
+# unreadable, never empty. A listed folder whose marker is empty never gets
+# a new key while encrypted files sit below it, and the look for them has a
+# limit.
+kb-core break_marker_lone_cr marker_with_lone_cr_line_breaks_is_unreadable
+kb-core break_marker_emptied emptied_marker_with_encrypted_files_below_refuses_writes
+kb-core break_marker_scan_limit empty_marker_check_stops_at_its_limit
+# The checks recognise exactly the encrypted file format, skip and warn.
+kb-checks break_encrypted_format encrypted_format_is_recognised_exactly
+kb-checks break_encrypted_format encrypted_file_is_skipped_with_a_warning
+# What markers and encrypted files say must agree (review of slice 8,
+# findings 2, 3 and 11), and a marker with the wrong name marks nothing.
+kb-checks break_check_sealed_without_key sealed_file_without_a_folder_key_warns
+kb-checks break_check_plain_in_encrypted plain_note_in_an_encrypted_folder_warns
+kb-checks break_check_plain_in_encrypted keyed_marker_with_bom_and_crlf_still_counts
+kb-checks break_check_marker_name misnamed_marker_warns
+# Rotation (tools/kb-keys): every marker in one commit, all or nothing, and
+# no note re-encrypted.
+kb-keys break_rotate_files rotate_rewraps_every_marker_and_leaves_files_byte_identical
+kb-keys break_rotate_all_or_nothing rotate_changes_nothing_when_one_marker_fails
+kb-keys break_rotate_one_commit rotate_makes_one_commit_of_the_markers
+# Rotation runs on a clean clone that is not behind its upstream, and puts
+# back what it wrote when a write fails (review of slice 8, finding 5).
+kb-keys break_rotate_clean_tree rotate_refuses_a_dirty_tree
+kb-keys break_rotate_upstream rotate_refuses_a_branch_behind_its_upstream
+kb-keys break_rotate_upstream rotate_refuses_a_branch_without_upstream
+kb-keys break_rotate_restore rotate_restores_markers_after_a_write_error
+# Second review of slice 8: in a git clone, a failing git refuses the
+# rotation instead of skipping the checks.
+kb-keys break_rotate_git_failure rotate_refuses_when_git_fails_in_a_clone
+# The master key setting is checked: its form, the backup digest's form,
+# and the key is needed as soon as KB_ENCRYPTED_FOLDERS lists a folder.
+kb-platform-cloudflare break_settings_master_key_form master_key_setting_form_is_checked
+kb-platform-cloudflare break_settings_master_key_digest backup_digest_setting_form_is_checked
+kb-platform-cloudflare break_settings_master_key_needed encrypted_folders_need_a_master_key
+
 # slice 3c
 # A router or a rule file that is a link or a submodule is reported missing with
 # the fixed reason, the rest of the answer goes out; other failures still fail.

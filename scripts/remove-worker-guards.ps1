@@ -8,7 +8,7 @@
 # The guards of kb-platform-cloudflare that a unit test notices are in
 # scripts/guards.txt and run with the other guards in check.ps1.
 #
-# It takes about an hour and a half (a build and three Workers per
+# It takes about two hours (a build and five Workers per
 # line), so it is not a step of check.ps1 or check.sh. Run it before a
 # merge of this slice and after any change to the worker crate:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\remove-worker-guards.ps1
@@ -51,6 +51,11 @@ $guards = @(
     @('break_body_cap', '11.body_cap_413'),
     @('break_revoke_command', '13.revoke_needs_key'),
     @('break_sweep_cron', '15.sweep_runs'),
+    @('break_encrypting_store', '16.worker_writes_ciphertext,16.worker_opens_node_file'),
+    @('break_backup_setting', '16.refused_before_backup'),
+    @('break_webcrypto_aad', '16.worker_writes_ciphertext,16.node_opens_worker_file'),
+    @('break_selftest_gate', '16.self_test_gate_503'),
+    @('break_webcrypto_random', '16.two_writes_differ'),
     @('budget:1', '12.per_tool_counts')
 )
 

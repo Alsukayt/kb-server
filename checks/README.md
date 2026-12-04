@@ -36,7 +36,7 @@ or message are replaced by `?`.
 | 4 | warn | Frontmatter holds only `title` and `updated`, and is closed. |
 | 5 | warn | No note outside a person's own folder points into `users/<login>/personal/`. |
 | 6 | fail | No secrets. |
-| 7 | warn | No personal data outside folders marked sensitive. |
+| 7 | warn | No personal data outside folders marked sensitive. Markers and encrypted files agree. |
 | 8 | warn | No text aimed at instructing the assistant. |
 
 ### Routers and how a path is recognised (checks 1 and 2)
@@ -88,10 +88,15 @@ the newest commit.
   removed. A file that starts with a UTF-16 byte order mark is decoded as
   UTF-16. Other bytes that are not valid UTF-8 are replaced, and the rest of
   the text is still read.
-- Encrypted files cannot be read by any check. The function that detects
-  them, `looks_encrypted` in `kb-checks/src/notes.rs`, says no for now. When
-  encryption lands it returns true for an encrypted file, every check skips
-  that file, and check 6 warns that it was not scanned.
+- Encrypted files cannot be read by any check. `looks_encrypted` in
+  `kb-checks/src/notes.rs` recognises exactly the server's format (see
+  `src/core/src/seal.rs`): a first line `kb-sealed 1 <32 lowercase hex>`,
+  then standard base64 in lines of 76 characters, the last one 1 to 76,
+  decoding to at least 28 bytes, and a final line break. The same file with
+  every line ending in CRLF, as a clone on Windows may hold it, counts too;
+  mixed line endings do not. Every check skips
+  such a file and check 6 warns that it was not scanned. A note that only
+  starts with the same words is read as text.
 
 ### Secrets (check 6)
 
@@ -109,7 +114,7 @@ of these gives a warning for check 6, with no line number:
 | symbolic link, not followed | a symbolic link or a Windows junction |
 | name is not UTF-8, not scanned | a file or folder name that is not UTF-8. The path shows the replacement character U+FFFD |
 | folder is deeper than the walk limit, not scanned | a folder more than 64 levels below the root |
-| file looks encrypted, not scanned | `looks_encrypted` says so. Never, until encryption lands |
+| file looks encrypted, not scanned | the file is in the server's encrypted file format |
 | not a regular file, not scanned | a device, a socket or a pipe |
 | file cannot be read, not scanned | or a folder: a read error |
 
@@ -161,6 +166,22 @@ the body of a private key whose `-----BEGIN` line was removed.
 A folder is marked sensitive by a file named `.sensitive` inside it. The file
 may be empty. The mark covers every note below that folder. Check 7 skips
 those notes. A `.sensitive` file at the root marks everything.
+
+An empty marker only allows personal data. Encryption is a separate choice:
+the server encrypts a folder only when the owner lists it in the setting
+`KB_ENCRYPTED_FOLDERS`. Its first encrypted write then puts the folder's
+wrapped key into the same marker file (see `src/core/src/seal.rs`). A
+marker with a line `wrapped = ...` holds a key: its folder is encrypted.
+A byte order mark and CRLF line endings in the marker are allowed.
+
+Check 7 also warns, with no line number, when the markers and the files do
+not agree:
+
+| Message | When |
+| --- | --- |
+| encrypted file with no folder key on its path | a note in the encrypted format, and no marker on its path holds a key: it was moved, or its marker was deleted or emptied |
+| plain note in an encrypted folder | a note that is not encrypted, below a marker that holds a key: written before the folder was encrypted, or by hand. The server encrypts it on its next write; its plain text stays in git history |
+| file named like the .sensitive marker but not exactly .sensitive, it marks nothing | a file such as `.Sensitive` or `.sensitive.txt` |
 
 ### Text aimed at the assistant (check 8)
 

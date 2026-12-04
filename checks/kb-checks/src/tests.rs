@@ -1203,3 +1203,184 @@ fn decoding_rules() {
         Decoded::Lossy(format!("a{}", char::REPLACEMENT_CHARACTER))
     );
 }
+
+// ---------------------------------------------------------------- slice 8
+
+const W_ENCRYPTED: &str = "file looks encrypted, not scanned";
+
+/// An encrypted file in the server's format, with a body of `bytes` zero
+/// bytes (src/core/src/seal.rs).
+fn sealed_sample(bytes: usize) -> String {
+    let chars = bytes.div_ceil(3) * 4;
+    let pad = (3 - bytes % 3) % 3;
+    let b64 = format!("{}{}", "A".repeat(chars - pad), "=".repeat(pad));
+    let mut out = format!("kb-sealed 1 {}\n", "0123456789abcdef".repeat(2));
+    for chunk in b64.as_bytes().chunks(76) {
+        out.push_str(std::str::from_utf8(chunk).unwrap());
+        out.push('\n');
+    }
+    out
+}
+
+#[test]
+fn encrypted_format_is_recognised_exactly() {
+    use crate::notes::looks_encrypted;
+    for n in [28, 29, 30, 57, 58, 100, 1000] {
+        assert!(looks_encrypted(sealed_sample(n).as_bytes()), "{n} bytes");
+    }
+    let good = sealed_sample(100);
+    let not = [
+        good.trim_end().to_owned(),
+        // Line endings mixed: only the first line is CRLF.
+        good.replacen('\n', "\r\n", 1),
+        good.replacen("kb-sealed 1 ", "kb-sealed 2 ", 1),
+        good.replacen("0123456789abcdef", "0123456789ABCDEF", 1),
+        good.replacen("0123456789abcdef", "0123456789abcde", 1),
+        good.replacen("AAAA", "AA=A", 1),
+        good.replacen("AAAA", "AA-A", 1),
+        format!("{good}\n"),
+        sealed_sample(27),
+        format!(
+            "kb-sealed 1 {}\nThis note talks about the format.\n",
+            "0123456789abcdef".repeat(2)
+        ),
+        "# A note\n\nkb-sealed 1 is the header of an encrypted file.\n".to_owned(),
+    ];
+    for t in not {
+        assert!(!looks_encrypted(t.as_bytes()), "{t:?}");
+    }
+    let mut short_line = good.clone();
+    short_line.replace_range(12 + 32 + 1..12 + 32 + 2, "");
+    assert!(!looks_encrypted(short_line.as_bytes()));
+}
+
+/// A marker holding a wrapped key, in the server's format. Invented.
+fn keyed_marker() -> String {
+    format!(
+        "# Encrypted folder. Written by the server: do not edit.\nversion = 1\nkey = \"{}\"\nmaster = \"0011223344556677\"\nwrapped = \"{}\"\n",
+        "0123456789abcdef".repeat(2),
+        "A".repeat(80)
+    )
+}
+
+#[test]
+fn encrypted_file_is_skipped_with_a_warning() {
+    let fx = Fx::new(&[
+        ("users/ann/personal/.sensitive", &keyed_marker()),
+        ("users/ann/personal/diary.md", &sealed_sample(200)),
+    ]);
+    assert_eq!(
+        fx.lines(6),
+        vec![format!(
+            "6\twarn\tusers/ann/personal/diary.md\t-\t{W_ENCRYPTED}"
+        )]
+    );
+    for check in [3, 4, 5, 7, 8] {
+        assert_eq!(fx.lines(check), Vec::<String>::new(), "check {check}");
+    }
+}
+
+// Review of slice 8, finding 8: a clone on Windows may turn LF into CRLF.
+
+#[test]
+fn encrypted_format_accepts_crlf_line_endings() {
+    use crate::notes::looks_encrypted;
+    for n in [28, 100, 1000] {
+        let crlf = sealed_sample(n).replace('\n', "\r\n");
+        assert!(looks_encrypted(crlf.as_bytes()), "{n} bytes");
+    }
+}
+
+// Findings 2, 3 and 11: what the markers and the encrypted files say must
+// agree, and a marker with the wrong name marks nothing.
+
+const W_SEALED_NO_KEY: &str = "encrypted file with no folder key on its path";
+const W_PLAIN_IN_ENCRYPTED: &str = "plain note in an encrypted folder";
+const W_MARKER_NAME: &str =
+    "file named like the .sensitive marker but not exactly .sensitive, it marks nothing";
+
+#[test]
+fn sealed_file_without_a_folder_key_warns() {
+    let fx = Fx::new(&[
+        ("users/ann/personal/.sensitive", ""),
+        ("users/ann/personal/diary.md", &sealed_sample(200)),
+        ("notes/moved.md", &sealed_sample(100)),
+        ("vault/.sensitive", &keyed_marker()),
+        ("vault/sub/kept.md", &sealed_sample(100)),
+    ]);
+    assert_eq!(
+        fx.lines(7),
+        vec![
+            format!("7\twarn\tnotes/moved.md\t-\t{W_SEALED_NO_KEY}"),
+            format!("7\twarn\tusers/ann/personal/diary.md\t-\t{W_SEALED_NO_KEY}"),
+        ]
+    );
+}
+
+#[test]
+fn plain_note_in_an_encrypted_folder_warns() {
+    let fx = Fx::new(&[
+        ("vault/.sensitive", &keyed_marker()),
+        ("vault/sealed.md", &sealed_sample(100)),
+        (
+            "vault/old.md",
+            "# Old\n\nWritten before the folder was encrypted.\n",
+        ),
+        ("vault/sub/also-old.md", "# Also old\n"),
+        ("users/ann/personal/.sensitive", ""),
+        ("users/ann/personal/plain.md", "# Plain and allowed\n"),
+    ]);
+    assert_eq!(
+        fx.lines(7),
+        vec![
+            format!("7\twarn\tvault/old.md\t-\t{W_PLAIN_IN_ENCRYPTED}"),
+            format!("7\twarn\tvault/sub/also-old.md\t-\t{W_PLAIN_IN_ENCRYPTED}"),
+        ]
+    );
+}
+
+#[test]
+fn keyed_marker_with_bom_and_crlf_still_counts() {
+    let marker = format!("\u{feff}{}", keyed_marker().replace('\n', "\r\n"));
+    let fx = Fx::new(&[
+        ("vault/.sensitive", &marker),
+        ("vault/sealed.md", &sealed_sample(100)),
+        ("vault/old.md", "# Old\n"),
+    ]);
+    assert_eq!(
+        fx.lines(7),
+        vec![format!("7\twarn\tvault/old.md\t-\t{W_PLAIN_IN_ENCRYPTED}")]
+    );
+}
+
+#[test]
+fn misnamed_marker_warns() {
+    let fx = Fx::new(&[
+        ("users/ann/personal/.Sensitive", ""),
+        ("users/ann/personal/plain.md", "# Plain\n"),
+        ("vault/.sensitive.txt", ""),
+        ("vault/.SENSITIVE", ""),
+        ("other/.sensitive", ""),
+        ("other/sensitive.md", "# A note about the word sensitive\n"),
+    ]);
+    assert_eq!(
+        fx.lines(7),
+        vec![
+            format!("7\twarn\tusers/ann/personal/.Sensitive\t-\t{W_MARKER_NAME}"),
+            format!("7\twarn\tvault/.SENSITIVE\t-\t{W_MARKER_NAME}"),
+            format!("7\twarn\tvault/.sensitive.txt\t-\t{W_MARKER_NAME}"),
+        ]
+    );
+}
+
+#[test]
+fn empty_markers_and_keyed_folders_in_order_are_quiet_for_check_7() {
+    let fx = Fx::new(&[
+        ("users/ann/personal/.sensitive", ""),
+        ("users/ann/personal/plain.md", "# Plain\n"),
+        ("vault/.sensitive", &keyed_marker()),
+        ("vault/sealed.md", &sealed_sample(100)),
+        ("vault/sub/sealed.md", &sealed_sample(200)),
+    ]);
+    assert_eq!(fx.lines(7), Vec::<String>::new());
+}

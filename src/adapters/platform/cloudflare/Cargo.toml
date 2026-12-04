@@ -61,6 +61,11 @@ break_cimd_trailing_dot = ["guard-removal"]
 break_bearer_unavailable = ["guard-removal"]
 break_cookie_wiring = ["guard-removal"]
 break_store_sweep_client = ["guard-removal"]
+# Slice 8, split by its review: the key's form, the digest's form, and
+# the key needed once folders are listed.
+break_settings_master_key_form = ["guard-removal"]
+break_settings_master_key_digest = ["guard-removal"]
+break_settings_master_key_needed = ["guard-removal"]
 
 [dependencies]
 kb-core.workspace = true
@@ -84,6 +89,9 @@ uuid = { version = "1", features = ["js"] }
 chrono = { version = "0.4", default-features = false, features = ["wasmbind"] }
 
 [dev-dependencies]
+# The pure Rust cipher and its test only random source, for the tests of
+# the key settings.
+kb-core = { workspace = true, features = ["test-support"] }
 # The oauth-provider crate's own storage conformance suite.
 oauth-provider-storage-tests = "=0.1.3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }

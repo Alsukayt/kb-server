@@ -1,12 +1,15 @@
 //! The MCP endpoint: the bearer check, the body cap, the caller, and the
 //! core's tools served through turbomcp-wasm (stateless Streamable HTTP).
 
+use crate::crypto::{self, WebCipher};
 use crate::fetch::GitHubTransport;
 use crate::json;
 use crate::login::{body_capped, notes};
 use crate::store::storage;
+use kb_core::encrypted::backup_digest;
 use kb_core::tools::TOOLS;
 use kb_core::{Caller, Scope, ServerInfo, dispatch, tool_definitions};
+use kb_core::{EncryptingStore, KeyState};
 use kb_platform_cloudflare::grant::Grant;
 use kb_platform_cloudflare::limits::MAX_BODY_BYTES;
 use kb_platform_cloudflare::mcp::{self, SESSION_RANDOM_CHARS};
@@ -42,14 +45,19 @@ impl<const N: usize> JsonSchema for ToolArgs<N> {
 }
 
 struct ToolCtx {
-    store: GitHubStore<GitHubTransport>,
+    store: EncryptingStore<GitHubStore<GitHubTransport>, WebCipher>,
     info: ServerInfo,
     caller: Caller,
 }
 
 impl ToolCtx {
     async fn run(&self, name: &str, args: Value) -> ToolResult {
-        match dispatch(&self.store, &self.info, &self.caller, name, &args).await {
+        let answer = if cfg!(feature = "break_encrypting_store") {
+            dispatch(self.store.inner(), &self.info, &self.caller, name, &args).await
+        } else {
+            dispatch(&self.store, &self.info, &self.caller, name, &args).await
+        };
+        match answer {
             Ok(v) => ToolResult::text(v.to_string()),
             Err(f) => ToolResult::error(f.to_json().to_string()),
         }
@@ -161,6 +169,22 @@ pub async fn serve(mut req: Request, env: &Env, s: &Settings) -> Result<Response
         build: crate::BUILD.to_owned(),
         credential: Some(s.notes_token.clone()),
     };
+    // Every tool goes through the encrypting store: reads of encrypted
+    // folders decrypt, writes into them encrypt. Web Crypto must first pass
+    // the published vectors in this isolate.
+    if !crypto::self_test(s.local.break_self_test).await && !cfg!(feature = "break_selftest_gate") {
+        return Response::error("Encryption is not available on this server", 503);
+    }
+    let backup = match &s.master_key {
+        Some(k) if cfg!(feature = "break_backup_setting") => {
+            backup_digest(&WebCipher, k).await.ok()
+        }
+        _ => s.master_key_backup_sha256.clone(),
+    };
+    let Ok(keys) = KeyState::new(&WebCipher, s.master_key.clone(), backup.as_deref()).await else {
+        return Response::error("Encryption is not available on this server", 503);
+    };
+    let store = EncryptingStore::new(store, WebCipher, keys, s.encrypted_folders.clone());
     let ctx = Rc::new(ToolCtx {
         store,
         info,

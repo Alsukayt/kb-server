@@ -10,7 +10,11 @@ rust-version.workspace = true
 # Exposes the in memory store and the guard suite to the tests of other
 # crates. A storage adapter adds kb-core with this feature as a dev
 # dependency and runs `kb_core::guard_suite!`.
-test-support = []
+test-support = ["rust-cipher"]
+# The pure Rust AES-256-GCM and SHA-256 behind the core's Cipher trait
+# (crypto::RustCipher): for the tests and for tools that run on a computer,
+# such as tools/kb-keys. The Worker uses the platform's Web Crypto instead.
+rust-cipher = ["dep:aes-gcm", "dep:sha2"]
 
 # Guard removal. Each break_ feature removes exactly one guard, so that the
 # harness scripts/remove-guards.* can check a test notices. Every break_
@@ -137,6 +141,32 @@ break_read_personal_owner_case = ["guard-removal"]
 break_memory_read_exact = ["guard-removal"]
 break_memory_list_commit = ["guard-removal"]
 break_memory_kind_change = ["guard-removal"]
+# Slice 8: encryption per folder.
+break_key_debug = ["guard-removal"]
+break_seal_plaintext = ["guard-removal"]
+break_seal_path_binding = ["guard-removal"]
+break_seal_keep_marker = ["guard-removal"]
+break_sealed_content = ["guard-removal"]
+break_marker_unreadable = ["guard-removal"]
+break_move_out_plain = ["guard-removal"]
+break_backup_required = ["guard-removal"]
+break_backup_digest_compare = ["guard-removal"]
+break_rotate_new_key = ["guard-removal"]
+# Review of slice 8.
+break_folders_validation = ["guard-removal"]
+break_listed_marker_missing = ["guard-removal"]
+break_unlisted_keyed = ["guard-removal"]
+break_reason_withheld = ["guard-removal"]
+break_seal_fixed_nonce = ["guard-removal"]
+break_wrap_fixed_nonce = ["guard-removal"]
+break_marker_path = ["guard-removal"]
+break_outermost_marker = ["guard-removal"]
+break_rotate_already_new_unwrap = ["guard-removal"]
+break_master_key_canonical = ["guard-removal"]
+# Second review of slice 8.
+break_marker_lone_cr = ["guard-removal"]
+break_marker_emptied = ["guard-removal"]
+break_marker_scan_limit = ["guard-removal"]
 
 [dependencies]
 # Git blob sha1, so blob shas match what git and GitHub report. No
@@ -145,6 +175,15 @@ sha1_smol = "1.0.1"
 # JSON for tool arguments, results and input schemas. Plain Rust, no
 # platform code.
 serde_json = "1.0.154"
+# Base64 for the text forms of encrypted files, markers and the master key.
+base64 = "0.22"
+# Pure Rust AES-256-GCM and SHA-256, only with the feature rust-cipher.
+aes-gcm = { version = "0.10.3", default-features = false, features = ["aes", "alloc"], optional = true }
+sha2 = { version = "0.10", optional = true }
+
+[dev-dependencies]
+aes-gcm = { version = "0.10.3", default-features = false, features = ["aes", "alloc"] }
+sha2 = "0.10"
 
 [lints]
 workspace = true

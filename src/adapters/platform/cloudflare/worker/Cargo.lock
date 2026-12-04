@@ -701,6 +701,7 @@ dependencies = [
 name = "kb-core"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "serde_json",
  "sha1_smol",
 ]

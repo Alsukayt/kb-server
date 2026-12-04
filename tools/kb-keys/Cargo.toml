@@ -1,0 +1,43 @@
+[package]
+name = "kb-keys"
+description = "Master key tool for encrypted folders: a new key, its backup digest, rotation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+# Guard removal, as in kb-core. Each break_ feature removes exactly one
+# guard of this crate, so that scripts/remove-guards.* can check a test
+# notices. Every break_ feature has a line in scripts/guards.txt and enables
+# guard-removal, which compiles only under cfg(test).
+guard-removal = []
+break_rotate_files = ["guard-removal"]
+break_rotate_all_or_nothing = ["guard-removal"]
+break_rotate_one_commit = ["guard-removal"]
+break_rotate_clean_tree = ["guard-removal"]
+break_rotate_upstream = ["guard-removal"]
+break_rotate_restore = ["guard-removal"]
+break_rotate_git_failure = ["guard-removal"]
+# The compile check that a release build holds no test only random source
+# (src/lib.rs, release_build_has_no_test_random). Only the check step
+# "kb-keys release build" sets it; any cargo test with it fails to compile.
+release-check = []
+
+[dependencies]
+# The formats and the pure Rust AES-256-GCM of the core.
+kb-core = { workspace = true, features = ["rust-cipher"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Random bytes from the operating system, for a new key and new nonces.
+getrandom = "0.3"
+
+[dev-dependencies]
+# The test only random source of the core (RustCipher::counter), for the
+# tests. Never a normal dependency: a release build must not hold it.
+kb-core = { workspace = true, features = ["test-support"] }
+# The checks, to show they recognise what the core writes.
+kb-checks = { path = "../../checks/kb-checks" }
+
+[lints]
+workspace = true
