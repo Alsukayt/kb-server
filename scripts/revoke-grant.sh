@@ -3,18 +3,42 @@
 # Same as scripts/revoke-grant.ps1. The key is read from the variable
 # KB_REVOKE_KEY, never from an argument, so it stays out of the shell history.
 #
-#   scripts/revoke-grant.sh new-key            # prints a key and its SHA-256
-#   KB_REVOKE_KEY=... scripts/revoke-grant.sh list   <base> github:<id>
-#   KB_REVOKE_KEY=... scripts/revoke-grant.sh revoke <base> github:<id> [client_id]
+#   scripts/revoke-grant.sh new-key   # key to the clipboard, prints its SHA-256
+#   read -rs KB_REVOKE_KEY; export KB_REVOKE_KEY   # paste the key, then Enter
+#   scripts/revoke-grant.sh list   <base> github:<id>
+#   scripts/revoke-grant.sh revoke <base> github:<id> [client_id]
+#   unset KB_REVOKE_KEY
+#
+# new-key never prints the key. It hands it to the first clipboard tool it
+# finds (pbcopy, wl-copy, xclip) and refuses when there is none. The digest
+# comes from sha256sum, or from shasum -a 256 where sha256sum is missing
+# (macOS).
 #
 # The server's revoke route is closed (404) unless REVOKE_KEY_SHA256 holds
 # the key's SHA-256. See scripts/revoke-grant.ps1 for the steps.
 set -u -o pipefail
 cmd=${1:-}
+sha256_hex() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then shasum -a 256 | awk '{print $1}'
+  else return 1; fi
+}
+to_clipboard() {
+  if command -v pbcopy >/dev/null 2>&1; then pbcopy
+  elif command -v wl-copy >/dev/null 2>&1; then wl-copy
+  elif command -v xclip >/dev/null 2>&1; then xclip -selection clipboard
+  else return 1; fi
+}
 if [ "$cmd" = "new-key" ]; then
   key=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
-  echo "revoke key (keep it private): $key"
-  printf '%s' "$key" | sha256sum | awk '{print "SHA-256 for REVOKE_KEY_SHA256: " $1}'
+  [[ "$key" =~ ^[0-9a-f]{64}$ ]] || { echo "NOT DONE: no random bytes"; exit 1; }
+  digest=$(printf '%s' "$key" | sha256_hex) && [[ "$digest" =~ ^[0-9a-f]{64}$ ]] ||
+    { echo "NOT DONE: neither sha256sum nor shasum is installed"; exit 1; }
+  printf '%s' "$key" | to_clipboard ||
+    { echo "NOT DONE: no clipboard tool found (pbcopy, wl-copy or xclip); the key was not kept"; exit 1; }
+  unset key
+  echo "A new revoke key is in the clipboard. Save it in your password manager now."
+  echo "SHA-256 for REVOKE_KEY_SHA256: $digest"
   exit 0
 fi
 base=${2:-}; account=${3:-}; client=${4:-}

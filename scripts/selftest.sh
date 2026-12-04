@@ -202,6 +202,33 @@ check "revoke-grant.sh: https passes the base check" failed_with "account must b
 no_fixed_tmp() { ! grep -Fq "/tmp/" "$root/scripts/revoke-grant.sh" && grep -Fq "mktemp" "$root/scripts/revoke-grant.sh"; }
 check "revoke-grant.sh: the answer goes to a mktemp file, not a fixed /tmp path" no_fixed_tmp
 
+# new-key never prints the key: it hands it to a clipboard tool and prints
+# only the SHA-256. The runs below use a folder of stand ins as the whole
+# PATH: wrappers for the tools the script needs, a fake pbcopy that writes
+# to a file, and, for the macOS case, a fake shasum with no sha256sum.
+minbin="$work/minbin"; mkdir -p "$minbin"
+for t in head od tr awk; do
+  printf '#!/bin/bash\nexec "%s" "$@"\n' "$(command -v "$t")" > "$minbin/$t"; chmod +x "$minbin/$t"
+done
+newkey_run() { rm -f "$work/clip.txt"; out=$(PATH="$1" "$BASH" "$root/scripts/revoke-grant.sh" new-key 2>&1); code=$?; }
+key_hidden() {
+  [ "$code" -eq 0 ] && [ -f "$work/clip.txt" ] || return 1
+  k=$(cat "$work/clip.txt")
+  [[ "$k" =~ ^[0-9a-f]{64}$ ]] && ! printf '%s' "$out" | grep -Fq "$k" &&
+    printf '%s' "$out" | grep -Fq "SHA-256 for REVOKE_KEY_SHA256: $(printf '%s' "$k" | sha256sum | awk '{print $1}')"
+}
+printf '#!/bin/bash\n[ "$*" = "-a 256" ] || exit 9\nexec "%s"\n' "$(command -v sha256sum)" > "$minbin/shasum"; chmod +x "$minbin/shasum"
+newkey_run "$minbin"
+no_clip() { failed_with "no clipboard tool found" && ! printf '%s' "$out" | grep -Eq '[0-9a-f]{64}'; }
+check "revoke-grant.sh: new-key without a clipboard tool refuses and prints no key" no_clip
+printf '#!/bin/bash\nexec "%s" > "%s"\n' "$(command -v cat)" "$work/clip.txt" > "$minbin/pbcopy"; chmod +x "$minbin/pbcopy"
+newkey_run "$minbin"
+check "revoke-grant.sh: new-key uses shasum -a 256 when sha256sum is missing, and never prints the key" key_hidden
+printf '#!/bin/bash\nexec "%s" "$@"\n' "$(command -v sha256sum)" > "$minbin/sha256sum"
+chmod +x "$minbin/sha256sum"; rm -f "$minbin/shasum"
+newkey_run "$minbin"
+check "revoke-grant.sh: new-key puts the key in the clipboard and never prints it" key_hidden
+
 # Repository settings read from the real files.
 check ".gitattributes pins guards.txt to LF" grep -Fqx "scripts/guards.txt text eol=lf" "$root/.gitattributes"
 check "ci: checkout does not persist credentials" grep -Fq "persist-credentials: false" "$root/.github/workflows/ci.yml"

@@ -9,7 +9,9 @@
 #      powershell -NoProfile -ExecutionPolicy Bypass -File scripts\revoke-grant.ps1 -NewKey
 #    Set the printed digest as the secret REVOKE_KEY_SHA256 of the Worker
 #    (under wrangler dev: --var REVOKE_KEY_SHA256:<digest>).
-# 2. With the key still in the clipboard, list, then revoke:
+#    Save the key in your password manager before you copy anything else.
+# 2. With the key in the clipboard (copied again from the password
+#    manager), list, then revoke:
 #      ... revoke-grant.ps1 -Base https://<your worker> -Account github:<id> -List
 #      ... revoke-grant.ps1 -Base https://<your worker> -Account github:<id>
 #      ... revoke-grant.ps1 -Base https://<your worker> -Account github:<id> -Client <client_id>
