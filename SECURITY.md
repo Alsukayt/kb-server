@@ -68,10 +68,9 @@ model, not a permission.
 - The client name in a commit message is the client's own claim.
 - `kb_read` with `at` reads any commit GitHub serves. See CHANGELOG.md.
 - Encryption: file names, note lengths and the time of each change stay
-  visible for encrypted notes. Someone who can write to the repository can
-  delete a marker file, and the server then writes new notes of that folder in
-  plain text unless the platform setting that lists encrypted folders names it
-  (see docs/SETUP.md). Rotation does not protect against a leaked old master
+  visible for encrypted notes. Deleting a marker in a listed folder is
+  refused: the server refuses every write there until the marker is restored.
+  Unlisted folders are plain (see docs/SETUP.md). Rotation does not protect against a leaked old master
   key, because history keeps the old wrapped data keys. Text written before a
   folder was encrypted stays in history. Key bytes are not wiped from memory
   after use.

@@ -8,12 +8,20 @@ Every step says how to check that it worked. Do the steps in order. A short
 Arabic guide is in SETUP.ar.md.
 
 Words in angle brackets, such as `<your-github-login>`, are values you fill
-in. Never paste a secret into a file or into a command line. Where a secret
-is needed, this guide puts it in the clipboard first and sends it from there.
+in. Never paste a secret into a command line or into a file inside a
+repository. Where a secret is needed, this guide puts it in the clipboard
+first and sends it from there. The one file that holds secrets is made for
+the first deploy in a temporary folder outside every repository, and deleted
+right after it (step 8).
 
 Facts taken from other companies' pages carry the page and the day it was
-read (3 December 2026). Pages change. If a step does not match what you see,
-trust the page and report it under Troubleshooting.
+read. Pages change. If a step does not match what you see, trust the page
+and report it under Troubleshooting.
+
+On Windows, every command is for PowerShell, and Wrangler is called as
+`npx.cmd wrangler`. Plain `npx` runs the script `npx.ps1`, which the default
+execution policy of Windows PowerShell blocks. On macOS and Linux it is
+`npx wrangler`.
 
 ## 1. What you need
 
@@ -31,7 +39,9 @@ trust the page and report it under Troubleshooting.
 - Git.
 - Windows 11, macOS or Linux. Commands are given for PowerShell on Windows
   and for a POSIX shell on macOS and Linux.
-- Rust only if you build the server yourself (path B in step 8).
+- Rust only if you build the server yourself (path B in step 8), or use
+  encryption (step 12), the checks by hand (step 14) or `kb-migrate`
+  (step 15).
 
 Check: `node --version` and `git --version` print a version.
 
@@ -48,6 +58,18 @@ Your notes pass through three providers: GitHub (storage), Cloudflare (the
 server) and the company behind your assistant. Do not store what the
 assistant never needs, such as identity numbers or bank account numbers. The
 best protection for those is to leave them out.
+
+### Get the template
+
+Clone the template into a folder of your choice. This guide calls that
+folder `<template-folder>`, and the address of the template repository
+`<template-url>`:
+
+```
+git clone <template-url> <template-folder>
+```
+
+Check: `<template-folder>` holds `example-notes`, `docs` and `scripts`.
 
 ## 2. Turn on two factor authentication
 
@@ -72,30 +94,31 @@ Turn it on for your Cloudflare account too, in its own profile settings.
 
 ## 3. Create the notes repository
 
-The notes live in their own private repository. It is not this repository.
+The notes live in their own private repository. It is not the template.
 
 1. On GitHub choose New repository. Name it for example `notes`. Choose
    Private. Do not add a README.
-2. Clone it:
+2. Clone it next to the template. This guide calls the clone
+   `<notes-folder>`:
 
    ```
-   git clone https://github.com/<your-github-login>/notes.git
+   git clone https://github.com/<your-github-login>/notes.git <notes-folder>
    ```
 
-3. Copy the content of the `example-notes` folder of the template into it.
-   Include the hidden `.kb` folder. Do not copy any `.git` folder.
+3. Copy the content of `<template-folder>/example-notes` into it. Include
+   the hidden `.kb` folder. Do not copy any `.git` folder.
 
-   PowerShell, from the folder that holds both clones:
+   PowerShell:
 
    ```
-   Copy-Item -Recurse -Force template\example-notes\* notes\
-   Copy-Item -Recurse -Force template\example-notes\.kb notes\
+   Copy-Item -Recurse -Force <template-folder>\example-notes\* <notes-folder>\
+   Copy-Item -Recurse -Force <template-folder>\example-notes\.kb <notes-folder>\
    ```
 
    macOS or Linux:
 
    ```
-   cp -R template/example-notes/. notes/
+   cp -R <template-folder>/example-notes/. <notes-folder>/
    ```
 
 4. Rename the person folder `users/sample-user` to `users/<your-folder>`.
@@ -115,6 +138,11 @@ commit. The server hides another person's `personal/` folder, but git keeps
 history. A note you move into `personal/` later stays readable in its older
 commits, and the tool that reads a file at an older commit can still reach
 it. A note that was private from the start never has that problem.
+
+The example's `personal/` folder holds an empty file named `.sensitive`.
+It marks the folder as sensitive for check 7 (step 14), so personal data
+there is not warned about. It encrypts nothing: encryption is on only for
+folders you list in step 12. Keep the file.
 
 ### The identity map
 
@@ -142,10 +170,12 @@ account keeps its folder.
 
 The file `.kb/schema.toml` holds `version = 1`. Leave it as it is.
 
-Check: from a clone of the template, run the checks on the notes folder
-(step 14). Or commit and look at step 14 on GitHub.
+Check: run the checks on `<notes-folder>` (step 14). Or commit and look at
+step 14 on GitHub.
 
 ### Commit and push
+
+From `<notes-folder>`:
 
 ```
 git add -A
@@ -186,18 +216,19 @@ repositories.
 4. Resource owner: your account.
 5. Repository access: Only select repositories, then the notes repository.
 6. Permissions: Contents, Read and write. Leave every other permission off.
+   GitHub adds Metadata, Read-only, by itself. That is expected: leave it.
 7. Generate token and copy it. GitHub shows it once.
 
 Source: https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens
 (read 3 December 2026).
 
-Keep the token in your clipboard for step 8, or in a password manager.
+Save the token in a password manager. Step 8 takes it from there.
 
 ### Rotate the token
 
 GitHub's page describes no regenerate button. To rotate: make a new token
-with the same settings, set it with `npx wrangler secret put NOTES_TOKEN`
-(step 8), check `kb_status` (step 10), then delete the old token on the
+with the same settings, set it as `NOTES_TOKEN` (step 8, Change one secret
+later), check `kb_status` (step 10), then delete the old token on the
 Fine-grained tokens page.
 
 ## 6. Register the GitHub OAuth app
@@ -208,17 +239,16 @@ you register by hand.
 You need the server's address first. It has the form
 `https://kb-template.<your-workers-subdomain>.workers.dev`. The subdomain is
 shown in the Cloudflare dashboard under Workers and Pages. If your account
-has none yet, Cloudflare asks you to choose one. The Worker name is `kb-template`, set
-in `wrangler.toml`. Write the full address down as `<base-url>`. It has no
-path and no trailing slash.
+has none yet, Cloudflare asks you to choose one. The Worker name is
+`kb-template`, set in `wrangler.toml`. Write the full address down as
+`<base-url>`. It has no path and no trailing slash.
 
 1. GitHub, Settings, Developer settings, OAuth apps, New OAuth App.
 2. Application name: anything, for example `Notes server`.
 3. Homepage URL: `<base-url>`.
 4. Authorization callback URL: `<base-url>/callback`.
 5. Register application. Then choose Generate a new client secret.
-6. Copy the Client ID. Copy the client secret into your clipboard when you
-   need it in step 8.
+6. Save the Client ID and the client secret in your password manager.
 
 Source for the registration steps:
 https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/creating-an-oauth-app
@@ -234,12 +264,14 @@ page.
 there: the server refuses them, because a login name can change hands.
 
 The list is checked when a grant is issued, not on every request. To cut off
-someone already signed in, revoke the grant (step 11).
+someone already signed in, revoke the grant (step 11). The list cannot be
+empty: with no account left, the server stops serving (step 16).
 
 ## 8. Deploy the server
 
 Two paths. Path A uses a built Worker from a release and needs no Rust. Path
-B builds the Worker from source.
+B builds the Worker from source. Both end in a folder this guide calls
+`<worker-folder>`. The rest of this step runs there.
 
 ### Path A: from a release
 
@@ -260,52 +292,82 @@ B builds the Worker from source.
    ```
 
    The two values must be equal. If not, stop and report it (SECURITY.md).
-3. Extract it into an empty folder and open a shell there:
+3. Extract it into a new empty folder, `<worker-folder>`, and install the
+   pinned Wrangler:
 
    ```
-   mkdir worker-release
-   tar -xzf kb-template-worker-<version>.tar.gz -C worker-release
-   cd worker-release
+   mkdir <worker-folder>
+   tar -xzf kb-template-worker-<version>.tar.gz -C <worker-folder>
+   cd <worker-folder>
+   npm ci
    ```
 
-   The folder now holds `wrangler.toml` and `build/worker/`.
+   The folder now holds `wrangler.toml`, `package.json`,
+   `package-lock.json`, `build/worker/` and, after `npm ci`,
+   `node_modules/`. `npm ci` installs exactly the Wrangler version in the
+   lock file.
 
 ### Path B: from source
 
-You need Rust. Install rustup from https://rustup.rs, then, inside a clone of
-the template, rustup reads `rust-toolchain.toml` and installs the pinned
-toolchain and the `wasm32-unknown-unknown` target on first use.
+You need Rust. Install rustup from https://rustup.rs. Inside
+`<template-folder>`, rustup reads `rust-toolchain.toml` and installs the
+pinned toolchain and the `wasm32-unknown-unknown` target on first use.
 
-Linux and macOS:
+Linux and macOS. worker-build is pinned to 0.8.7, the release that goes
+with workers-rs 0.8.7 in the Worker's `Cargo.lock`; it fetches the
+wasm-bindgen 0.2.130 that the lock names (crates.io,
+https://crates.io/api/v1/crates/worker-build/versions, read 4 December
+2026). Not yet run on Linux or macOS by this project.
 
 ```
-cargo install worker-build
-cd src/adapters/platform/cloudflare/worker
+cargo install worker-build --version 0.8.7 --locked
+cd <template-folder>/src/adapters/platform/cloudflare/worker
 worker-build --release
+npm ci
 ```
 
-Windows (worker-build does not install on every Windows machine, so the
-repository has its own script). From the root of the clone:
+Windows. worker-build does not install on every Windows machine, so the
+repository has its own build script. The repository is built on Windows
+with the GNU host toolchain (`x86_64-pc-windows-gnu`), which brings its own
+linker. Choose it once, before the first build:
 
 ```
-powershell -ExecutionPolicy Bypass -File scripts/build-worker.ps1
+rustup set default-host x86_64-pc-windows-gnu
+```
+
+If you keep the default MSVC host instead, install Visual Studio Build Tools
+with the C++ workload first, or the build cannot link. Then, from
+`<template-folder>`:
+
+```
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-worker.ps1
 cd src\adapters\platform\cloudflare\worker
+npm ci
 ```
 
 The flag lets the script run for this one command when your machine blocks
 scripts.
 
-Check: the file `build/worker/shim.mjs` exists in the worker folder. The rest
-of this guide runs in that folder.
+Check: the file `build/worker/shim.mjs` exists in
+`<template-folder>/src/adapters/platform/cloudflare/worker`. That folder is
+your `<worker-folder>`.
 
 ### Log in to Cloudflare
+
+PowerShell:
+
+```
+npx.cmd wrangler login
+```
+
+macOS and Linux:
 
 ```
 npx wrangler login
 ```
 
-A browser page asks you to allow Wrangler. Check: `npx wrangler whoami` shows
-your account.
+A browser page asks you to allow Wrangler. Check: `npx.cmd wrangler whoami`
+(or `npx wrangler whoami`) shows your account.
 
 ### Settings that are not secret
 
@@ -318,12 +380,42 @@ NOTES_BRANCH = "main"
 ```
 
 Leave `DYNAMIC_REGISTRATION` empty. Leave `[observability]` as it is
-(`enabled = false`, see step 13).
+(`enabled = false`, see step 13). Keep this edited `wrangler.toml`: step 17
+never overwrites it.
 
-### Set every required secret
+### Before the secrets: clipboard history
+
+The secrets below pass through the clipboard. A clipboard history or a
+clipboard shared with other devices keeps them.
+
+- Windows: open Settings, System, Clipboard and turn off Clipboard history
+  across your devices. After the secret steps, press Windows logo key + V
+  and choose Clear all, or choose Clear under Clear clipboard data on the
+  same Settings page. Pinned items are not cleared, so never pin a secret
+  (https://support.microsoft.com/en-us/windows/clipboard-in-windows-c436501e-985d-1c8d-97ea-fe46ddf338c6,
+  read 4 December 2026).
+- macOS: Universal Clipboard sends what you copy to your other nearby Apple
+  devices. It needs Handoff, which is on by default
+  (https://support.apple.com/en-us/102430, read 4 December 2026). Turn
+  Handoff off on the Mac for these steps.
+- Any clipboard manager keeps a history. Pause it, or clear its history
+  after these steps.
+
+PowerShell only: some consoles put a byte order mark in front of text piped
+to a program, and the program then takes it as part of the secret. Run this
+line once in each PowerShell window you use for secrets or keys:
+
+```
+$OutputEncoding = [Console]::InputEncoding = New-Object System.Text.UTF8Encoding $false
+```
+
+It was needed on the machine this guide was written on (4 December 2026):
+without it, a key piped to `kb-keys digest` was refused.
+
+### The six required secrets
 
 Six settings are required. The deploy fails, naming the missing one, when
-any is not set. All six are set as secrets:
+any is not set. All six are secrets:
 
 | Name | Value |
 | --- | --- |
@@ -339,13 +431,112 @@ https://developers.cloudflare.com/workers/configuration/secrets/ (read 3
 December 2026): with `secrets.required` set, a deploy fails with a clear
 error if a required secret is missing, and it only checks that they exist.
 
-Never type or paste a secret into the command. Copy the value to the
-clipboard, run one command, then clear the clipboard.
+### First deploy: the code and the six secrets together
 
-PowerShell, one secret at a time (copy the value first):
+A Worker that was never deployed has no secrets yet, and the required list
+stops a deploy without them. Wrangler uploads secrets with the code in one
+deploy: `wrangler deploy --secrets-file <path>`, with a JSON or `.env` file
+(https://developers.cloudflare.com/workers/configuration/secrets/, section
+Upload secrets alongside code, read 4 December 2026). The help of the pinned
+Wrangler 4.170.0 lists the same flag, and adds that `.env` values expand
+`$VAR`, so this guide uses JSON (`npx.cmd wrangler deploy --help`, run 4
+December 2026).
+
+The file is made in a new temporary folder outside every repository, one
+value at a time from the clipboard, and deleted right after the deploy.
+Copy each value from your password manager just before its line.
+
+PowerShell, in `<worker-folder>`:
 
 ```
-(Get-Clipboard).Trim() | npx wrangler secret put NOTES_TOKEN
+$dir = Join-Path $env:TEMP ("kb-secrets-" + [guid]::NewGuid())
+New-Item -ItemType Directory $dir | Out-Null
+$file = Join-Path $dir 'secrets.json'
+$s = [ordered]@{}
+```
+
+Then, for each of the six names, copy the value and run its line:
+
+```
+$s.BASE_URL = (Get-Clipboard -Raw).Trim()
+$s.GITHUB_CLIENT_ID = (Get-Clipboard -Raw).Trim()
+$s.GITHUB_CLIENT_SECRET = (Get-Clipboard -Raw).Trim()
+$s.ALLOWED_ACCOUNTS = (Get-Clipboard -Raw).Trim()
+$s.NOTES_REPOSITORY = (Get-Clipboard -Raw).Trim()
+$s.NOTES_TOKEN = (Get-Clipboard -Raw).Trim()
+```
+
+Check the names and lengths, never the values, then deploy and delete:
+
+```
+$s.Keys | ForEach-Object { "$_ $($s[$_].Length)" }
+Set-Clipboard -Value ' '
+[IO.File]::WriteAllText($file, ($s | ConvertTo-Json))
+try { npx.cmd wrangler deploy --secrets-file $file } finally { Remove-Item -Recurse -Force $dir }
+Remove-Variable s
+```
+
+macOS and Linux, in `<worker-folder>`. First say how to read the clipboard.
+macOS:
+
+```
+clip() { pbpaste; }
+```
+
+Linux with xclip (on Wayland use `clip() { wl-paste; }`):
+
+```
+clip() { xclip -selection clipboard -o; }
+```
+
+Then make the folder and the helper that adds one value:
+
+```
+dir=$(mktemp -d); file="$dir/secrets.json"; printf '{}' > "$file"; chmod 600 "$file"
+add() { clip | node -e 'const fs=require("fs");const [f,n]=process.argv.slice(1);const o=JSON.parse(fs.readFileSync(f,"utf8"));o[n]=fs.readFileSync(0,"utf8").trim();fs.writeFileSync(f,JSON.stringify(o))' "$file" "$1"; }
+```
+
+For each of the six names, copy the value and run its line:
+
+```
+add BASE_URL
+add GITHUB_CLIENT_ID
+add GITHUB_CLIENT_SECRET
+add ALLOWED_ACCOUNTS
+add NOTES_REPOSITORY
+add NOTES_TOKEN
+```
+
+Check the names and lengths, then clear the clipboard, deploy and delete:
+
+```
+node -e 'const o=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));for(const k in o)console.log(k,o[k].length)' "$file"
+printf '' | pbcopy
+npx wrangler deploy --secrets-file "$file"; rm -rf "$dir"
+```
+
+On Linux clear with `printf '' | xclip -selection clipboard` (or
+`wl-copy --clear`) instead of `pbcopy`.
+
+Check: the output ends with the Worker's address and says the cron trigger
+`17 * * * *` is set, and the temporary folder is gone. If it complains about
+the cron trigger, see step 13. Not verified on a real first deploy: that the
+required list counts secrets sent in the same deploy. If the deploy names a
+missing secret that is in the file, see Troubleshooting.
+
+### Change one secret later
+
+After the first deploy, change one secret from the clipboard. Wrangler
+accepts a piped value: "The put command can also receive piped input"
+(https://developers.cloudflare.com/workers/wrangler/commands/workers/, read
+3 December 2026). Each `secret put` makes a new version of the Worker and
+deploys it at once (https://developers.cloudflare.com/workers/configuration/secrets/,
+read 4 December 2026).
+
+PowerShell, in `<worker-folder>` (copy the value first):
+
+```
+(Get-Clipboard -Raw).Trim() | npx.cmd wrangler secret put NOTES_TOKEN
 Set-Clipboard -Value ' '
 ```
 
@@ -356,31 +547,12 @@ pbpaste | npx wrangler secret put NOTES_TOKEN
 printf '' | pbcopy
 ```
 
-Linux with xclip (use `wl-paste` and `wl-copy` on Wayland):
+Linux with xclip (use `wl-paste` and `wl-copy --clear` on Wayland):
 
 ```
 xclip -selection clipboard -o | npx wrangler secret put NOTES_TOKEN
 printf '' | xclip -selection clipboard
 ```
-
-Repeat for each of the six names. Wrangler accepts a piped value: "The put
-command can also receive piped input"
-(https://developers.cloudflare.com/workers/wrangler/commands/workers/, read
-3 December 2026).
-
-Not verified: whether `wrangler secret put` works for a Worker that has
-never been deployed. If it asks whether to create the Worker, answer yes. If
-it refuses, see Troubleshooting.
-
-### Deploy
-
-```
-npx wrangler deploy
-```
-
-Check: the output ends with the Worker's address and says the cron trigger
-`17 * * * *` is set. If the deploy names a missing secret, set it and deploy
-again. If it complains about the cron trigger, see step 13.
 
 ## 9. Check the server
 
@@ -389,7 +561,8 @@ shows a small JSON text naming `<base-url>/mcp`. Any path the server does not
 know answers 404.
 
 If instead you see "The server is not configured" and a setting name, that
-setting is missing or malformed. Set it again with the commands above.
+setting is missing or malformed. Set it again (step 8, Change one secret
+later).
 
 Do the full check, `kb_status`, in step 10, after you connect.
 
@@ -416,10 +589,11 @@ The sign in then runs in your browser:
 
 Check, in a new chat with the connector switched on: ask "Call kb_status".
 It answers with a build marker, whether the repository credential is set and
-its length (never its value), and the head commit. Then ask a question about
-your notes, for example "What is in my preferences?". The assistant should
-call `kb_router` first, and answer from the notes. If it does not call
-`kb_router` first, tell it to start with `kb_router`.
+its length (never its value), the head commit, and the state of encryption.
+Then ask a question about your notes, for example "What is in my
+preferences?". The assistant should call `kb_router` first, and answer from
+the notes. If it does not call `kb_router` first, tell it to start with
+`kb_router`.
 
 ## 11. Revoke a grant
 
@@ -427,104 +601,256 @@ The allowed list is checked when a grant is issued, not on every request, so
 removing a name does not cut a token already issued. To cut one, delete the
 grant. The revoke route is closed (answers 404) until you set its key.
 
-1. Make a key. PowerShell:
+Run the scripts from `<template-folder>` and the `wrangler` commands from
+`<worker-folder>`.
+
+1. Make a key. It goes to the clipboard only, and the script prints only its
+   SHA-256. The digest is not secret.
+
+   PowerShell:
 
    ```
    powershell -NoProfile -ExecutionPolicy Bypass -File scripts\revoke-grant.ps1 -NewKey
    ```
 
-   This puts the key in your clipboard and prints only its SHA-256. The
-   digest is not secret. Run `npx wrangler secret put REVOKE_KEY_SHA256` and
-   type the printed digest at the prompt. Keep the key in the clipboard for
-   the next command. macOS and Linux:
+   macOS and Linux (it needs `pbcopy`, `wl-copy` or `xclip`, and refuses
+   without one):
 
    ```
    bash scripts/revoke-grant.sh new-key
    ```
 
-   It prints the key and its SHA-256. Put the key in a password manager, then
-   run `npx wrangler secret put REVOKE_KEY_SHA256` and type the digest.2. List, then revoke. PowerShell, with the key in the clipboard:
+2. Save the key in your password manager now: paste it from the clipboard
+   into a new entry. Do this before you copy anything else, or the key is
+   lost.
+3. Set the digest. Run the command below and type the printed digest at the
+   prompt:
+
+   ```
+   npx.cmd wrangler secret put REVOKE_KEY_SHA256
+   ```
+
+   On macOS and Linux it is `npx wrangler secret put REVOKE_KEY_SHA256`.
+4. List, then revoke.
+
+   PowerShell: copy the key from your password manager, then:
 
    ```
    powershell -NoProfile -ExecutionPolicy Bypass -File scripts\revoke-grant.ps1 -Base <base-url> -Account github:<id> -List
    powershell -NoProfile -ExecutionPolicy Bypass -File scripts\revoke-grant.ps1 -Base <base-url> -Account github:<id>
+   Set-Clipboard -Value ' '
    ```
 
-   macOS and Linux, with the key in the variable (read it from your
-   password manager into the variable, not into the command line):
+   macOS and Linux: read the key into a variable without showing it. Run
+   the first line, paste the key from your password manager, press Enter
+   (nothing is shown), then run the rest:
 
    ```
-   KB_REVOKE_KEY=... bash scripts/revoke-grant.sh list <base-url> github:<id>
-   KB_REVOKE_KEY=... bash scripts/revoke-grant.sh revoke <base-url> github:<id>
+   read -rs KB_REVOKE_KEY; export KB_REVOKE_KEY
+   bash scripts/revoke-grant.sh list <base-url> github:<id>
+   bash scripts/revoke-grant.sh revoke <base-url> github:<id>
+   unset KB_REVOKE_KEY
    ```
 
    The scripts print DONE or NOT DONE. They refuse a plain http address that
    is not on your own computer, so the key never travels in clear text.
-3. Delete the secret again when you are done, so the route is closed:
+5. Delete the secret again when you are done, so the route is closed:
 
    ```
-   npx wrangler secret delete REVOKE_KEY_SHA256
+   npx.cmd wrangler secret delete REVOKE_KEY_SHA256
    ```
 
-   Also remove the revoke key from your clipboard and password manager.
+   On macOS and Linux it is `npx wrangler secret delete REVOKE_KEY_SHA256`.
+   Then delete the key from your password manager and clear the clipboard
+   and its history (step 8).
 
 Also remove the person from `ALLOWED_ACCOUNTS`, or they can sign in again.
 
 ## 12. Optional: encrypt a folder
 
-This section is marked for review. It follows the design being built and may
-change before the first release. Read it, then decide whether you need it.
 Encrypt little. Encrypted notes cannot be read by local editors, by a direct
 repository connector or by the checks, and their history shows no readable
-change.
+change. If you lose the master key, the encrypted notes are lost for good:
+no one can read them again, not the server, not you, and no recovery
+exists. Keep two copies of the key in safe places.
 
-How it works. A folder you list is stored encrypted: each file is sealed
-with AES-256-GCM using a data key for that folder. The data key is wrapped by
-a master key that you keep in Cloudflare's secret store. The server decrypts
-when it reads and encrypts before it commits.
+### How it works
 
-Encryption is opt in. It is off until you list folders in the platform
-setting `KB_ENCRYPTED_FOLDERS`, a setting of the Worker kept outside the
-repository. Nothing in the repository can turn it on.
+A folder is encrypted when it, or a folder above it, is listed in the secret
+`KB_ENCRYPTED_FOLDERS`. Encryption is off until you list one. Each file
+written there is sealed with AES-256-GCM under a data key for that folder.
+The data key sits in the folder's marker file, `.sensitive`, wrapped by a
+master key that only Cloudflare's secret store holds (`KB_MASTER_KEY`). The
+server decrypts when it reads and encrypts before it commits. The master
+key is needed only when a folder is listed.
 
-1. Make a master key. From a clone of the template, with Rust installed:
+The list is a secret, never a variable in `wrangler.toml` or on the
+dashboard. Two reasons. It names your private folders. And a deploy deletes
+every variable that is not in `wrangler.toml`: "When not used (or set to
+false), Wrangler will delete all vars before setting those found in the
+Wrangler configuration" (help of `--keep-vars` in `npx.cmd wrangler deploy
+--help`, Wrangler 4.170.0, run 4 December 2026). A list kept as a dashboard
+variable would be dropped by your next deploy, and new notes in a folder
+without a key yet would then be written in plain text. The server cannot
+tell a secret from a variable, so it cannot catch this for you.
+
+The rules for the list: folder paths from the root of the notes, separated
+by commas, spaces around each ignored. Lowercase a to z, 0 to 9, hyphen,
+underscore and dot only. No segment that starts with a dot, no folder name
+that ends in `.md`, no leading, trailing or double slash. The root cannot
+be listed, a folder cannot be listed twice, and no listed folder may sit
+inside another (list the outer one only). Example:
+`users/<your-folder>/personal`.
+
+What the server refuses in a listed folder, so that no note is written in
+plain text or under a key that would be lost:
+
+- every write until the backup of the master key is confirmed (point 5);
+- every write while the folder's `.sensitive` marker is missing;
+- a first key for a folder whose marker is empty while encrypted files
+  already sit below it;
+- a marker it cannot read, or one the master key does not open;
+- a change to a marker through the server, a move out of the folder into
+  one that is not encrypted, and content that is already encrypted.
+
+A folder that is not listed but whose marker holds a key refuses writes
+until you list it again. Reads still work there.
+
+### Turn it on
+
+Run `cargo` from `<template-folder>`, `git` in `<notes-folder>`, and
+`wrangler` in `<worker-folder>`. Do the clipboard steps of step 8 first,
+including, in PowerShell, the line that removes the byte order mark.
+
+1. List a folder before private notes go into it. Listing does not
+   encrypt the past: notes committed before stay readable in older commits,
+   and a plain note already in the folder is encrypted only at its next
+   write.
+2. Commit an empty `.sensitive` file in each folder you will list. The
+   example's `users/<your-folder>/personal/.sensitive` is already there.
+   For another folder, PowerShell:
 
    ```
-   cargo run -p kb-keys -- new
+   New-Item -ItemType File <folder>\.sensitive
    ```
 
-   It prints a key that starts `kbmk1_`. Put it in your password manager now,
-   before anything else.
-2. Set the key as the secret `KB_MASTER_KEY`, from the clipboard as in step 8.
-   The key is needed only when folders are listed.
-3. Confirm the backup. Run `cargo run -p kb-keys -- digest`, paste the key
-   from your password manager (not from the first output) and press end of
-   input. Set the printed value as the secret
-   `KB_MASTER_KEY_BACKUP_SHA256`. Until it is set, and matches, every write
-   into an encrypted folder is refused. Reads and plain writes are not
-   affected.
-4. List the folders in `KB_ENCRYPTED_FOLDERS` and deploy.
-5. Check: `kb_status` shows the master key set and the backup confirmed. Write
-   a note into the folder and read it back.
+   macOS and Linux: `touch <folder>/.sensitive`. Then commit and push.
+   Never edit a marker by hand once the server has written a key into it.
+3. Make a master key, straight into the clipboard.
 
-If you lose the key, the encrypted notes are lost for good. No recovery
-exists. Keep two copies of the key.
+   PowerShell:
 
-Rotation makes a new master key and rewraps the data keys. Files are not
-re-encrypted. Run `kb-keys rotate <folder>` in a clone, with
-`KB_OLD_MASTER_KEY` and `KB_NEW_MASTER_KEY` set from your password manager
-into the shell (never typed on the command line), push, then set both
-secrets `KB_MASTER_KEY` and `KB_MASTER_KEY_BACKUP_SHA256` for the new key.
-Keep the old key until a rotate run after the switch rewraps nothing
-("already on the new key" for every folder). Rotation does not protect
-against a leaked old key: git history keeps the old wrapped keys, so the old
-key and a copy of the repository still open every note.
+   ```
+   cargo run -q -p kb-keys -- new | Set-Clipboard
+   ```
 
-What encryption does not protect: file names, note lengths and the time of
-each change stay visible. Anyone who holds your GitHub account or your
-Cloudflare account can still read the notes through the server, or get the
-key. Text written before a folder was listed stays readable in history. Clear
-the key variables from your shell and clipboard when you are done.
+   macOS: `cargo run -q -p kb-keys -- new | pbcopy`. Linux:
+   `cargo run -q -p kb-keys -- new | xclip -selection clipboard`.
+4. Save the key in your password manager now, from the clipboard, before
+   you copy anything else. It starts with `kbmk1_`.
+5. Confirm the backup. Copy the key from the password manager (not from the
+   step before), then compute its digest:
+
+   PowerShell:
+
+   ```
+   Get-Clipboard -Raw | cargo run -q -p kb-keys -- digest
+   ```
+
+   macOS: `pbpaste | cargo run -q -p kb-keys -- digest`. Linux:
+   `xclip -selection clipboard -o | cargo run -q -p kb-keys -- digest`.
+
+   It prints 64 hex digits. If you run `digest` without a pipe instead, it
+   waits for the key: paste it, then end the input with Ctrl+Z and Enter on
+   Windows, or Ctrl+D on macOS and Linux. The pasted key stays on screen, so
+   clear the screen after (`Clear-Host`, or `clear`).
+6. Set three secrets, in this order, each with Change one secret later of
+   step 8: `KB_MASTER_KEY_BACKUP_SHA256` (the digest),
+   `KB_MASTER_KEY` (the key, copied from the password manager), and last
+   `KB_ENCRYPTED_FOLDERS` (the list). A list without the master key stops
+   the server, so the list comes last.
+7. Make the first encrypted write soon, while the folder holds few files.
+   Before a folder's first key the server looks below it at most 12 times
+   for encrypted files, and refuses beyond that.
+8. Check: `kb_status` shows `"master_key_set": true` and
+   `"backup": "confirmed"`. Write a note into the folder and read it back.
+   On GitHub the file now starts with `kb-sealed 1`, and the marker holds
+   `version`, `key`, `master` and `wrapped`. Pull before you edit locally.
+   Clear the clipboard and its history.
+
+Commit messages: for any commit that touches an encrypted folder, the reason
+the assistant gave is replaced by `withheld (encrypted folder)`. The paths,
+the client and the session stay, because paths are not secret by design.
+
+If a marker was emptied or deleted in git, the server refuses writes there.
+Restore it from history: find the last commit that held its key with
+`git log -p -- <folder>/.sensitive`, then
+`git checkout <commit> -- <folder>/.sensitive`, commit and push.
+
+### Rotate the master key
+
+Rotation makes a new master key and rewraps each folder's data key. Files
+are not re-encrypted. `kb-keys rotate` takes the path to `<notes-folder>`,
+works on a clean clone that is not behind its upstream branch, and commits
+every changed marker in one commit. It never pushes.
+
+1. In `<notes-folder>`: `git pull`. Commit or remove any change first.
+2. Make the new key into the clipboard (point 3 above) and save it in your
+   password manager as the new key. Keep the old one.
+3. Put both keys into the shell, one at a time from the password manager.
+
+   PowerShell. Copy the old key, run the first line; copy the new key, run
+   the second; then clear the clipboard:
+
+   ```
+   $env:KB_OLD_MASTER_KEY = (Get-Clipboard -Raw).Trim()
+   $env:KB_NEW_MASTER_KEY = (Get-Clipboard -Raw).Trim()
+   Set-Clipboard -Value ' '
+   ```
+
+   macOS and Linux. Run each line, paste the key it asks for, press Enter
+   (nothing is shown):
+
+   ```
+   read -rs KB_OLD_MASTER_KEY; export KB_OLD_MASTER_KEY
+   read -rs KB_NEW_MASTER_KEY; export KB_NEW_MASTER_KEY
+   ```
+
+4. Rotate, from `<template-folder>`, with the full path to the notes:
+
+   ```
+   cargo run -q -p kb-keys -- rotate <notes-folder>
+   ```
+
+   It prints `rewrapped <marker>` for each marker it changed.
+5. Remove the key variables at once. PowerShell:
+
+   ```
+   Remove-Item Env:KB_OLD_MASTER_KEY, Env:KB_NEW_MASTER_KEY
+   ```
+
+   macOS and Linux: `unset KB_OLD_MASTER_KEY KB_NEW_MASTER_KEY`.
+6. Compute the digest of the new key (point 5 above, with the new key).
+7. Push the commit, then at once set `KB_MASTER_KEY` to the new key and
+   `KB_MASTER_KEY_BACKUP_SHA256` to its digest. Between the push and the
+   new key on the server, encrypted reads fail with "the master key does not
+   open this folder's key", and while the two secrets disagree, encrypted
+   writes are refused. Keep that window short.
+8. Keep the old key until a later run rewraps nothing: pull, set both
+   variables again (point 3), run `rotate`, and read `already on the new
+   key` for every marker and no `rewrapped` line. Remove the variables.
+   Only then delete the old key.
+
+Rotation does not protect against a leaked old key: git history keeps the
+old wrapped keys, so the old key and a copy of the repository still open
+every note.
+
+### What encryption does not protect
+
+File names, note lengths and the time of each change stay visible. Anyone
+who holds your GitHub account or your Cloudflare account can still read the
+notes through the server, or get the key. Text written before a folder was
+listed stays readable in history.
 
 ## 13. Logs, the cron sweep and limits
 
@@ -602,10 +928,10 @@ template into the notes repository as
 `TEMPLATE_REVISION` to the full commit sha of the release you use. Commit
 and push. Check: the Actions tab of the notes repository shows a green run.
 
-By hand, from a clone of the template, with Rust installed:
+By hand, from `<template-folder>`, with Rust installed:
 
 ```
-cargo run -p kb-checks -- <path to your notes clone> --report report.txt
+cargo run -p kb-checks -- <notes-folder> --report report.txt
 ```
 
 Exit code 0 means no check that fails the push has a finding.
@@ -617,10 +943,11 @@ If you already have notes in one flat folder (a base in the old shape, with
 the root), `kb-migrate` moves them into `users/<your-folder>/` and writes the
 identity map and the schema file.
 
-Work on a clean git clone, with nothing uncommitted. First a dry run:
+Work on a clean git clone, with nothing uncommitted. First a dry run, from
+`<template-folder>`:
 
 ```
-cargo run -p kb-migrate -- <path to your notes clone> --login <your-folder> --provider github --id <your-numeric-id> --dry-run
+cargo run -p kb-migrate -- <notes-folder> --login <your-folder> --provider github --id <your-numeric-id> --dry-run
 ```
 
 Then without `--dry-run`. It never commits. Review with `git status`, then
@@ -636,13 +963,16 @@ The server's answers are fixed texts. They never echo what you sent.
 
 | You see | It means | What to do |
 | --- | --- | --- |
-| The server is not configured: the setting X is missing | A required setting is missing or empty | Set X (step 8) and deploy again |
+| The server is not configured: the setting X is missing | A required setting is missing or empty | Set X (step 8) |
+| The server is not configured: the setting ALLOWED_ACCOUNTS names no account | You removed the only account from the list, so the server serves no one | Put an account back (step 8, Change one secret later) |
 | The setting X must be https (or "must hold permanent account ids") | A value has the wrong shape | Fix X. `ALLOWED_ACCOUNTS` takes `github:<number>`, never a login |
 | The setting X is a local only switch | A test switch was set on a real deploy | Remove it |
+| The deploy names a missing secret that is in the secrets file | The first deploy did not count secrets sent with it (not verified either way) | Delete nothing. Open an ordinary issue on the template repository with the exact message, never with a secret |
 | This account is not on the allowed list of this server | The GitHub id is not in `ALLOWED_ACCOUNTS` | Check the number from step 3 |
 | The identity map gives this account no folder | `.kb/identities.toml` has no entry for the id | Add it and push, then connect again |
 | Sign in stopped: the notes repository has no identity map | The file is missing at the head | Create `.kb/identities.toml` |
 | Sign in stopped: the identity map is not usable | The file has a wrong shape, a duplicate or a wrong version | Compare with step 3 |
+| Sign in stopped: the notes repository settings are not usable (or 503 "The notes repository settings are not usable" from /mcp) | `COMMIT_AUTHOR_NAME` or `COMMIT_AUTHOR_EMAIL` is malformed, or `NOTES_TOKEN` holds spaces or other invisible characters | The name is 1 to 100 characters with no `<` or `>`. The email is one address with one `@`, no spaces. Copy the token again |
 | This sign in did not start in this browser | The sign in cookie is missing | Start again from the assistant, in the same browser |
 | This sign in is unknown or has expired | It took over ten minutes, or it was used already | Start again from the assistant |
 | The form was sent from another site | The consent form came from a different origin | Start again from the assistant |
@@ -655,19 +985,64 @@ The server's answers are fixed texts. They never echo what you sent.
 | The GitHub rate limit was reached | Too many requests | Wait and try again |
 | the branch moved since it was read | Someone committed at the same moment | Read the file again, then write again |
 | path refused: ... | A write path breaks the rules (lowercase ASCII, ends in .md, no dot folder) | Use a plain path. Only `README.md` may have capitals |
-| this path cannot be changed through the server | Writes refuse `rules/` and other people's folders | Edit those in git |
+| this path cannot be changed through the server: rules/ and other people's folders under users/ are changed in git | Writes refuse `rules/` and other people's folders | Edit those in git |
 | the organization rules cannot be read, so writes are refused | `rules/org.md` is a link or could not be read | Fix the file. Reads still work |
 | the passage was found 0 times (or more than once) | `kb_edit` needs exactly one match | Use a longer passage |
 | the destination exists / is a folder | `kb_move` or `kb_write` onto something that exists | Choose another path |
-| Write refused until the backup of the master key is confirmed | Step 12, point 3 is not done | Set `KB_MASTER_KEY_BACKUP_SHA256` |
-| `wrangler secret put` says the Worker does not exist | The first deploy is not done yet | Not verified for this case. Open an ordinary issue on the template repository with the exact message (never with a secret) |
+| The server is not configured: the setting KB_MASTER_KEY is missing while KB_ENCRYPTED_FOLDERS lists folders | A folder is listed but the master key is not set | Set `KB_MASTER_KEY` (step 12) |
+| The server is not configured: the setting KB_MASTER_KEY is not a master key: kbmk1_ followed by 43 base64url characters | The key was cut or has extra text | Set it again from the password manager |
+| The server is not configured: the setting KB_ENCRYPTED_FOLDERS ... | The list breaks a rule of step 12 (the text names which) | Fix the list |
+| The server is not configured: the setting KB_MASTER_KEY_BACKUP_SHA256 must be 64 lowercase hex digits | The digest was cut or changed | Set it again from the `digest` output |
+| Encryption is not available on this server (503) | The platform's cipher failed while the server set up the master key | Try again. If it stays, open an ordinary issue with the exact message, never with a secret |
+| writes into an encrypted folder are refused until the owner confirms a backup of the master key: ... | `KB_MASTER_KEY_BACKUP_SHA256` is not set | Step 12, point 5 and 6 |
+| writes into an encrypted folder are refused: KB_MASTER_KEY_BACKUP_SHA256 is not the SHA-256 of the master key in use; ... | The digest is of another key, for example after a rotation | Compute the digest of the key in use from your password manager and set it |
+| the master key does not open this folder's key: it was wrapped by another master key | The server holds another master key than the markers, for example between a rotation push and the secret change | Set the key the markers were wrapped with (step 12, rotation) |
+| the file is encrypted with a key that no folder on its path holds; ... | The file was moved or its marker changed outside the server | Move it back, or restore the marker from history |
+| the file cannot be decrypted at this path; ... | The file was moved or changed outside the server | Restore it from history at its old path |
+| a .sensitive marker on this path holds text this server does not read; ... | A marker was edited by hand | Restore the marker from history (step 12) |
+| a .sensitive marker is changed in git, not through the server | A tool call tried to write a marker | Change markers in git only |
+| a file in an encrypted folder cannot be moved to a folder that is not encrypted | `kb_move` out of an encrypted folder | Keep it inside, or move it in git knowing it stays encrypted |
+| this folder is listed in KB_ENCRYPTED_FOLDERS but its .sensitive marker is missing; ... | The marker was never committed, or was deleted | Commit the empty marker, or restore it from history (step 12) |
+| this folder's .sensitive marker holds an encryption key but the folder is not listed in KB_ENCRYPTED_FOLDERS; ... | The list lost the folder, for example a variable dropped by a deploy | Set `KB_ENCRYPTED_FOLDERS` again as a secret |
+| this encrypted folder's .sensitive marker is empty but encrypted files already sit below it, ... | The marker was emptied in git | Restore the marker's key from history (step 12) |
+| this encrypted folder's .sensitive marker is empty and the folder holds more files than the server checks ... | The folder already holds many files before its first key | Make the first encrypted write in a folder with few files, or move files out in git first |
+| kb-keys: the notes folder has changes that are not committed ... / ... behind its upstream branch ... / ... has no upstream branch ... | `rotate` checks the clone first. Nothing was changed | Commit or remove the changes, or `git pull`, then run again |
 
 If a tool call is refused with only a short list of rules and an error, the
 error is the answer. Fix the cause and try again.
 
 ## 17. Update the server
 
-Download the newer release, check its checksum, read its CHANGELOG entry
-(a release that changes the structure ships a migration, run it with
-`kb-migrate` on a clean clone), extract it over your worker folder, keep your
-edited `wrangler.toml`, and run `npx wrangler deploy`. Secrets stay.
+Never extract a release over `<worker-folder>`: that would overwrite your
+edited `wrangler.toml`.
+
+1. Download the newer release and check its checksum (step 8, path A).
+2. Read its CHANGELOG entry. A release that changes the structure of the
+   notes ships a migration: run it with `kb-migrate` on a clean clone
+   (step 15) before you deploy.
+3. Extract it into a new empty folder, `<new-release>`, not into
+   `<worker-folder>`.
+4. Compare `<new-release>/wrangler.toml` with your edited one. Copy any new
+   setting into yours by hand. Keep your own values.
+5. Replace only the built Worker and the Wrangler pin. PowerShell:
+
+   ```
+   Remove-Item -Recurse -Force <worker-folder>\build
+   Copy-Item -Recurse <new-release>\build <worker-folder>\build
+   Copy-Item <new-release>\package.json, <new-release>\package-lock.json <worker-folder>\
+   ```
+
+   macOS and Linux:
+
+   ```
+   rm -rf <worker-folder>/build
+   cp -R <new-release>/build <worker-folder>/build
+   cp <new-release>/package.json <new-release>/package-lock.json <worker-folder>/
+   ```
+
+6. In `<worker-folder>`: `npm ci`, then `npx.cmd wrangler deploy` (or
+   `npx wrangler deploy`). Secrets stay.
+
+From source (path B), pull the template, build again in the same way, and
+run `npm ci` and the deploy. Your edited `wrangler.toml` is a change in your
+clone: `git pull` keeps it, or asks you to resolve it by hand.

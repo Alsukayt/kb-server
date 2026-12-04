@@ -128,7 +128,7 @@ Seven tools. Three read, four write, and all four writes go through one commit f
 | kb_write | Creates or replaces a whole file. | Replacing an existing file without its sha. A replacement under half the old length, unless allow_shrink is set. |
 | kb_move | Renames a file in one commit. | A destination that exists. A source that reads back empty. |
 
-Every write commits with a check that the branch has not moved, so a change made elsewhere at the same moment makes the write fail rather than overwrite it. The write tools also refuse rules/ and every folder under users/ except the caller's own, so a planted note can never change the rules. Rules are edited in git. When rules/org.md exists but cannot be read, every write is refused.
+Every write commits with a check that the branch has not moved, so a change made elsewhere at the same moment makes the write fail rather than overwrite it. The write tools also refuse rules/ and every folder under users/ except the caller's own, so a planted note can never change the organization rules. Rules are edited in git. When rules/org.md exists but cannot be read, every write is refused.
 
 Every commit message records which client wrote it, in which session, and why. Git history becomes the record of who changed what, without adding a frontmatter field.
 
@@ -159,7 +159,9 @@ What version 1 does not do: apart from another person's personal/ folder and the
 
 ## Optional encryption
 
-Off by default, chosen per folder. Files in a folder that the owner lists in a platform setting are stored encrypted in the repository. The server decrypts them at read time and encrypts before every commit. Each file is sealed with AES-256-GCM under a data key for its folder. Each data key is wrapped by a master key that the platform keeps as a secret. The first encrypted write is refused until the owner has confirmed a backup of the master key.
+Off by default, chosen per folder. A folder is encrypted when it, or a folder above it, is listed in the platform setting KB_ENCRYPTED_FOLDERS, kept as a secret, never in the repository, so nothing committed to the notes can turn encryption on or off. Each listed folder holds an empty marker file, .sensitive, committed in git. The server decrypts at read time and encrypts every write into a listed folder before it reaches the one commit function. Each file is sealed with AES-256-GCM under a data key for its folder, and the associated data binds the file to its path. The server's first encrypted write into a folder makes its data key and writes it, wrapped by the master key, into the marker. The master key (KB_MASTER_KEY) is a platform secret, needed only when a folder is listed. Every encrypted write is refused until the owner has confirmed a backup of the master key, by setting KB_MASTER_KEY_BACKUP_SHA256 to the SHA-256 of the backed up copy. Reads and plain writes are not affected.
+
+What the server refuses in an encrypted folder: a write into a listed folder whose marker is missing; a write into a folder whose marker holds a key but which is not listed; a marker it cannot read, or one the master key does not open; a change to a marker through the server; a move out of an encrypted folder into a plain one; content that is already an encrypted file; and a first key for a listed folder whose marker is empty while encrypted files already sit below it. Before that first key the server looks below the folder at most 12 times and refuses beyond that, so the first encrypted write should come while the folder holds few files. A plain note already in a listed folder is encrypted at its next write. The reason a client gives is withheld from the commit message of any commit that touches an encrypted folder; the paths, the client and the session stay.
 
 | Threat | Protected? | Why |
 | --- | --- | --- |
@@ -168,14 +170,15 @@ Off by default, chosen per folder. Files in a folder that the owner lists in a p
 | The owner's storage login is taken | No | The thief signs in to the server, and the server decrypts for them. |
 | The hosting platform account is taken | No | The key lives there. |
 | Someone reads file names, note lengths or the time of each change | No | Only file content is encrypted. |
-| Someone who can write to the repository deletes a marker file | Refused by the server when the folder is listed in the platform setting | Otherwise new notes of that folder would be written in plain text. |
+| Someone who can write to the repository deletes or empties a marker file | Yes, for a listed folder | Writes into a listed folder without its marker are refused, and an emptied marker over encrypted files is never given a new key. A folder that is not listed is plain. |
 | An old master key leaks after a rotation | No | Rotation rewraps the data keys and does not re-encrypt files, and history keeps the old wrapped keys. |
+| Text written before a folder was listed | No | Older commits keep it in plain text. List a folder before private notes go into it. |
 
 What it costs: encrypted files cannot be read by local editors, by a direct repository connector, or by the checks, and their history shows no readable changes.
 
 Guidance in the template: encrypt little, and do not store what the assistant never needs, such as identity numbers or bank account numbers. The best protection for those is to leave them out.
 
-The server uses the platform's Web Crypto. Rotation makes a new master key and rewraps the data keys, and the files are not re-encrypted. A lost master key loses the encrypted notes for good.
+The server uses the platform's Web Crypto and runs published test vectors through it before its first use; when one fails, the MCP endpoint answers 503. The key tool kb-keys runs on the owner's computer and uses a pure Rust implementation (the RustCrypto aes-gcm and sha2 crates). It makes a master key, computes the backup digest, and rotates: in a clean, up to date clone of the notes it rewraps every marker from the old master key to the new one in one commit, and the files are not re-encrypted. A lost master key loses the encrypted notes for good.
 
 ## Checks in version 1
 
@@ -234,7 +237,7 @@ The approval step is there because an agent can be wrong, and because a planted 
 | Need | Version 1, one person | Organization |
 | --- | --- | --- |
 | Who may connect | One allowed login | Each person signs in through the organization's identity provider, using the MCP Enterprise-Managed Authorization extension |
-| What a reader may see | Everything except another person's personal/ folder, which answers as missing. Writes are limited to the caller's own folder. The rest is a request to the model, not a permission. | A permissions file maps folders to groups, for reading and for writing. The server enforces it on every read and write. |
+| What a reader may see | Everything except another person's personal/ folder, which answers as missing. Writes refuse rules/ and other people's folders. The rest is a request to the model, not a permission. | A permissions file maps folders to groups, for reading and for writing. The server enforces it on every read and write. |
 | The person's own layer | One folder under users/ | One folder per person. Its profile is readable by everyone. Its rules and private notes are readable only by that person. |
 | The router a reader gets | The whole router | Only the lines that point at paths the reader may open, plus the reader's own folder |
 | The rules a reader gets | The person's rules | The organization's rules first, then the reader's own. A personal rule never overrides an organization rule. |

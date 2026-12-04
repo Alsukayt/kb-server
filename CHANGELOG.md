@@ -34,6 +34,12 @@ The number moves to 1.0.0 after a deploy has been checked end to end.
   `.kb/identities.toml`, and a schema version file `.kb/schema.toml`.
 - The eight checks (`kb-checks`) and a workflow for a notes repository.
 - `kb-migrate`, which moves a flat base (schema 0) into the first schema.
+- Optional encryption per folder, off until folders are listed in the
+  secret `KB_ENCRYPTED_FOLDERS`: AES-256-GCM per file, a data key per
+  folder wrapped by a master key, writes refused until a backup of the key
+  is confirmed. `kb-keys` makes the key, its backup digest, and rotates.
+- A release bundle with the built Worker, `wrangler.toml`, and
+  `package.json` with its lock for `npm ci`.
 - An example notes repository with invented content.
 - The setup guide in English and a short one in Arabic.
 
@@ -67,7 +73,10 @@ The number moves to 1.0.0 after a deploy has been checked end to end.
   and the sign in has not run in a real browser against Cloudflare. The setup
   walk is the first test of that.
 - Encryption: see the encryption section of docs/SETUP.md. Names, lengths
-  and timing stay visible, and rotation does not protect against a leaked old
-  key.
+  and timing stay visible, rotation does not protect against a leaked old
+  key, and text written before a folder was listed stays readable in older
+  commits. Before a listed folder's first key the server looks below it at
+  most 12 times, so the first encrypted write must come while the folder
+  holds few files.
 - Skills in `skills/` are not yet run through SkillEvaluator in CI. That step
   waits for the owner's decision on installing Python in CI.

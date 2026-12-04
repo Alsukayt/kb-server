@@ -21,7 +21,9 @@ new_sqlite_classes = ["LoginStore"]
 # versions upload fail, naming the missing ones, when one of these is not
 # set on the Worker. Source:
 # https://developers.cloudflare.com/changelog/post/2026-03-24-secrets-config-property/
-# (read on 3 December 2026). Set each with: npx wrangler secret put <NAME>
+# (read on 3 December 2026). Set them as docs/SETUP.md step 8 says: the
+# first deploy sends all six with --secrets-file, later changes use
+# wrangler secret put (npx.cmd wrangler on Windows).
 #   BASE_URL              the Worker's origin, https://...
 #   GITHUB_CLIENT_ID      the GitHub OAuth app's client id
 #   GITHUB_CLIENT_SECRET  the GitHub OAuth app's client secret
