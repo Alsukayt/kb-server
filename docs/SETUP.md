@@ -36,14 +36,36 @@ execution policy of Windows PowerShell blocks. On macOS and Linux it is
   Wrangler supports the Current, Active and Maintenance Node.js lines
   (https://developers.cloudflare.com/workers/wrangler/install-and-update/,
   read 3 December 2026).
-- Git.
+- Git, with an identity set for commits: `git config --global user.name`
+  and `git config --global user.email` must print a value. Use the private
+  GitHub address of step 4 as the email.
 - Windows 11, macOS or Linux. Commands are given for PowerShell on Windows
   and for a POSIX shell on macOS and Linux.
-- Rust only if you build the server yourself (path B in step 8), or use
-  encryption (step 12), the checks by hand (step 14) or `kb-migrate`
-  (step 15).
+- A web browser, a password manager and a clipboard. Secrets pass from the
+  password manager through the clipboard (step 8).
+- Rust, for the checks by hand (step 3 and step 14), path B in step 8,
+  encryption (step 12) and `kb-migrate` (step 15). You can skip it if you
+  use path A and never run those. Install it from https://rustup.rs. On
+  Windows the build of the Worker takes about three minutes, and `npm ci`
+  under a minute.
 
-Check: `node --version` and `git --version` print a version.
+Check: `node --version` and `git --version` print a version. If you
+installed Rust, `cargo --version` too. By default rustup puts `cargo` on the
+PATH of new shells. If you installed with `--no-modify-path`, or `cargo` is
+not found, add it to the current shell. PowerShell:
+
+```
+$env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
+```
+
+macOS and Linux:
+
+```
+export PATH="$HOME/.cargo/bin:$PATH"
+```
+
+The build script `scripts\build-worker.ps1` adds that folder to its own
+PATH, so it finds `cargo` either way.
 
 ### Settle ownership first
 
@@ -106,7 +128,8 @@ The notes live in their own private repository. It is not the template.
    ```
 
 3. Copy the content of `<template-folder>/example-notes` into it. Include
-   the hidden `.kb` folder. Do not copy any `.git` folder.
+   the hidden `.kb` folder and the file `.gitattributes`. Do not copy any
+   `.git` folder.
 
    PowerShell:
 
@@ -121,15 +144,67 @@ The notes live in their own private repository. It is not the template.
    cp -R <template-folder>/example-notes/. <notes-folder>/
    ```
 
+   Check: `<notes-folder>` holds `.gitattributes`, `.kb` and `users`.
+
+   Keep every note with LF line endings and no byte order mark. The server
+   refuses to edit a note with CRLF line endings. The file `.gitattributes`
+   makes git store LF. Set your editor to LF too. Windows PowerShell 5.1
+   `Set-Content` and `Out-File` write CRLF and a byte order mark, so do not
+   use them on notes. The commands in this guide write LF without a mark.
+
 4. Rename the person folder `users/sample-user` to `users/<your-folder>`.
    The folder name is one lowercase word made of a to z, 0 to 9, hyphen or
    underscore. It can be your login in lowercase. Use the same name below.
-   Inside that folder, change the paths in `README.md` to the new name.
+   The folder is not tracked by git yet, so rename it with the shell, not
+   with `git mv`. The text `sample-user` is also inside two files:
+   `users/<your-folder>/README.md` (five paths) and `.kb/identities.toml`
+   (the `folder` line, which the identity map below sets again). No other
+   file holds it.
+
+   PowerShell:
+
+   ```
+   Rename-Item <notes-folder>\users\sample-user <your-folder>
+   $f = "<notes-folder>\users\<your-folder>\README.md"
+   [IO.File]::WriteAllText($f, [IO.File]::ReadAllText($f).Replace("sample-user", "<your-folder>").Replace("`r`n", "`n"), (New-Object Text.UTF8Encoding $false))
+   ```
+
+   macOS or Linux:
+
+   ```
+   mv <notes-folder>/users/sample-user <notes-folder>/users/<your-folder>
+   perl -pi -e 's/sample-user/<your-folder>/g' <notes-folder>/users/<your-folder>/README.md
+   ```
+
 5. Open `users/<your-folder>/profile.md` and the other personal files and
    replace the invented text with your own, or empty them. Every example note
    is invented.
 6. Delete the invented projects and glossary if you do not want them, and
    remove their lines from the routers (`README.md`, `projects/README.md`).
+7. Set the `updated:` date of every note to today. The examples carry the
+   date they were written. Without this, check 3 (step 14) warns once for
+   each note, "updated is older than the last commit", after your first
+   commit. Those warnings are expected after a copy and harmless. This
+   command removes them. It changes only the `updated:` line, and writes LF
+   without a byte order mark.
+
+   PowerShell:
+
+   ```
+   $today = Get-Date -Format yyyy-MM-dd
+   Get-ChildItem <notes-folder> -Recurse -File -Filter *.md | Where-Object { $_.FullName -notmatch '[\\/]\.git[\\/]' } | ForEach-Object {
+     $old = [IO.File]::ReadAllText($_.FullName)
+     $new = ($old -replace '(?m)^updated: \d{4}-\d{2}-\d{2}(?=\r?$)', "updated: $today").Replace("`r`n", "`n")
+     if ($new -ne $old) { [IO.File]::WriteAllText($_.FullName, $new, (New-Object Text.UTF8Encoding $false)) }
+   }
+   ```
+
+   macOS or Linux:
+
+   ```
+   today=$(date +%F)
+   find <notes-folder> -name '*.md' -not -path '*/.git/*' -exec perl -pi -e 's/\r?\n/\n/; s/^updated: \d{4}-\d{2}-\d{2}$/updated: '"$today"'/' {} +
+   ```
 
 ### Keep private notes in personal/ from the first commit
 
@@ -170,16 +245,33 @@ account keeps its folder.
 
 The file `.kb/schema.toml` holds `version = 1`. Leave it as it is.
 
-Check: run the checks on `<notes-folder>` (step 14). Or commit and look at
-step 14 on GitHub.
+Write the file with an editor set to LF, or with this command. PowerShell:
 
-### Commit and push
+```
+[IO.File]::WriteAllText("<notes-folder>\.kb\identities.toml", "version = 1`n`n[[person]]`naccount = `"github:<your-numeric-id>`"`nfolder = `"<your-folder>`"`n", (New-Object Text.UTF8Encoding $false))
+```
+
+### Commit, check and push
 
 From `<notes-folder>`:
 
 ```
 git add -A
 git commit -m "First notes"
+```
+
+Check, from `<template-folder>`, with Rust installed (step 1):
+
+```
+cargo run -p kb-checks -- <notes-folder> --report report.txt
+```
+
+The output ends with `kb-checks: 0 fail, 0 warn`. The first run builds the
+checks and takes a few minutes. Run it after the first commit: before it,
+check 3 says "git history is not available" and does not run. Step 14 has
+more on the checks. Then, from `<notes-folder>`:
+
+```
 git push
 ```
 
@@ -309,7 +401,7 @@ B builds the Worker from source. Both end in a folder this guide calls
 
 ### Path B: from source
 
-You need Rust. Install rustup from https://rustup.rs. Inside
+You need Rust (step 1, with `cargo` on the PATH). Inside
 `<template-folder>`, rustup reads `rust-toolchain.toml` and installs the
 pinned toolchain and the `wasm32-unknown-unknown` target on first use.
 
@@ -352,6 +444,42 @@ Check: the file `build/worker/shim.mjs` exists in
 `<template-folder>/src/adapters/platform/cloudflare/worker`. That folder is
 your `<worker-folder>`.
 
+### What `npm ci` says about vulnerabilities
+
+`npm ci` prints "3 high severity vulnerabilities". Checked on 4 December
+2026 with `npm audit` in the worker folder: all three are one advisory,
+GHSA-37g9-w4hg-h9qr (memory exhaustion in the `ws` package), reached through
+`wrangler` and `miniflare`. They are Wrangler's local tools, which run on
+your machine for `wrangler dev`. `npm audit --omit=dev` reports 0
+vulnerabilities, and nothing from `node_modules` is uploaded: the deployed
+Worker is the built Rust code only. Do not run `npm audit fix --force`: it
+changes the pinned Wrangler. A newer Wrangler arrives with a new release
+(step 17).
+
+### Check the Worker without logging in
+
+This builds the upload and stops before sending it. It needs no account.
+PowerShell, in `<worker-folder>`:
+
+```
+$out = Join-Path $env:TEMP "kb-dry-run"
+npx.cmd wrangler deploy --dry-run --outdir $out
+Remove-Item -Recurse -Force $out
+```
+
+macOS and Linux:
+
+```
+out=$(mktemp -d)
+npx wrangler deploy --dry-run --outdir "$out"
+rm -rf "$out"
+```
+
+Check: the output shows a line `Total Upload:` with a size (about 2 MiB, 625
+KiB gzipped), a list of bindings that starts with `env.LOGIN_STORE
+(LoginStore) Durable Object`, and ends with `--dry-run: exiting now.` Wrangler
+may also say a newer version exists. Ignore that.
+
 ### Log in to Cloudflare
 
 PowerShell:
@@ -371,7 +499,8 @@ A browser page asks you to allow Wrangler. Check: `npx.cmd wrangler whoami`
 
 ### Settings that are not secret
 
-Open `wrangler.toml` and set, inside `[vars]`:
+Open `wrangler.toml` in an editor set to LF and no byte order mark, and set,
+inside `[vars]`:
 
 ```
 COMMIT_AUTHOR_NAME = "<your-github-login>"
