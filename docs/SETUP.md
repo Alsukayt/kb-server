@@ -23,6 +23,10 @@ On Windows, every command is for PowerShell, and Wrangler is called as
 execution policy of Windows PowerShell blocks. On macOS and Linux it is
 `npx wrangler`.
 
+Git writes progress such as "Cloning into" to stderr. Windows PowerShell 5.1
+may show that text in red as NativeCommandError. This is harmless when the
+check that follows the command passes.
+
 ## 1. What you need
 
 - A GitHub account. It owns the notes repository and signs you in.
@@ -152,6 +156,19 @@ The notes live in their own private repository. It is not the template.
    `Set-Content` and `Out-File` write CRLF and a byte order mark, so do not
    use them on notes. The commands in this guide write LF without a mark.
 
+   On Windows, `git add` may print "LF will be replaced by CRLF" warnings in
+   a folder that has no `.gitattributes`. The `.gitattributes` from the
+   example tells git to keep LF in the repository and in your folder, so the
+   warnings do not appear and no note gets CRLF.
+
+   To try everything locally before you touch GitHub, make the folder with
+   `git init` instead of the clone in item 2. Add the remote later, when you
+   push:
+
+   ```
+   git init -b main <notes-folder>
+   ```
+
 4. Rename the person folder `users/sample-user` to `users/<your-folder>`.
    The folder name is one lowercase word made of a to z, 0 to 9, hyphen or
    underscore. It can be your login in lowercase. Use the same name below.
@@ -267,7 +284,8 @@ cargo run -p kb-checks -- <notes-folder> --report report.txt
 ```
 
 The output ends with `kb-checks: 0 fail, 0 warn`. The first run builds the
-checks and takes a few minutes. Run it after the first commit: before it,
+checks. It takes under a minute after the Worker build, and a few minutes on
+a fresh machine. Run it after the first commit: before it,
 check 3 says "git history is not available" and does not run. Step 14 has
 more on the checks. Then, from `<notes-folder>`:
 
@@ -1053,9 +1071,15 @@ Details are in `checks/README.md`.
 Turn them on in the notes repository: copy `checks/notes-ci.yml` from the
 template into the notes repository as
 `.github/workflows/notes-checks.yml`. In its install step set
-`TEMPLATE_REPOSITORY` to the template repository address and
-`TEMPLATE_REVISION` to the full commit sha of the release you use. Commit
-and push. Check: the Actions tab of the notes repository shows a green run.
+`TEMPLATE_REPOSITORY` to the template repository address, which is the
+address you cloned from in step 1, and `TEMPLATE_REVISION` to the full commit
+sha of the release you use. Get the sha from your template clone:
+
+```
+git -C <template-folder> rev-parse HEAD
+```
+
+It prints 40 characters. Commit and push. Check: the Actions tab of the notes repository shows a green run.
 
 By hand, from `<template-folder>`, with Rust installed:
 
