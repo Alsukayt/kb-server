@@ -65,6 +65,19 @@ mod tests {
         );
     }
 
+    /// The Worker sends PAGE_HEADERS on every page it renders, the consent
+    /// page and the error pages alike. With no-referrer a browser sends
+    /// `Origin: null` on the consent form, which the origin check refuses.
+    #[test]
+    fn every_page_sends_referrer_policy_same_origin() {
+        let found: Vec<&str> = PAGE_HEADERS
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case("Referrer-Policy"))
+            .map(|(_, v)| *v)
+            .collect();
+        assert_eq!(found, vec!["same-origin"]);
+    }
+
     #[test]
     fn error_page_escapes() {
         let p = error_page("Bad <b>", "a \"quote\" <i>");

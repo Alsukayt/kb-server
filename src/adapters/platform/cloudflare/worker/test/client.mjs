@@ -449,6 +449,26 @@ item(4, "Consent page and the browser binding", async (sub) => {
     check(after.status === 302, `the same sign in from its own page answered ${after.status}`);
     return "the consent answer from another site, with the right cookie, is refused (403)";
   });
+  await sub("4.decide_as_browser_sends", async () => {
+    const c2 = await startConsent();
+    check(c2.status === 200 && c2.pending, `consent page answered ${c2.status}`);
+    const policy = (c2.headers.get("referrer-policy") ?? "").trim().toLowerCase();
+    // The Origin a browser puts on a same origin form POST under that policy.
+    const sendsOrigin = ["same-origin", "strict-origin", "strict-origin-when-cross-origin",
+      "origin", "origin-when-cross-origin", "no-referrer-when-downgrade", "unsafe-url", ""];
+    const origin = sendsOrigin.includes(policy) ? new URL(c2.base).origin : "null";
+    const r = await decide(c2, { origin });
+    check(r.status === 302, `policy "${policy}", Origin ${origin}: answered ${r.status}`);
+    return `policy ${policy}: the form posted with Origin ${origin} goes on to GitHub (302)`;
+  });
+  await sub("4.decide_origin_null_refused", async () => {
+    const c2 = await startConsent();
+    const r = await decide(c2, { origin: "null" });
+    const text = await r.text();
+    check(r.status === 403, `Origin null: ${r.status}`);
+    check(text.includes("Start connecting from the app again."), "the refusal does not say to start again from the app");
+    return "a consent answer with Origin null is refused (403) and says to start again from the app";
+  });
   await sub("4.state_cookie_mismatch_callback", async () => {
     const a = await authorize({ noCookieAtCallback: true });
     check(a.refused && a.stage === "callback" && a.status === 400 && !a.code, showRefusal(a));
