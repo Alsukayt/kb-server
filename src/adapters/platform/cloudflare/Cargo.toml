@@ -66,6 +66,7 @@ break_store_sweep_client = ["guard-removal"]
 break_settings_master_key_form = ["guard-removal"]
 break_settings_master_key_digest = ["guard-removal"]
 break_settings_master_key_needed = ["guard-removal"]
+break_referrer_policy = ["guard-removal"]
 
 [dependencies]
 kb-core.workspace = true

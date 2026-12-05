@@ -17,8 +17,18 @@ pub fn escape(s: &str) -> String {
     out
 }
 
-/// Headers every page carries: no framing, no caching, no referrer, and a
-/// content policy that allows inline styles only. There is no form-action
+/// The referrer policy of every page. same-origin sends nothing to other
+/// sites, and lets the browser send the real Origin on the consent form.
+/// no-referrer would make it send `Origin: null`, which the origin check
+/// refuses.
+#[cfg(not(feature = "break_referrer_policy"))]
+const REFERRER_POLICY: &str = "same-origin";
+#[cfg(feature = "break_referrer_policy")]
+const REFERRER_POLICY: &str = "no-referrer";
+
+/// Headers every page carries: no framing, no caching, no referrer to other
+/// sites, and a content policy that allows inline styles only. There is no
+/// form-action
 /// directive: the oauth-provider crate explains that it breaks clients
 /// whose callback redirects again.
 pub const PAGE_HEADERS: [(&str, &str); 5] = [
@@ -28,7 +38,7 @@ pub const PAGE_HEADERS: [(&str, &str); 5] = [
     ),
     ("X-Frame-Options", "DENY"),
     ("Cache-Control", "no-store"),
-    ("Referrer-Policy", "no-referrer"),
+    ("Referrer-Policy", REFERRER_POLICY),
     ("X-Content-Type-Options", "nosniff"),
 ];
 

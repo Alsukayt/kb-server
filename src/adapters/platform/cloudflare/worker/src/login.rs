@@ -194,7 +194,7 @@ pub async fn decide(mut req: Request, env: &Env, s: &Settings) -> Result<Respons
         return page(
             403,
             "Cannot connect",
-            "The form was sent from another site.",
+            "The form did not come from this sign in page. Start connecting from the app again.",
         );
     }
     let cookies = req.headers().get("Cookie")?;

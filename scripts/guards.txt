@@ -492,3 +492,4 @@ kb-migrate break_migrate_wrong_kind refuses_a_personal_folder_that_is_a_file
 # A failed run is undone.
 kb-migrate break_migrate_undo a_failure_on_any_step_is_undone_in_a_clone
 kb-migrate break_migrate_undo a_failure_on_any_step_is_undone_in_a_plain_folder
+kb-platform-cloudflare break_referrer_policy every_page_sends_referrer_policy_same_origin
