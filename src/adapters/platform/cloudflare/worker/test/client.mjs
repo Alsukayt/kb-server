@@ -579,7 +579,7 @@ item(7, "Tokens, tools per scope, a tool call, a write landing as a commit", asy
     const sid = await session(ctx.read.access_token);
     const l = await mcp(ctx.read.access_token, "tools/list", {}, { session: sid });
     const names = (l.body?.result?.tools ?? []).map((t) => t.name).sort();
-    check(JSON.stringify(names) === JSON.stringify(["kb_read", "kb_router", "kb_status"]), names.join(","));
+    check(JSON.stringify(names) === JSON.stringify(["kb_outline", "kb_read", "kb_router", "kb_status"]), names.join(","));
     return names.join(",");
   });
   await sub("7.write_grant_tools", async () => {
@@ -587,7 +587,7 @@ item(7, "Tokens, tools per scope, a tool call, a write landing as a commit", asy
     const l = await mcp(ctx.write.access_token, "tools/list", {}, { session: sid });
     const tools = l.body?.result?.tools ?? [];
     const names = tools.map((t) => t.name).sort();
-    check(names.length === 7, names.join(","));
+    check(names.length === 9, names.join(","));
     const w = tools.find((t) => t.name === "kb_write");
     check(w?.inputSchema?.additionalProperties === false && w.inputSchema.required?.includes("reason"), JSON.stringify(w?.inputSchema));
     return `${names.join(",")}, schemas from the core`;
@@ -759,10 +759,14 @@ item(12, "Outbound requests per tool, cold, within two thirds of the free plan l
     const sid = await session(t.access_token);
     const read = await call(t.access_token, sid, "kb_read", { path: "users/sample-user/to-edit.md" });
     const sha = read.value?.sha;
+    const notes = await call(t.access_token, sid, "kb_read", { path: "users/sample-user/notes.md" });
+    const notesSha = notes.value?.sha;
     const calls = [
       ["kb_status", {}],
       ["kb_router", {}],
       ["kb_read", { path: "projects/alpha/overview.md" }],
+      ["kb_outline", { path: "projects/alpha/overview.md" }],
+      ["kb_replace_section", { path: "users/sample-user/notes.md", heading: "## Log", text: "- replaced entry", expect_sha: notesSha, reason: "count requests" }],
       ["kb_append", { path: "users/sample-user/notes.md", heading: "## Log", text: "- counted", reason: "count requests" }],
       ["kb_edit", { path: "users/sample-user/to-edit.md", expect_sha: sha, passage: "The old line.", replacement: "The new line.", reason: "count requests" }],
       ["kb_write", { path: "users/sample-user/counted.md", content: "# Counted\n", reason: "count requests" }],

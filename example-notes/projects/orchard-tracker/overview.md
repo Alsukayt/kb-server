@@ -1,11 +1,15 @@
 ---
 title: Orchard Tracker overview
-updated: 2026-12-03
+updated: 2026-12-12
 ---
 # Orchard Tracker overview
 
 A small web page that a community orchard uses to record each pick as a
 harvest note and to see the totals by row. It replaces a paper log.
+
+## Now
+
+The record page and the weekly totals work. The photo upload is next.
 
 ## Who uses it
 

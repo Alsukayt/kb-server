@@ -4,6 +4,30 @@ All notable changes are listed here, newest first. The versions follow
 semantic versioning. Before 1.0.0 a minor version may change the structure of
 a notes repository. A release that does so ships a migration and says so here.
 
+## Unreleased
+
+### Added
+
+- `kb_outline(path, at)`: the headings of one file at one commit, with the
+  level, the size in bytes and the first and last line of each section,
+  the file's blob sha and the rules. Read grants have it. The read rule and
+  the private folders work as for `kb_read`. An encrypted file is outlined
+  from its plain text.
+- `kb_read` takes an optional `section`: a heading line, matched as
+  `kb_append` matches it. It returns only that section, with the file's
+  blob sha, the commit and the rules. A missing heading lists the headings;
+  a heading found twice is refused.
+- `kb_replace_section(path, heading, text, expect_sha, reason)`: a write
+  tool that replaces the body of one section and keeps its heading line. It
+  has every guard of `kb_edit`, and refuses a missing or repeated heading
+  and a text that would change the outline (a heading of the same or a
+  higher level, or an unclosed code fence). Write grants only.
+- The section "Now": `kb_append` refuses it and points to
+  `kb_replace_section`. Each project `overview.md` in `example-notes/`
+  starts with one.
+- Tool descriptions say to outline a large file first and read one
+  section, and that "Now" is replaced, never appended to.
+
 ## 0.1.0 (12 December 2026)
 
 The first release. Before it, a full setup was followed end to end on
