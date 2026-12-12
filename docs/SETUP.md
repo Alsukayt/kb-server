@@ -537,7 +537,7 @@ more than 22 reads, pointing to the router, `kb_outline` and `kb_read` by
 section. Set `KB_FIND_PLAN = "paid"` only after you moved the account to
 the Workers Paid plan yourself: the server then reads the whole commit as
 one archive (two requests to GitHub) and searches areas of any size within
-its limits (32 MiB packed, 128 MiB unpacked). On the free plan the archive
+its limits (16 MiB packed, 64 MiB unpacked). On the free plan the archive
 would pass the CPU limit, so `paid` there makes searches fail. Any other
 value stops the server with an error that names the setting.
 

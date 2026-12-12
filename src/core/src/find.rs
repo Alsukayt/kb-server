@@ -71,12 +71,13 @@ pub const FREE_MAX_SCAN_BYTES: u64 = 2 * 1024 * 1024;
 
 /// Paid plan: the archive limits. Invented, unmeasured. The packed size
 /// and the unpacked size bound the CPU of decompression (the Workers Paid
-/// plan allows 30 seconds of CPU by default); the kept bytes bound the
-/// memory (128 MB per isolate) and the scan.
+/// plan allows 30 seconds of CPU by default). Memory per call is about the
+/// packed body plus the kept files (the unpacked stream is never held
+/// whole): 24 MiB at these limits, well under half of a 128 MB isolate.
 pub const PAID_LIMITS: ArchiveLimits = ArchiveLimits {
-    max_packed_bytes: 32 * 1024 * 1024,
-    max_unpacked_bytes: 128 * 1024 * 1024,
-    max_kept_bytes: 16 * 1024 * 1024,
+    max_packed_bytes: 16 * 1024 * 1024,
+    max_unpacked_bytes: 64 * 1024 * 1024,
+    max_kept_bytes: 8 * 1024 * 1024,
     max_kept_files: 5_000,
 };
 
@@ -724,7 +725,7 @@ async fn paid<S: Storage>(
     for f in files {
         // The filter runs again here: the store's archive is not trusted
         // to have applied it.
-        if !scope.path_ok(&f.path) {
+        if !scope.path_ok(&f.path) && !cfg!(feature = "break_find_paid_recheck") {
             continue;
         }
         if marked(markers, folder_of(&f.path)) {

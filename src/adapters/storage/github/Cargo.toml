@@ -56,6 +56,12 @@ break_github_archive_crc = ["guard-removal"]
 break_github_archive_pax = ["guard-removal"]
 break_github_archive_prefix = ["guard-removal"]
 break_github_archive_links = ["guard-removal"]
+break_github_archive_kept = ["guard-removal"]
+break_github_archive_meta = ["guard-removal"]
+break_github_archive_end = ["guard-removal"]
+break_github_archive_top = ["guard-removal"]
+break_github_download_cap = ["guard-removal"]
+break_github_download_auth = ["guard-removal"]
 
 [dependencies]
 kb-core.workspace = true

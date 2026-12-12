@@ -125,7 +125,7 @@ How it reads the area depends on the Cloudflare plan, set with `KB_FIND_PLAN`:
 | Plan | Setting | How kb_find reads | Limits | Above the limits |
 | --- | --- | --- | --- | --- |
 | Free (10 ms of CPU, 50 subrequests) | `free`, the default | Trees plus blobs: one listing per folder, one read per note. | At most 22 listings and reads together, so the whole call stays within the request budget of 33; at most 2 MiB of notes. | Refused before any note is read, with a message that points to the router, kb_outline and kb_read by section. |
-| Paid (30 s of CPU by default) | `paid` | One archive of the commit: the tarball endpoint (2 subrequests: the redirect, then the download without the token), gzip and tar unpacked in the Worker in pure Rust. | 32 MiB packed, 128 MiB unpacked, 16 MiB and 5,000 notes kept. | Refused whole. |
+| Paid (30 s of CPU by default) | `paid` | One archive of the commit: the tarball endpoint (2 subrequests: the redirect, then the download without the token), gzip (one member only, as GitHub sends it) and tar unpacked in the Worker in pure Rust. | 16 MiB packed (the download stops at the cap), 64 MiB unpacked, 8 MiB and 5,000 notes kept. | Refused whole. |
 
 The budget guard counts bytes and requests, not time: on Workers the clock does not move while code runs. Each limit is checked before the work it bounds or while it runs, so the server refuses before the platform would end the request. The limits are invented and not yet measured on a deployed Worker.
 

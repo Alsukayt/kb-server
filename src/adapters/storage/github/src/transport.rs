@@ -203,7 +203,10 @@ impl CappedBody {
     /// Starts a body of at most `max` bytes. `content_length` is the
     /// header's value, when the answer had one.
     pub fn new(max: u64, content_length: Option<&str>) -> Result<Self, OverCap> {
-        let _ = content_length;
+        let declared = content_length.and_then(|v| v.trim().parse::<u64>().ok());
+        if declared.is_some_and(|n| n > max) && !cfg!(feature = "break_github_download_cap") {
+            return Err(OverCap);
+        }
         Ok(Self {
             max,
             bytes: Vec::new(),
@@ -212,7 +215,10 @@ impl CappedBody {
 
     /// Adds a chunk. On an error, stop reading.
     pub fn push(&mut self, chunk: &[u8]) -> Result<(), OverCap> {
-        let _ = self.max;
+        let over = self.bytes.len() as u64 + chunk.len() as u64 > self.max;
+        if over && !cfg!(feature = "break_github_download_cap") {
+            return Err(OverCap);
+        }
         self.bytes.extend_from_slice(chunk);
         Ok(())
     }
@@ -236,7 +242,13 @@ impl CappedBody {
 /// The headers a download is sent with: those of `headers` without any
 /// Authorization header, whatever its case.
 pub fn download_headers(headers: &[(String, String)]) -> Vec<(String, String)> {
-    headers.to_vec()
+    headers
+        .iter()
+        .filter(|(k, _)| {
+            !k.eq_ignore_ascii_case("authorization") || cfg!(feature = "break_github_download_auth")
+        })
+        .cloned()
+        .collect()
 }
 
 /// Sends one request and returns the answer, whatever its status.

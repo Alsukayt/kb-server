@@ -884,6 +884,9 @@ impl<T: Transport> Storage for GitHubStore<T> {
             })
             .await
             .map_err(|_| adapter("the archive download did not complete", None))?;
+        if got.over_cap {
+            return Err(StorageError::OverBudget);
+        }
         if got.status != 200 {
             return Err(adapter("the archive download failed", Some(got.status)));
         }

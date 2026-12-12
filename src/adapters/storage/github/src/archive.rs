@@ -11,7 +11,12 @@
 //! global header (`g`) that names the commit, and GNU long names (`L`) for
 //! safety. Only regular files are returned. Links, folders and anything
 //! else are never returned. Every path loses its first folder, the
-//! `<owner>-<repo>-<sha>/` that GitHub puts around the tree.
+//! `<owner>-<repo>-<sha>/` that GitHub puts around the tree. That folder
+//! is the first segment of the first entry; an entry under any other
+//! first folder refuses the whole archive.
+//!
+//! The gzip reader reads one member only, as GitHub sends it. Bytes after
+//! the first member's trailer are ignored.
 //!
 //! The work is bounded as it goes ([`ArchiveLimits`]): the unpacked bytes,
 //! the bytes and the number of files kept. Passing one stops at once with
@@ -142,6 +147,8 @@ struct Tar<'a> {
     pending: Vec<u8>,
     part: Part,
     next_path: Option<String>,
+    /// The first segment of the first entry: the folder around the tree.
+    top: Option<String>,
     files: Vec<ArchivedFile>,
     kept: u64,
 }
@@ -195,10 +202,13 @@ fn pax_path(data: &[u8]) -> Option<String> {
     found
 }
 
-/// The path inside the repository: the first folder dropped, refused when
-/// it could name anything outside the tree.
-fn inner_path(full: &str) -> Option<&str> {
-    let (_, rest) = full.split_once('/')?;
+/// The path inside the repository: the first folder, `top`, dropped,
+/// refused when it could name anything outside the tree.
+fn inner_path<'p>(full: &'p str, top: &str) -> Option<&'p str> {
+    let (first, rest) = full.split_once('/')?;
+    if first != top && !cfg!(feature = "break_github_archive_top") {
+        return None;
+    }
     let rest = rest.strip_suffix('/').unwrap_or(rest);
     let fine = !rest.is_empty()
         && !rest.starts_with('/')
@@ -216,6 +226,7 @@ impl<'a> Tar<'a> {
             pending: Vec::new(),
             part: Part::Header,
             next_path: None,
+            top: None,
             files: Vec::new(),
             kept: 0,
         }
@@ -330,20 +341,30 @@ impl<'a> Tar<'a> {
             format!("{prefix}/{name}")
         };
         let sink = match kind {
-            b'x' | b'L' if size > MAX_META_BYTES => return Err(bad(BAD_TAR)),
+            b'x' | b'L'
+                if size > MAX_META_BYTES && !cfg!(feature = "break_github_archive_meta") =>
+            {
+                return Err(bad(BAD_TAR));
+            }
             b'x' => Sink::Pax(Vec::new()),
             b'L' => Sink::LongName(Vec::new()),
             b'g' => Sink::Skip,
             _ => {
                 let full = self.next_path.take().unwrap_or(joined);
+                let first = full.split('/').next().unwrap_or("");
+                let top = self.top.get_or_insert_with(|| first.to_owned());
+                let wrong = first.is_empty() || first != top.as_str();
+                if wrong && !cfg!(feature = "break_github_archive_top") {
+                    return Err(bad(BAD_TAR));
+                }
                 let regular = kind == b'0' || kind == 0;
                 let link = kind == b'2' && cfg!(feature = "break_github_archive_links");
-                match inner_path(&full) {
+                match inner_path(&full, top) {
                     Some(path) if (regular || link) && (self.keep)(path) => {
                         self.kept += size;
                         let over = self.kept > self.limits.max_kept_bytes
                             || self.files.len() >= self.limits.max_kept_files;
-                        if over {
+                        if over && !cfg!(feature = "break_github_archive_kept") {
                             return Err(StorageError::OverBudget);
                         }
                         if link {
@@ -371,6 +392,7 @@ impl<'a> Tar<'a> {
     fn finish(mut self) -> Result<Vec<ArchivedFile>, StorageError> {
         match self.part {
             Part::End => {}
+            _ if cfg!(feature = "break_github_archive_end") => {}
             _ => return Err(bad(BAD_TAR)),
         }
         self.files.sort_by(|a, b| a.path.cmp(&b.path));

@@ -161,6 +161,9 @@ fn archive_reads_paths_from_pax_headers() {
 #[test]
 fn archive_refuses_past_the_packed_limit() {
     let sim = Sim::with_files(&files());
+    // A transport that hands back a whole body past the cap: the store's
+    // own length check must refuse it.
+    sim.0.borrow_mut().download_answer = Some((200, gzip(&one_file_tar())));
     let tight = ArchiveLimits {
         max_packed_bytes: 40,
         ..WIDE
@@ -421,7 +424,7 @@ fn archive_reads_gnu_long_names() {
 
 #[test]
 fn archive_refuses_a_path_under_another_top_folder() {
-    for kind in [b'x', b'L'] {
+    for kind in *b"xL" {
         let tar = raw_tar("o-r-1234567", &named_by(kind, "other-top/a.md", b"x"), true);
         let r = answered(gzip(&tar));
         assert!(
@@ -442,7 +445,7 @@ fn archive_refuses_a_path_under_another_top_folder() {
 
 #[test]
 fn archive_refuses_an_oversized_meta_entry() {
-    for kind in [b'x', b'L'] {
+    for kind in *b"xL" {
         let long = format!("o-r-1234567/{}.md", "m".repeat(70 * 1024));
         let tar = raw_tar("o-r-1234567", &named_by(kind, &long, b"x"), true);
         let r = answered(gzip(&tar));

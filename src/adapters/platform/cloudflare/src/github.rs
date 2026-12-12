@@ -34,12 +34,19 @@ pub const DOWNLOAD: &str = "https://codeload.github.com/";
 /// local only switch on, maps GitHub's download host to the simulator's
 /// `/codeload/`; every other run fetches the link as GitHub gave it.
 pub fn download_url(s: &Settings, url: &str) -> String {
-    let base = api_base(s);
-    if base == API {
-        url.to_owned()
-    } else {
-        url.replacen(DOWNLOAD, &format!("{base}/codeload/"), 1)
+    match download_map(s) {
+        Some(to) => url.replacen(DOWNLOAD, &to, 1),
+        None => url.to_owned(),
     }
+}
+
+/// What [`DOWNLOAD`] maps to: `<LOCAL_GITHUB>/codeload/` on a local run
+/// with the switch on, else nothing. The switch is already refused off
+/// loopback when the settings load; this checks again.
+pub fn download_map(s: &Settings) -> Option<String> {
+    let local = s.loopback || cfg!(feature = "break_github_download_local");
+    let base = s.local.github.as_deref().filter(|_| local)?;
+    Some(format!("{base}/codeload/"))
 }
 
 /// The callback GitHub sends the browser back to.
