@@ -32,3 +32,5 @@ jobs:
           # The full log is long and the page cuts it. Show what failed first.
           grep -n -E 'FAIL|NOT NOTICED|BASELINE FAILS|BAD LINE|NO GUARDS|^=== ' logs/check.log || true
           tail -n 200 logs/check.log
+          # Also as annotations, which can be read without a sign in.
+          grep -E "NOT NOTICED|BASELINE FAILS|BAD LINE|NO GUARDS|\.\.\. FAILED|^error|panicked" logs/check.log | head -n 30 | while IFS= read -r l; do echo "::error title=check::$l"; done || true
