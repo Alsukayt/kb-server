@@ -45,6 +45,7 @@ break_check_log_size = ["guard-removal"]
 break_check_heading_date = ["guard-removal"]
 break_check_heading_session = ["guard-removal"]
 break_check_project_files = ["guard-removal"]
+break_check_decisions_date = ["guard-removal"]
 
 [dependencies]
 # Pattern matching for the secret, personal data and instruction checks.

@@ -10,6 +10,8 @@
 //! A file in the top level `logs` folder is a run log: only append may
 //! change it, its path must be `logs/<name>/YYYY-MM.md`, and append creates
 //! a missing month file with a fixed title and the heading [`LOG_HEADING`].
+//! Append into a log names only that heading, and its text holds no
+//! heading line, so the heading can never appear twice.
 //! Edit, write and move refuse any path in `logs`, as source or
 //! destination.
 //! Content holding a carriage return is refused wherever the guards look at
@@ -62,6 +64,9 @@ pub enum WriteError {
     LogPath,
     /// Only append may change a file in the logs folder.
     LogAppendOnly,
+    /// Text appended to a log holds a heading line. A second heading could
+    /// repeat "## Entries" and lock the log, so log text holds none.
+    LogHeadingInText,
     /// The file to append to or edit does not exist.
     NotFound,
     /// No heading matches. Lists the headings the file has.
@@ -130,6 +135,9 @@ impl fmt::Display for WriteError {
             WriteError::LogAppendOnly => {
                 f.write_str("files under logs/ are changed only by kb_append")
             }
+            WriteError::LogHeadingInText => {
+                f.write_str("text appended to a log must not hold a heading line")
+            }
             WriteError::NotFound => f.write_str("the file does not exist"),
             WriteError::HeadingMissing { existing } if existing.is_empty() => {
                 f.write_str("heading not found; the file has no headings")
@@ -196,6 +204,7 @@ impl fmt::Debug for WriteError {
             WriteError::Archive => f.write_str("Archive"),
             WriteError::LogPath => f.write_str("LogPath"),
             WriteError::LogAppendOnly => f.write_str("LogAppendOnly"),
+            WriteError::LogHeadingInText => f.write_str("LogHeadingInText"),
             WriteError::NotFound => f.write_str("NotFound"),
             WriteError::HeadingMissing { existing } => {
                 let mut d = f.debug_struct("HeadingMissing");
@@ -378,6 +387,17 @@ pub fn new_log_file(name: &str) -> String {
     format!("# {name} log\n\n{LOG_HEADING}\n")
 }
 
+/// True when `line` is an ATX heading: up to three spaces, one to six
+/// `#`, then a space, a tab or the end of the line.
+fn is_atx_heading(line: &str) -> bool {
+    let t = line.trim_start_matches(' ');
+    if line.len() - t.len() > 3 {
+        return false;
+    }
+    let hashes = t.bytes().take_while(|b| *b == b'#').count();
+    (1..=6).contains(&hashes) && (t.len() == hashes || t[hashes..].starts_with([' ', '\t']))
+}
+
 /// Refuses a path in the logs folder for every write but append. Any new
 /// write tool calls it too.
 pub(crate) fn refuse_logs(path: &NotePath, check_off: bool) -> Result<(), WriteError> {
@@ -443,7 +463,8 @@ pub async fn append<S: Storage>(
     let head = store.head().await?;
     let file = match (store.read(&head, path.as_str()).await?, &log) {
         (Some(f), _) => f.content,
-        (None, Some(name)) => new_log_file(name),
+        (None, Some(name)) if !cfg!(feature = "break_log_create") => new_log_file(name),
+        (None, Some(_)) => return Err(WriteError::NotFound),
         (None, None) => return Err(WriteError::NotFound),
     };
     refuse_cr(&file, CrIn::File, cfg!(feature = "break_append_crlf_file"))?;
@@ -452,6 +473,16 @@ pub async fn append<S: Storage>(
     let lines: Vec<&str> = body.split('\n').collect();
     let headings = markdown::headings(&lines);
     let wanted = req.heading.trim();
+    if log.is_some() {
+        if text.split('\n').any(is_atx_heading) && !cfg!(feature = "break_log_heading_text") {
+            return Err(WriteError::LogHeadingInText);
+        }
+        if wanted != LOG_HEADING && !cfg!(feature = "break_log_target_heading") {
+            return Err(WriteError::HeadingMissing {
+                existing: vec![LOG_HEADING.to_owned()],
+            });
+        }
+    }
     let found: Vec<&markdown::Heading> = headings.iter().filter(|h| h.text == wanted).collect();
     let target = match found.as_slice() {
         [] if !cfg!(feature = "break_append_missing_heading") => {

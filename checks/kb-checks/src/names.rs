@@ -11,7 +11,9 @@
 //!   its first entry.
 //!
 //! Logs, archive/, skills/ and a project's log/ folder are skipped by the
-//! heading rule, because a log is ordered by date on purpose.
+//! heading rule, because a log is ordered by date on purpose. The headings
+//! of projects/<slug>/decisions.md may hold a date, since each decision
+//! carries one; the session words still apply there.
 
 use crate::notes::{Notes, prose_lines, re, skipped_as_archive};
 use crate::report::{Level, Report};
@@ -25,13 +27,12 @@ pub const LOG_SIZE_LIMIT: usize = 64 * 1024;
 pub const PROJECT_FILES: [&str; 3] = ["overview.md", "decisions.md", "open-threads.md"];
 
 /// Words that, first in a heading, name a session instead of a topic.
-pub const SESSION_WORDS: [&str; 9] = [
+/// "call", "sync" and "today" are left out: they start topic headings
+/// such as "Call graph", "Sync engine" and "Today view".
+pub const SESSION_WORDS: [&str; 6] = [
     "session",
     "meeting",
-    "call",
     "standup",
-    "sync",
-    "today",
     "yesterday",
     "tomorrow",
     "notes from",
@@ -48,6 +49,13 @@ pub fn is_log_layout(path: &str) -> bool {
         return true;
     }
     re!(r"^logs/[a-z]+/[0-9]{4}-(0[1-9]|1[0-2])\.md$").is_match(path)
+}
+
+/// A project's decisions.md: each decision carries its date, so the date
+/// rule does not apply to its headings.
+fn is_project_decisions(path: &str) -> bool {
+    let segs: Vec<&str> = path.split('/').collect();
+    segs.len() == 3 && segs[0] == "projects" && segs[2] == "decisions.md"
 }
 
 fn in_project_log(path: &str) -> bool {
@@ -134,11 +142,12 @@ pub fn check_names(notes: &Notes, report: &mut Report) {
         let Some(text) = n.text.as_deref() else {
             continue;
         };
+        let dated = is_project_decisions(p) && !cfg!(feature = "break_check_decisions_date");
         for (line, l) in prose_lines(text) {
             let Some(h) = heading_text(l) else {
                 continue;
             };
-            if holds_date(h) {
+            if !dated && holds_date(h) {
                 report.push(
                     9,
                     Level::Warn,

@@ -173,6 +173,10 @@ break_log_edit = ["guard-removal"]
 break_log_write = ["guard-removal"]
 break_log_move_source = ["guard-removal"]
 break_log_move_destination = ["guard-removal"]
+# Fix round of slice E.
+break_log_create = ["guard-removal"]
+break_log_heading_text = ["guard-removal"]
+break_log_target_heading = ["guard-removal"]
 
 [dependencies]
 # Git blob sha1, so blob shas match what git and GitHub report. No
