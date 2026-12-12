@@ -123,10 +123,33 @@ pub(crate) fn lines_of(content: &str) -> Vec<&str> {
         .collect()
 }
 
-/// The title of a heading line: the line without its `#` run and the
-/// spaces around it. `## Now` gives `Now`.
+/// The title of a heading line: the line without its `#` run, without a
+/// closing run of `#` that follows a space, and without the spaces around
+/// them. `## Now` and `## Now ##` give `Now`; `## C#` gives `C#`.
 pub(crate) fn title(heading: &str) -> &str {
-    heading.trim().trim_start_matches('#').trim()
+    let t = heading.trim().trim_start_matches('#').trim();
+    let open = t.trim_end_matches('#');
+    if open.len() < t.len() && (open.is_empty() || open.ends_with([' ', '\t'])) {
+        open.trim_end()
+    } else {
+        t
+    }
+}
+
+/// True when the lines leave a code fence open at their end, read on their
+/// own from a state outside any fence.
+pub(crate) fn leaves_fence_open(lines: &[&str]) -> bool {
+    let mut open: Option<(char, usize)> = None;
+    for line in lines {
+        if let Some((c, n)) = fence(line) {
+            match open {
+                None => open = Some((c, n)),
+                Some((oc, on)) if oc == c && n >= on && line.trim().len() == n => open = None,
+                Some(_) => {}
+            }
+        }
+    }
+    open.is_some()
 }
 
 /// The line after the last line of the section that `h` opens: the next

@@ -444,7 +444,8 @@ pub async fn append<S: Storage>(
     if text.trim().is_empty() && !cfg!(feature = "break_append_empty_text") {
         return Err(WriteError::EmptyText);
     }
-    if markdown::title(req.heading) == NOW && !cfg!(feature = "break_append_now") {
+    if markdown::title(req.heading).eq_ignore_ascii_case(NOW) && !cfg!(feature = "break_append_now")
+    {
         return Err(WriteError::NowIsReplaced);
     }
     let head = store.head().await?;
@@ -655,7 +656,6 @@ pub async fn replace_section<S: Storage>(
         out.push("");
         out.extend(body.split('\n'));
     }
-    let rest = out.len();
     if end < lines.len() {
         out.push("");
     }
@@ -663,29 +663,52 @@ pub async fn replace_section<S: Storage>(
     out.extend_from_slice(&lines[end..]);
     let content = out.join("\n") + "\n";
 
-    let new_lines = markdown::lines_of(&content);
-    let new_headings = markdown::headings(&new_lines);
-    if !same_outline(&headings, &new_headings, target, end, rest, rest_new)
-        && !cfg!(feature = "break_replace_outline")
+    if !body.is_empty()
+        && markdown::leaves_fence_open(&body.split('\n').collect::<Vec<_>>())
+        && !cfg!(feature = "break_replace_fence")
     {
         return Err(WriteError::OutlineChange);
+    }
+    let new_lines = markdown::lines_of(&content);
+    let new_headings = markdown::headings(&new_lines);
+    let level_ok = inner_levels_ok(&new_headings, target, rest_new)
+        || cfg!(feature = "break_replace_outline_level");
+    let rest_ok = same_outside(&headings, &new_headings, target.line, end, rest_new)
+        || cfg!(feature = "break_replace_outline_compare");
+    if !level_ok || !rest_ok {
+        return Err(WriteError::OutlineChange);
+    }
+    let (new_bytes, old_bytes) = (content.len(), file.content.len());
+    if new_bytes * 2 < old_bytes && !req.allow_shrink && !cfg!(feature = "break_replace_shrink") {
+        return Err(WriteError::Shrink {
+            old_bytes,
+            new_bytes,
+        });
     }
     commit_put(store, &head, &path, content, ctx).await
 }
 
-/// True when the headings outside the replaced body are the same before and
-/// after, and every heading inside the new body is of a lower level than
-/// the section. `rest` is the first line after the new body, `rest_new`
-/// the line where the old text after the section now starts.
-fn same_outline(
+/// True when every heading inside the new body is of a lower level than
+/// the section. `rest_new` is the line where the old text after the section
+/// now starts. The lines between the end of the body and `rest_new` hold
+/// only the one blank line added before the next heading, so no heading can
+/// stand there and the body needs no bound of its own.
+fn inner_levels_ok(new: &[markdown::Heading], target: &markdown::Heading, rest_new: usize) -> bool {
+    new.iter()
+        .filter(|h| h.line > target.line && h.line < rest_new)
+        .all(|h| h.level > target.level)
+}
+
+/// True when the headings before the section and after it are the same
+/// before and after the replacement. `end` is the old first line after the
+/// section, `rest_new` the new one.
+fn same_outside(
     old: &[markdown::Heading],
     new: &[markdown::Heading],
-    target: &markdown::Heading,
+    start: usize,
     end: usize,
-    rest: usize,
     rest_new: usize,
 ) -> bool {
-    let start = target.line;
     let before = |hs: &[markdown::Heading]| -> Vec<(usize, usize, String)> {
         hs.iter()
             .filter(|h| h.line <= start)
@@ -698,11 +721,7 @@ fn same_outline(
             .map(|h| (h.line - from, h.level, h.text.clone()))
             .collect()
     };
-    let inner_ok = new
-        .iter()
-        .filter(|h| h.line > start && h.line < rest_new)
-        .all(|h| h.level > target.level && h.line < rest);
-    inner_ok && before(old) == before(new) && after(old, end) == after(new, rest_new)
+    before(old) == before(new) && after(old, end) == after(new, rest_new)
 }
 
 /// Commits one file through the one commit function.

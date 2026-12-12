@@ -1410,7 +1410,10 @@ pub async fn replace_section_refuses_moved_branch<S: Storage>(store: S) {
     let got = writes::replace_section(
         &s,
         &context(),
-        replace_req("notes/plan.md", "## Now", "New.", &sha),
+        ReplaceSectionRequest {
+            allow_shrink: true,
+            ..replace_req("notes/plan.md", "## Now", "New.", &sha)
+        },
     )
     .await;
     refused(got, &WriteError::BranchMoved);

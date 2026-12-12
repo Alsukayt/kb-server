@@ -235,7 +235,7 @@ pub const TOOLS: &[ToolSpec] = &[
     },
     ToolSpec {
         name: "kb_replace_section",
-        description: "Replaces the body of one section of a file and keeps its heading line. Use it for the section Now, which holds what is true today: replace it, never append to it. The section runs to the next heading of the same or a higher level. Refuses a heading that is missing (it lists the headings) or that appears more than once, a stale expect_sha, Windows line endings, and a text that holds a heading of the same or a higher level than the section.",
+        description: "Replaces the body of one section of a file and keeps its heading line. Use it for the section Now, which holds what is true today: replace it, never append to it. The section runs to the next heading of the same or a higher level. Refuses a heading that is missing (it lists the headings) or that appears more than once, a stale expect_sha, Windows line endings, a text that holds a heading of the same or a higher level than the section or leaves a code fence open, and any file under archive/. A result under half the old length of the file needs allow_shrink.",
         writes: true,
         fields: &[
             PATH,
@@ -256,6 +256,12 @@ pub const TOOLS: &[ToolSpec] = &[
                 kind: Kind::Text,
                 required: true,
                 description: EXPECT_SHA,
+            },
+            Field {
+                name: "allow_shrink",
+                kind: Kind::Flag,
+                required: false,
+                description: "Set to true to allow a result under half the old length of the file.",
             },
             REASON,
         ],
@@ -691,7 +697,7 @@ async fn run<S: Storage>(
                 heading: args.text("heading"),
                 text: args.text("text"),
                 expect_sha: args.text("expect_sha"),
-                allow_shrink: false,
+                allow_shrink: args.flag("allow_shrink"),
             };
             let out = writes::replace_section(store, &context(caller, args), req).await;
             written(store, caller, out).await
