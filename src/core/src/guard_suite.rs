@@ -121,6 +121,13 @@ macro_rules! guard_suite {
             every_write_refuses_line_separators,
             every_write_refuses_format_characters,
             every_write_refuses_long_context,
+            log_append_creates_the_month_file,
+            log_append_to_a_new_file_needs_the_fixed_heading,
+            log_append_refuses_a_bad_log_path,
+            log_edit_is_refused,
+            log_write_is_refused,
+            log_move_out_is_refused,
+            log_move_in_is_refused,
         );
     };
 }
@@ -1780,4 +1787,123 @@ macro_rules! link_guard_suite {
             );
         }
     };
+}
+
+// Tests: run logs (version 0.2 slice E).
+
+const RUN_LOG: &str = "logs/runs/2026-12.md";
+
+/// Append into a missing log month file creates it with the fixed title
+/// and heading, in one commit; a second append adds to the same section.
+pub async fn log_append_creates_the_month_file<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    assert_eq!(at_head(&s, RUN_LOG).await, None);
+    let got = append(
+        &s,
+        &context(),
+        append_req(RUN_LOG, writes::LOG_HEADING, "- run one"),
+    )
+    .await;
+    let first = "# runs log\n\n## Entries\n\n- run one\n";
+    written(&s, got, RUN_LOG, first).await;
+    assert_eq!(s.messages().len(), 1);
+    assert!(s.messages()[0].contains(RUN_LOG), "{:?}", s.messages());
+    let got = append(
+        &s,
+        &context(),
+        append_req(RUN_LOG, writes::LOG_HEADING, "- run two"),
+    )
+    .await;
+    written(&s, got, RUN_LOG, &format!("{first}- run two\n")).await;
+}
+
+/// A new log file holds only the fixed heading: another heading is refused
+/// and the headings it has are listed. Nothing is written.
+pub async fn log_append_to_a_new_file_needs_the_fixed_heading<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    let before = head(&s).await;
+    let got = append(&s, &context(), append_req(RUN_LOG, "## Runs", "- x")).await;
+    refused(
+        got,
+        &WriteError::HeadingMissing {
+            existing: vec!["# runs log".to_owned(), "## Entries".to_owned()],
+        },
+    );
+    assert_eq!(head(&s).await, before);
+}
+
+/// Append refuses a path in logs/ that is not logs/<name>/YYYY-MM.md, and
+/// never creates it.
+pub async fn log_append_refuses_a_bad_log_path<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    seed(&s, &[("logs/runs/notes.md", LOG)]).await;
+    let before = head(&s).await;
+    for p in [
+        "logs/runs/notes.md",
+        "logs/2026-12.md",
+        "logs/runs/2026-13.md",
+        "logs/runs/2026-00.md",
+        "logs/run-log/2026-12.md",
+        "logs/runs2/2026-12.md",
+        "logs/a/b/2026-12.md",
+        "logs/runs/2026-12-01.md",
+        "logs/README.md",
+    ] {
+        let got = append(&s, &context(), append_req(p, writes::LOG_HEADING, "- x")).await;
+        refused_for(p, got, &WriteError::LogPath);
+    }
+    assert_eq!(head(&s).await, before);
+}
+
+/// Edit refuses a log file, even with the right sha.
+pub async fn log_edit_is_refused<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    seed(&s, &[(RUN_LOG, "# runs log\n\n## Entries\n\n- one\n")]).await;
+    let sha = sha_at_head(&s, RUN_LOG).await;
+    let before = head(&s).await;
+    let got = writes::edit(&s, &context(), edit_req(RUN_LOG, &sha, "- one", "- two")).await;
+    refused(got, &WriteError::LogAppendOnly);
+    assert_eq!(head(&s).await, before);
+}
+
+/// Write refuses a log file, new or existing, and any other path in logs/.
+pub async fn log_write_is_refused<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    seed(&s, &[(RUN_LOG, "# runs log\n\n## Entries\n\n- one\n")]).await;
+    let sha = sha_at_head(&s, RUN_LOG).await;
+    let before = head(&s).await;
+    let got = writes::write(
+        &s,
+        &context(),
+        write_req(RUN_LOG, "# runs log\n\n## Entries\n\n- two\n", Some(&sha)),
+    )
+    .await;
+    refused(got, &WriteError::LogAppendOnly);
+    for p in ["logs/runs/2027-01.md", "logs/notes.md"] {
+        let got = writes::write(&s, &context(), write_req(p, "# New\n", None)).await;
+        refused_for(p, got, &WriteError::LogAppendOnly);
+    }
+    assert_eq!(head(&s).await, before);
+}
+
+/// Move refuses a log file as its source, into archive/ too.
+pub async fn log_move_out_is_refused<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    seed(&s, &[(RUN_LOG, "# runs log\n\n## Entries\n\n- one\n")]).await;
+    let before = head(&s).await;
+    for to in ["archive/runs-2026-12.md", "notes/runs.md"] {
+        let got = writes::move_note(&s, &context(), move_req(RUN_LOG, to)).await;
+        refused_for(to, got, &WriteError::LogAppendOnly);
+    }
+    assert_eq!(head(&s).await, before);
+}
+
+/// Move refuses a destination in logs/.
+pub async fn log_move_in_is_refused<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    seed(&s, &[("notes/a.md", "# A\n\n## Entries\n\n- one\n")]).await;
+    let before = head(&s).await;
+    let got = writes::move_note(&s, &context(), move_req("notes/a.md", RUN_LOG)).await;
+    refused(got, &WriteError::LogAppendOnly);
+    assert_eq!(head(&s).await, before);
 }

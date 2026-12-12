@@ -16,6 +16,7 @@ compile_error!(
 mod content;
 mod links;
 mod meta;
+mod names;
 mod notes;
 pub mod report;
 #[cfg(test)]
@@ -40,6 +41,7 @@ pub fn run(root: &Path) -> io::Result<Report> {
     content::check_personal_data(&notes, &mut report);
     content::check_encrypted_folders(&notes, &mut report);
     content::check_instructions(&notes, &mut report);
+    names::check_names(&notes, &mut report);
     report.sort();
     Ok(report)
 }

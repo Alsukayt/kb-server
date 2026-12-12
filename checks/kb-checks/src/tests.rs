@@ -662,12 +662,12 @@ fn report_is_sorted_and_stable() {
 
 #[test]
 fn non_utf8_note_is_scanned_with_a_warning() {
-    let fx = Fx::new(&[("README.md", "- `projects/p/overview.md`\n")]);
-    fx.raw("projects/p/overview.md", b"caf\xe9\n");
+    let fx = Fx::new(&[("README.md", "- `notes/p/overview.md`\n")]);
+    fx.raw("notes/p/overview.md", b"caf\xe9\n");
     let all: Vec<String> = fx.report().render().lines().map(str::to_string).collect();
     assert_eq!(
         all,
-        vec![format!("6\twarn\tprojects/p/overview.md\t-\t{W_LOSSY}")]
+        vec![format!("6\twarn\tnotes/p/overview.md\t-\t{W_LOSSY}")]
     );
 }
 
@@ -1383,4 +1383,162 @@ fn empty_markers_and_keyed_folders_in_order_are_quiet_for_check_7() {
         ("vault/sub/sealed.md", &sealed_sample(200)),
     ]);
     assert_eq!(fx.lines(7), Vec::<String>::new());
+}
+
+// ------------------------------------------------- check 9, names and logs
+
+/// The check 9 lines, with path, line and message only.
+fn names_lines(fx: &Fx) -> Vec<String> {
+    fx.lines(9)
+}
+
+#[test]
+fn log_file_outside_the_layout_warns() {
+    let fx = Fx::new(&[
+        ("logs/runs/2026-12.md", "# runs log\n\n## Entries\n"),
+        ("logs/runs/notes.md", "# x\n"),
+        ("logs/2026-12.md", "# x\n"),
+        ("logs/runs/2026-13.md", "# x\n"),
+        ("logs/run-log/2026-12.md", "# x\n"),
+    ]);
+    let got = names_lines(&fx);
+    let warned: Vec<&str> = got.iter().map(|l| l.split('\t').nth(2).unwrap()).collect();
+    assert_eq!(
+        warned,
+        vec![
+            "logs/2026-12.md",
+            "logs/run-log/2026-12.md",
+            "logs/runs/2026-13.md",
+            "logs/runs/notes.md"
+        ],
+        "{got:?}"
+    );
+}
+
+#[test]
+fn log_file_over_the_size_limit_warns() {
+    let line = "- invented run line\n";
+    let big = format!(
+        "# runs log\n\n## Entries\n\n{}",
+        line.repeat(64 * 1024 / line.len() + 1)
+    );
+    let small = format!("# runs log\n\n## Entries\n\n{}", line.repeat(10));
+    let fx = Fx::new(&[
+        ("logs/runs/2026-11.md", &big),
+        ("logs/runs/2026-12.md", &small),
+    ]);
+    let got = names_lines(&fx);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(
+        got[0].starts_with("9\twarn\tlogs/runs/2026-11.md\t-\t"),
+        "{got:?}"
+    );
+    assert!(got[0].contains("64 KB"), "{got:?}");
+}
+
+#[test]
+fn logs_are_skipped_by_the_routing_checks() {
+    let fx = Fx::new(&[
+        ("README.md", "# Root\n"),
+        (
+            "logs/runs/2026-12.md",
+            "# runs log\n\n## Entries\n\n### 2026-12-01\n",
+        ),
+    ]);
+    assert!(fx.lines(1).is_empty(), "{:?}", fx.lines(1));
+    assert!(fx.lines(2).is_empty(), "{:?}", fx.lines(2));
+    // Dates under a log's entries are the point of a log.
+    assert!(fx.lines(9).is_empty(), "{:?}", fx.lines(9));
+}
+
+#[test]
+fn logs_are_still_checked_for_secrets_and_personal_data() {
+    let (_, secret) = fake_secrets().remove(0);
+    let fx = Fx::new(&[
+        (
+            "logs/runs/2026-11.md",
+            &format!("# runs log\n\n## Entries\n\n- {secret}\n"),
+        ),
+        (
+            "logs/runs/2026-12.md",
+            "# runs log\n\n## Entries\n\n- Call +966 50 123 4567 today\n",
+        ),
+    ]);
+    let six = fx.lines(6);
+    assert!(
+        six.iter()
+            .any(|l| l.contains("logs/runs/2026-11.md") && l.contains("\tfail\t")),
+        "{six:?}"
+    );
+    let seven = fx.lines(7);
+    assert!(
+        seven.iter().any(|l| l.contains("logs/runs/2026-12.md")),
+        "{seven:?}"
+    );
+}
+
+#[test]
+fn heading_with_a_date_warns() {
+    let fx = Fx::new(&[(
+        "notes.md",
+        "# Notes\n\n## 2026-12-01\n\n## Plan for 2026-12\n\n## Review on 3/12/2026\n\n## December 2026\n\n## Notes of 4 Dec\n\n## Pricing\n\n```\n## 2026-12-01 in code\n```\n",
+    )]);
+    let got = names_lines(&fx);
+    let lines: Vec<&str> = got.iter().map(|l| l.split('\t').nth(3).unwrap()).collect();
+    assert_eq!(lines, vec!["3", "5", "7", "9", "11"], "{got:?}");
+    assert!(
+        got.iter()
+            .all(|l| l.ends_with("heading holds a date; name the topic instead"))
+    );
+}
+
+#[test]
+fn heading_naming_a_session_warns() {
+    let fx = Fx::new(&[(
+        "notes.md",
+        "# Notes\n\n## Session with the team\n\n### Meeting notes\n\n## Today\n\n## Sync: pricing\n\n## Sessions are not topics\n\n## Calls and callbacks\n\n## Pricing sync\n",
+    )]);
+    let got = names_lines(&fx);
+    let lines: Vec<&str> = got.iter().map(|l| l.split('\t').nth(3).unwrap()).collect();
+    assert_eq!(lines, vec!["3", "5", "7", "9"], "{got:?}");
+    assert!(
+        got.iter()
+            .all(|l| l.ends_with("heading names a session; name the topic instead"))
+    );
+}
+
+#[test]
+fn heading_rule_skips_archive_skills_and_project_logs() {
+    let fx = Fx::new(&[
+        ("archive/old.md", "# Session 2026-01-01\n"),
+        ("skills/a/SKILL.md", "# Session 2026-01-01\n"),
+        ("projects/p/overview.md", "# P\n"),
+        ("projects/p/decisions.md", "# P decisions\n"),
+        ("projects/p/open-threads.md", "# P threads\n"),
+        ("projects/p/log/2026-12.md", "# P log\n\n## 2026-12-01\n"),
+    ]);
+    assert!(names_lines(&fx).is_empty(), "{:?}", names_lines(&fx));
+}
+
+#[test]
+fn project_folder_missing_a_file_warns() {
+    let fx = Fx::new(&[
+        ("projects/README.md", "# Projects\n"),
+        ("projects/full/overview.md", "# Full\n"),
+        ("projects/full/decisions.md", "# Full decisions\n"),
+        ("projects/full/open-threads.md", "# Full threads\n"),
+        ("projects/thin/overview.md", "# Thin\n"),
+        ("projects/archive/old/overview.md", "# Old\n"),
+    ]);
+    let got = names_lines(&fx);
+    let paths: Vec<&str> = got.iter().map(|l| l.split('\t').nth(2).unwrap()).collect();
+    assert_eq!(
+        paths,
+        vec![
+            "projects/thin/decisions.md",
+            "projects/thin/open-threads.md"
+        ],
+        "{got:?}"
+    );
+    assert!(got.iter().all(|l| l.starts_with("9\twarn\t")));
 }

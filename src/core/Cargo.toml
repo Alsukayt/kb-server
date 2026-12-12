@@ -167,6 +167,12 @@ break_master_key_canonical = ["guard-removal"]
 break_marker_lone_cr = ["guard-removal"]
 break_marker_emptied = ["guard-removal"]
 break_marker_scan_limit = ["guard-removal"]
+# Version 0.2 slice E: run logs.
+break_log_name = ["guard-removal"]
+break_log_edit = ["guard-removal"]
+break_log_write = ["guard-removal"]
+break_log_move_source = ["guard-removal"]
+break_log_move_destination = ["guard-removal"]
 
 [dependencies]
 # Git blob sha1, so blob shas match what git and GitHub report. No

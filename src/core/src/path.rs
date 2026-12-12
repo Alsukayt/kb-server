@@ -164,6 +164,51 @@ impl NotePath {
     }
 }
 
+/// The top level folder of run logs.
+pub const LOGS_FOLDER: &str = "logs";
+
+/// True when `name` is a log name: one word of lowercase ASCII letters.
+fn is_log_name(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase())
+}
+
+/// True when `file` is exactly `YYYY-MM.md` with a month from 01 to 12.
+fn is_month_file(file: &str) -> bool {
+    let b = file.as_bytes();
+    if b.len() != 10 || &file[7..] != ".md" || b[4] != b'-' {
+        return false;
+    }
+    let digits = |r: std::ops::Range<usize>| b[r].iter().all(u8::is_ascii_digit);
+    if !digits(0..4) || !digits(5..7) {
+        return false;
+    }
+    let month = (b[5] - b'0') * 10 + (b[6] - b'0');
+    (1..=12).contains(&month)
+}
+
+impl NotePath {
+    /// True when the path sits in the top level `logs` folder, in any
+    /// letter case, so a case variant never slips past the log guards.
+    pub fn is_in_logs(&self) -> bool {
+        self.0
+            .split_once('/')
+            .is_some_and(|(top, _)| top.eq_ignore_ascii_case(LOGS_FOLDER))
+    }
+
+    /// For a path in the logs folder: the log name when the path is
+    /// exactly `logs/<name>/YYYY-MM.md`, `<name>` one lowercase word and the
+    /// month from 01 to 12. `None` for any other path.
+    pub fn log_name(&self) -> Option<&str> {
+        let mut segs = self.0.split('/');
+        let (Some(top), Some(name), Some(file), None) =
+            (segs.next(), segs.next(), segs.next(), segs.next())
+        else {
+            return None;
+        };
+        (top == LOGS_FOLDER && is_log_name(name) && is_month_file(file)).then_some(name)
+    }
+}
+
 impl fmt::Display for NotePath {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
@@ -395,6 +440,58 @@ mod tests {
         for p in no {
             assert!(!NotePath::parse(p).unwrap().is_in_archive(), "{p}");
         }
+    }
+
+    #[test]
+    fn logs_folder_is_the_top_level_one_in_any_case() {
+        for p in [
+            "logs/runs/2026-12.md",
+            "logs/x.md",
+            "Logs/a/b.md",
+            "LOGS/a.md",
+        ] {
+            assert!(NotePath::unchecked(p).is_in_logs(), "{p}");
+        }
+        for p in [
+            "logs.md",
+            "projects/a/logs/b.md",
+            "logsx/a.md",
+            "projects/a/log/2026-12.md",
+        ] {
+            assert!(!NotePath::unchecked(p).is_in_logs(), "{p}");
+        }
+    }
+
+    #[test]
+    fn log_name_accepts_only_name_and_month() {
+        let ok = [
+            ("logs/runs/2026-12.md", "runs"),
+            ("logs/agent/2026-01.md", "agent"),
+            ("logs/x/1999-10.md", "x"),
+        ];
+        for (p, name) in ok {
+            assert_eq!(NotePath::parse(p).unwrap().log_name(), Some(name), "{p}");
+        }
+        let bad = [
+            "logs/2026-12.md",
+            "logs/runs/2026-13.md",
+            "logs/runs/2026-00.md",
+            "logs/runs/2026-1.md",
+            "logs/runs/26-12.md",
+            "logs/runs/2026_12.md",
+            "logs/runs/2026-12-01.md",
+            "logs/runs/notes.md",
+            "logs/runs/README.md",
+            "logs/run-log/2026-12.md",
+            "logs/runs2/2026-12.md",
+            "logs/run_log/2026-12.md",
+            "logs/a/b/2026-12.md",
+            "logs/README.md",
+        ];
+        for p in bad {
+            assert_eq!(NotePath::parse(p).unwrap().log_name(), None, "{p}");
+        }
+        assert_eq!(NotePath::unchecked("Logs/runs/2026-12.md").log_name(), None);
     }
 
     #[test]

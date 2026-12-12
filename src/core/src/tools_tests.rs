@@ -2691,3 +2691,74 @@ impl Storage for FailOnRead {
         self.inner.commit(parent, changes, message).await
     }
 }
+
+// Run logs (version 0.2 slice E).
+
+/// kb_append creates a month file in logs/, kb_read reads it with the
+/// rules, and kb_router never names or holds it.
+#[test]
+fn logs_are_appended_read_and_never_routed() {
+    let s = seeded();
+    let path = "logs/runs/2026-12.md";
+    let v = ok(call(
+        &s,
+        &writer(),
+        "kb_append",
+        json!({
+            "path": path,
+            "heading": "## Entries",
+            "text": "- invented run log line",
+            "reason": "log a run",
+        }),
+    ));
+    assert_eq!(v["path"], path);
+    assert_eq!(
+        at_head(&s, path).as_deref(),
+        Some("# runs log\n\n## Entries\n\n- invented run log line\n")
+    );
+    let v = ok(call(&s, &reader(), "kb_read", json!({ "path": path })));
+    assert!(v.to_string().contains("invented run log line"), "{v}");
+    assert!(v.get("rules").is_some(), "{v}");
+    let v = ok(call(&s, &reader(), "kb_router", json!({})));
+    let text = v.to_string();
+    assert!(!text.contains("logs/"), "{text}");
+    assert!(!text.contains("invented run log line"), "{text}");
+}
+
+/// kb_write, kb_edit and kb_move refuse logs/ through the tools too.
+#[test]
+fn logs_refuse_every_write_tool_but_append() {
+    let s = seeded();
+    let path = "logs/runs/2026-12.md";
+    seed_files(&s, &[(path, "# runs log\n\n## Entries\n\n- one\n")]);
+    let sha = block_on(s.read(&head(&s), path))
+        .expect("read")
+        .expect("file")
+        .sha
+        .as_str()
+        .to_owned();
+    let before = head(&s);
+    let calls = [
+        (
+            "kb_write",
+            json!({ "path": path, "content": "# x\n", "expect_sha": sha, "reason": "r" }),
+        ),
+        (
+            "kb_edit",
+            json!({ "path": path, "expect_sha": sha, "passage": "- one", "replacement": "- two", "reason": "r" }),
+        ),
+        (
+            "kb_move",
+            json!({ "from": path, "to": "archive/runs.md", "reason": "r" }),
+        ),
+    ];
+    for (tool, args) in calls {
+        let f = failed(call(&s, &writer(), tool, args));
+        assert_eq!(
+            f.error,
+            ToolError::Write(WriteError::LogAppendOnly),
+            "{tool}"
+        );
+    }
+    assert_eq!(head(&s), before);
+}

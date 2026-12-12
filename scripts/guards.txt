@@ -493,3 +493,17 @@ kb-migrate break_migrate_wrong_kind refuses_a_personal_folder_that_is_a_file
 kb-migrate break_migrate_undo a_failure_on_any_step_is_undone_in_a_clone
 kb-migrate break_migrate_undo a_failure_on_any_step_is_undone_in_a_plain_folder
 kb-platform-cloudflare break_referrer_policy every_page_sends_referrer_policy_same_origin
+
+# v0.2 slice E
+# Run logs: only append changes logs/, on logs/<name>/YYYY-MM.md only.
+kb-core break_log_name log_append_refuses_a_bad_log_path
+kb-core break_log_edit log_edit_is_refused
+kb-core break_log_write log_write_is_refused
+kb-core break_log_move_source log_move_out_is_refused
+kb-core break_log_move_destination log_move_in_is_refused
+# Check 9: names and logs.
+kb-checks break_check_log_layout log_file_outside_the_layout_warns
+kb-checks break_check_log_size log_file_over_the_size_limit_warns
+kb-checks break_check_heading_date heading_with_a_date_warns
+kb-checks break_check_heading_session heading_naming_a_session_warns
+kb-checks break_check_project_files project_folder_missing_a_file_warns

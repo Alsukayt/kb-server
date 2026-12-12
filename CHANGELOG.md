@@ -4,6 +4,17 @@ All notable changes are listed here, newest first. The versions follow
 semantic versioning. Before 1.0.0 a minor version may change the structure of
 a notes repository. A release that does so ships a migration and says so here.
 
+## Unreleased
+
+- Run logs: `logs/<name>/YYYY-MM.md`, not routed and never read by
+  `kb_router`, readable by `kb_read`. Only `kb_append` changes them, and it
+  creates a missing month file with the title `# <name> log` and the
+  heading `## Entries`. `kb_edit`, `kb_write` and `kb_move` refuse any path
+  in `logs/`, as source or destination.
+- Check 9, names and logs (warns): a log path outside the layout, a log
+  file over 64 KB, a heading that names a session or a date, and a project
+  folder missing `overview.md`, `decisions.md` or `open-threads.md`.
+
 ## 0.1.0 (12 December 2026)
 
 The first release. Before it, a full setup was followed end to end on

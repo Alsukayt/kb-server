@@ -167,9 +167,9 @@ pub const TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: "kb_append",
         description: if cfg!(feature = "break_append_atx_description") {
-            "Adds text at the end of one section of a file. Refuses a heading that is missing (it lists the headings) or that appears more than once."
+            "Adds text at the end of one section of a file. Refuses a heading that is missing (it lists the headings) or that appears more than once. Run logs live at logs/<name>/YYYY-MM.md and only this tool changes them: append under ## Entries; a missing month file is created with that heading."
         } else {
-            "Adds text at the end of one section of a file. Only ATX headings count as section headings: lines that start with #, such as ## Decisions. A heading underlined with = or - is not one. Refuses a heading that is missing (it lists the headings) or that appears more than once."
+            "Adds text at the end of one section of a file. Only ATX headings count as section headings: lines that start with #, such as ## Decisions. A heading underlined with = or - is not one. Refuses a heading that is missing (it lists the headings) or that appears more than once. Run logs live at logs/<name>/YYYY-MM.md and only this tool changes them: append under ## Entries; a missing month file is created with that heading."
         },
         writes: true,
         fields: &[
