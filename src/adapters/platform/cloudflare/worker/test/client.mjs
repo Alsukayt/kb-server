@@ -706,7 +706,7 @@ item(9, "Refresh rotation and reuse revocation", async (sub) => {
     const sid = await session(n.body.access_token);
     const l = await mcp(n.body.access_token, "tools/list", {}, { session: sid });
     const names = (l.body?.result?.tools ?? []).map((t) => t.name).sort();
-    check(JSON.stringify(names) === JSON.stringify(["kb_read", "kb_router", "kb_status"]), names.join(","));
+    check(JSON.stringify(names) === JSON.stringify(["kb_outline", "kb_read", "kb_router", "kb_status"]), names.join(","));
     return "scope=write on a read grant's refresh: still read, read tools only";
   });
   await sub("9.refresh_foreign_resource_refused", async () => {
