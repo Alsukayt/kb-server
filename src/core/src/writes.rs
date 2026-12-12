@@ -668,6 +668,7 @@ pub async fn replace_section<S: Storage>(
     req: ReplaceSectionRequest<'_>,
 ) -> Result<WriteOutcome, WriteError> {
     let path = note_path(req.path, cfg!(feature = "break_replace_path"))?;
+    refuse_logs(&path, cfg!(feature = "break_log_replace_section"))?;
     if path.is_in_archive() && !cfg!(feature = "break_replace_archive") {
         return Err(WriteError::Archive);
     }

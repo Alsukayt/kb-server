@@ -504,6 +504,7 @@ kb-core break_log_move_destination log_move_in_is_refused
 kb-core break_log_create log_append_creates_the_month_file
 kb-core break_log_heading_text log_append_refuses_a_heading_in_text
 kb-core break_log_target_heading log_append_targets_only_the_entries_heading
+kb-core break_log_replace_section log_replace_section_is_refused
 # Check 9: names and logs.
 kb-checks break_check_log_layout log_file_outside_the_layout_warns
 kb-checks break_check_log_size log_file_over_the_size_limit_warns

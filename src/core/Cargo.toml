@@ -179,6 +179,7 @@ break_log_move_destination = ["guard-removal"]
 break_log_create = ["guard-removal"]
 break_log_heading_text = ["guard-removal"]
 break_log_target_heading = ["guard-removal"]
+break_log_replace_section = ["guard-removal"]
 # v0.2 slice C: kb_find.
 break_find_archive = ["guard-removal"]
 break_find_archive_case = ["guard-removal"]
