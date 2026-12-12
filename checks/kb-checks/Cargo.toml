@@ -45,6 +45,8 @@ break_check_plain_in_encrypted = ["guard-removal"]
 break_check_marker_name = ["guard-removal"]
 # Version 0.2 slice B: sizes.
 break_check_limits_file = ["guard-removal"]
+break_check_limits_read = ["guard-removal"]
+break_check_limits_bytes = ["guard-removal"]
 break_check_note_size = ["guard-removal"]
 break_check_root_router_size = ["guard-removal"]
 break_check_area_router_size = ["guard-removal"]

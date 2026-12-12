@@ -38,7 +38,7 @@ or message are replaced by `?`.
 | 6 | fail | No secrets. |
 | 7 | warn | No personal data outside folders marked sensitive. Markers and encrypted files agree. |
 | 8 | warn | No text aimed at instructing the assistant. |
-| 9 | fail for a router or the settings file, warn for a note | Sizes, with the limits in `.kb/limits.toml` (defaults when it is missing). A note above the warn limit warns. The root router above its limit, or an area router (`projects/README.md`, `users/<login>/README.md`) above its limit, fails. A malformed settings file fails. Sizes count CRLF as LF. archive/ and encrypted files are skipped. |
+| 9 | fail for a router or the settings file, warn for a note | Sizes, with the limits in `.kb/limits.toml` (defaults when it is missing). A note above the warn limit warns. The root router above its limit, or an area router (`projects/README.md`, `users/<login>/README.md`) above its limit, fails. A settings file the server would refuse fails: malformed, not UTF-8, mixed line endings, a folder, a link, or a file that cannot be read. CRLF on every line is read as LF. Sizes count CRLF as LF. archive/ and encrypted files are skipped. |
 
 ### Routers and how a path is recognised (checks 1 and 2)
 
@@ -98,6 +98,9 @@ the newest commit.
   mixed line endings do not. Every check skips
   such a file and check 6 warns that it was not scanned. A note that only
   starts with the same words is read as text.
+- Check 9 skips encrypted files, so it cannot see the size of an encrypted
+  note. This is a known limit. The server still holds every write to the
+  limit, measured on the plaintext before encryption.
 
 ### Secrets (check 6)
 

@@ -916,6 +916,17 @@ pub async fn move_note<S: Storage>(
     {
         return Err(WriteError::DestinationExists);
     }
+    // The destination may have a smaller limit than the source: a note
+    // moved onto a router path is held to the router limit.
+    refuse_too_large(
+        store,
+        &head,
+        &to,
+        None,
+        content.len(),
+        cfg!(feature = "break_move_size"),
+    )
+    .await?;
 
     let sha = BlobSha::of(&content);
     let changes = vec![

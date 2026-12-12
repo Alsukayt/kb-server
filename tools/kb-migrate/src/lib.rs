@@ -769,7 +769,7 @@ pub fn plan_limits(folder: &Path) -> Result<Vec<Action>, Refusal> {
 /// to 2. A failure undoes what was done. Never commits.
 pub fn run_limits(folder: &Path, dry_run: bool) -> Result<Vec<Action>, Refusal> {
     let actions = plan_limits(folder)?;
-    if dry_run && !cfg!(feature = "break_migrate_dry_run") {
+    if dry_run && !cfg!(feature = "break_migrate2_dry_run") {
         return Ok(actions);
     }
     let old_schema = fs::read(folder.join(SCHEMA_PATH))?;
@@ -791,6 +791,9 @@ pub fn run_limits(folder: &Path, dry_run: bool) -> Result<Vec<Action>, Refusal> 
     let cause = cause.to_string();
     let undo = || -> io::Result<()> {
         seam::undo_step()?;
+        if cfg!(feature = "break_migrate2_undo") {
+            return Ok(());
+        }
         fs::write(folder.join(SCHEMA_PATH), &old_schema)?;
         match fs::remove_file(&limits) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
