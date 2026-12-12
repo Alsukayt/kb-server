@@ -17,7 +17,7 @@ that grow large, is planned. See CHANGELOG.md.
 src/core/                       platform independent core (crate kb-core)
 src/adapters/storage/github/    GitHub storage adapter (crate kb-storage-github)
 src/adapters/platform/cloudflare/  Cloudflare Workers adapter (crate kb-platform-cloudflare)
-checks/                         the eight checks for a notes repository
+checks/                         the ten checks for a notes repository
 example-notes/                  invented notes that show the conventions
 docs/                           architecture and setup guides
 scripts/                        local checks and the guard removal harness

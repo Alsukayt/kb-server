@@ -36,7 +36,7 @@ a notes repository. A release that does so ships a migration and says so here.
   result above the limit of the file, unless the write makes the file
   smaller. A router holds to its router limit. The refusal says to split
   the note. Sizes are bytes of plain text, before encryption.
-- kb-checks check 9: a note above the warn limit warns; the root router or
+- kb-checks check 10: a note above the warn limit warns; the root router or
   an area router above its limit fails. archive/ and encrypted files are
   skipped.
 - Schema version 2: `kb-migrate <folder> [--dry-run]` on a base at version
@@ -45,6 +45,30 @@ a notes repository. A release that does so ships a migration and says so here.
 
 - kb_router takes an optional area (root, projects or users/ and your own folder). With it, the answer holds only that router, the rules and the list of areas. Without it, the answer is the same as in version 0.1. Another person's folder is never an area.
 - The checks warn on a router line that holds a date or is longer than 300 characters. Code fences and frontmatter are not looked at.
+- New read tool `kb_find(text, area, at)`: exact text search inside one
+  area at one commit. Each hit gives path, heading, line and a snippet.
+  At most 50 hits and 16 KiB per answer; `complete` is false and
+  `stopped` names the cap when it stops early. Read grants see it.
+- `kb_find` never searches another person's `personal/` folder (an area
+  inside one answers like a missing area), dot folders, `archive/` unless
+  the area is in it, or folders marked sensitive (counted in
+  `skipped_sensitive`).
+- New optional setting `KB_FIND_PLAN`: `free` (the default) reads small
+  areas note by note and refuses an area that needs more than 22 reads;
+  `paid` reads the commit as one archive for the Workers Paid plan. A
+  budget guard counts bytes and requests and refuses before the platform
+  would end the request.
+- Storage interface: a new `archive` operation with a default, implemented
+  by the in memory store and by the GitHub adapter (tarball endpoint, the
+  download fetched without the token, gzip and tar unpacked in pure Rust).
+- Run logs: `logs/<name>/YYYY-MM.md`, not routed and never read by
+  `kb_router`, readable by `kb_read`. Only `kb_append` changes them, and it
+  creates a missing month file with the title `# <name> log` and the
+  heading `## Entries`. `kb_edit`, `kb_write` and `kb_move` refuse any path
+  in `logs/`, as source or destination.
+- Check 9, names and logs (warns): a log path outside the layout, a log
+  file over 64 KB, a heading that names a session or a date, and a project
+  folder missing `overview.md`, `decisions.md` or `open-threads.md`.
 
 ## 0.1.0 (12 December 2026)
 

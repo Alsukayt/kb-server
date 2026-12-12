@@ -125,6 +125,7 @@ macro_rules! guard_suite {
             size_write_allows_smaller_result_above_limit,
             size_write_refuses_growth_above_limit,
             size_append_refuses_above_limit,
+            size_log_append_refuses_above_limit,
             size_edit_refuses_above_limit,
             size_replace_section_refuses_above_limit,
             size_limits_file_sets_the_limits,
@@ -152,6 +153,16 @@ macro_rules! guard_suite {
             every_write_refuses_line_separators,
             every_write_refuses_format_characters,
             every_write_refuses_long_context,
+            log_append_creates_the_month_file,
+            log_append_to_a_new_file_needs_the_fixed_heading,
+            log_append_refuses_a_bad_log_path,
+            log_append_refuses_a_heading_in_text,
+            log_append_targets_only_the_entries_heading,
+            log_edit_is_refused,
+            log_replace_section_is_refused,
+            log_write_is_refused,
+            log_move_out_is_refused,
+            log_move_in_is_refused,
         );
     };
 }
@@ -2245,6 +2256,209 @@ macro_rules! link_guard_suite {
     };
 }
 
+// Tests: run logs (version 0.2 slice E).
+
+const RUN_LOG: &str = "logs/runs/2026-12.md";
+
+/// Append into a missing log month file creates it with the fixed title
+/// and heading, in one commit; a second append adds to the same section.
+pub async fn log_append_creates_the_month_file<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    assert_eq!(at_head(&s, RUN_LOG).await, None);
+    let got = append(
+        &s,
+        &context(),
+        append_req(RUN_LOG, writes::LOG_HEADING, "- run one"),
+    )
+    .await;
+    let first = "# runs log\n\n## Entries\n\n- run one\n";
+    written(&s, got, RUN_LOG, first).await;
+    assert_eq!(s.messages().len(), 1);
+    assert!(s.messages()[0].contains(RUN_LOG), "{:?}", s.messages());
+    let got = append(
+        &s,
+        &context(),
+        append_req(RUN_LOG, writes::LOG_HEADING, "- run two"),
+    )
+    .await;
+    written(&s, got, RUN_LOG, &format!("{first}- run two\n")).await;
+}
+
+/// A new log file holds only the fixed heading: another heading is refused
+/// and the headings it has are listed. Nothing is written.
+pub async fn log_append_to_a_new_file_needs_the_fixed_heading<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    let before = head(&s).await;
+    let got = append(&s, &context(), append_req(RUN_LOG, "## Runs", "- x")).await;
+    refused(
+        got,
+        &WriteError::HeadingMissing {
+            existing: vec![writes::LOG_HEADING.to_owned()],
+        },
+    );
+    assert_eq!(head(&s).await, before);
+}
+
+/// Append refuses a path in logs/ that is not logs/<name>/YYYY-MM.md, and
+/// never creates it.
+pub async fn log_append_refuses_a_bad_log_path<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    seed(&s, &[("logs/runs/notes.md", LOG)]).await;
+    let before = head(&s).await;
+    for p in [
+        "logs/runs/notes.md",
+        "logs/2026-12.md",
+        "logs/runs/2026-13.md",
+        "logs/runs/2026-00.md",
+        "logs/run-log/2026-12.md",
+        "logs/runs2/2026-12.md",
+        "logs/a/b/2026-12.md",
+        "logs/runs/2026-12-01.md",
+        "logs/README.md",
+    ] {
+        let got = append(&s, &context(), append_req(p, writes::LOG_HEADING, "- x")).await;
+        refused_for(p, got, &WriteError::LogPath);
+    }
+    assert_eq!(head(&s).await, before);
+}
+
+/// Append refuses log text that holds an ATX heading line, so a second
+/// "## Entries" can never lock the log. Text with a hash that is not a
+/// heading is accepted.
+pub async fn log_append_refuses_a_heading_in_text<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    let first = "# runs log\n\n## Entries\n\n- one\n";
+    seed(&s, &[(RUN_LOG, first)]).await;
+    let before = head(&s).await;
+    for text in [
+        "- x\n## Entries",
+        "## Other",
+        "- x\n   ### Deep",
+        "#\tTab",
+        "#",
+        "- x\n###### Six",
+    ] {
+        let got = append(
+            &s,
+            &context(),
+            append_req(RUN_LOG, writes::LOG_HEADING, text),
+        )
+        .await;
+        let kind = got.as_ref().err().map(|e| format!("{e:?}"));
+        assert_eq!(kind.as_deref(), Some("LogHeadingInText"), "{text:?}");
+    }
+    assert_eq!(head(&s).await, before);
+    let got = append(
+        &s,
+        &context(),
+        append_req(
+            RUN_LOG,
+            writes::LOG_HEADING,
+            "- issue #42\n#tag\n####### seven",
+        ),
+    )
+    .await;
+    written(
+        &s,
+        got,
+        RUN_LOG,
+        &format!("{first}- issue #42\n#tag\n####### seven\n"),
+    )
+    .await;
+}
+
+/// Append into a log names only "## Entries"; any other heading of the
+/// file is refused, and only "## Entries" is listed. Nothing is written.
+pub async fn log_append_targets_only_the_entries_heading<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    seed(
+        &s,
+        &[(RUN_LOG, "# runs log\n\n## Entries\n\n- one\n\n## Extra\n")],
+    )
+    .await;
+    let before = head(&s).await;
+    for h in ["# runs log", "## Extra"] {
+        let got = append(&s, &context(), append_req(RUN_LOG, h, "- x")).await;
+        refused_for(
+            h,
+            got,
+            &WriteError::HeadingMissing {
+                existing: vec![writes::LOG_HEADING.to_owned()],
+            },
+        );
+    }
+    assert_eq!(head(&s).await, before);
+}
+
+/// Edit refuses a log file, even with the right sha.
+pub async fn log_edit_is_refused<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    seed(&s, &[(RUN_LOG, "# runs log\n\n## Entries\n\n- one\n")]).await;
+    let sha = sha_at_head(&s, RUN_LOG).await;
+    let before = head(&s).await;
+    let got = writes::edit(&s, &context(), edit_req(RUN_LOG, &sha, "- one", "- two")).await;
+    refused(got, &WriteError::LogAppendOnly);
+    assert_eq!(head(&s).await, before);
+}
+
+/// Replace section refuses a log file, even with the right sha.
+pub async fn log_replace_section_is_refused<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    seed(&s, &[(RUN_LOG, "# runs log\n\n## Entries\n\n- one\n")]).await;
+    let sha = sha_at_head(&s, RUN_LOG).await;
+    let before = head(&s).await;
+    let got = writes::replace_section(
+        &s,
+        &context(),
+        replace_req(RUN_LOG, "## Entries", "- two", &sha),
+    )
+    .await;
+    refused(got, &WriteError::LogAppendOnly);
+    assert_eq!(head(&s).await, before);
+}
+
+/// Write refuses a log file, new or existing, and any other path in logs/.
+pub async fn log_write_is_refused<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    seed(&s, &[(RUN_LOG, "# runs log\n\n## Entries\n\n- one\n")]).await;
+    let sha = sha_at_head(&s, RUN_LOG).await;
+    let before = head(&s).await;
+    let got = writes::write(
+        &s,
+        &context(),
+        write_req(RUN_LOG, "# runs log\n\n## Entries\n\n- two\n", Some(&sha)),
+    )
+    .await;
+    refused(got, &WriteError::LogAppendOnly);
+    for p in ["logs/runs/2027-01.md", "logs/notes.md"] {
+        let got = writes::write(&s, &context(), write_req(p, "# New\n", None)).await;
+        refused_for(p, got, &WriteError::LogAppendOnly);
+    }
+    assert_eq!(head(&s).await, before);
+}
+
+/// Move refuses a log file as its source, into archive/ too.
+pub async fn log_move_out_is_refused<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    seed(&s, &[(RUN_LOG, "# runs log\n\n## Entries\n\n- one\n")]).await;
+    let before = head(&s).await;
+    for to in ["archive/runs-2026-12.md", "notes/runs.md"] {
+        let got = writes::move_note(&s, &context(), move_req(RUN_LOG, to)).await;
+        refused_for(to, got, &WriteError::LogAppendOnly);
+    }
+    assert_eq!(head(&s).await, before);
+}
+
+/// Move refuses a destination in logs/.
+pub async fn log_move_in_is_refused<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    seed(&s, &[("notes/a.md", "# A\n\n## Entries\n\n- one\n")]).await;
+    let before = head(&s).await;
+    let got = writes::move_note(&s, &context(), move_req("notes/a.md", RUN_LOG)).await;
+    refused(got, &WriteError::LogAppendOnly);
+    assert_eq!(head(&s).await, before);
+}
+
 // Version 0.2 slice B: size limits. Sizes are bytes of plaintext.
 
 /// A note of exactly `bytes` bytes: a title line, then `x` lines.
@@ -2362,6 +2576,31 @@ pub async fn size_append_refuses_above_limit<S: Storage>(store: S) {
     writes::append(&s, &context(), append_req("notes/big.md", "## Body", "ok"))
         .await
         .expect("a short append under the limit is written");
+}
+
+/// An append to a log holds to the note hard limit too.
+pub async fn size_log_append_refuses_above_limit<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    let mut old = String::from("# runs log\n\n## Entries\n\n");
+    while old.len() + 21 <= NOTE_MAX - 10 {
+        old.push_str("- invented run line\n");
+    }
+    seed(&s, &[(RUN_LOG, &old)]).await;
+    let before = head(&s).await;
+    let got = writes::append(
+        &s,
+        &context(),
+        append_req(RUN_LOG, writes::LOG_HEADING, "- twenty bytes of text here"),
+    )
+    .await;
+    match got {
+        Err(WriteError::TooLarge { new_bytes, limit }) => {
+            assert_eq!(limit, NOTE_MAX);
+            assert!(new_bytes > NOTE_MAX);
+        }
+        other => panic!("expected TooLarge, got {other:?}"),
+    }
+    assert_eq!(head(&s).await, before);
 }
 
 /// kb_edit refuses a result above the limit.

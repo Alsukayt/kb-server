@@ -12,7 +12,7 @@
 //! when `BASE_URL` is not a loopback address. A deploy that carried one by
 //! mistake serves nothing.
 
-use kb_core::{EncryptedFolders, MasterKey, Secret};
+use kb_core::{EncryptedFolders, FindPlan, MasterKey, Secret};
 use std::fmt;
 use url::{Host, Url};
 
@@ -61,6 +61,13 @@ pub const KB_MASTER_KEY_BACKUP_SHA256: &str = "KB_MASTER_KEY_BACKUP_SHA256";
 /// the same way), so only the test of wrangler.toml
 /// (`master_key_is_not_a_required_secret`) and docs/SETUP.md hold it.
 pub const KB_ENCRYPTED_FOLDERS: &str = "KB_ENCRYPTED_FOLDERS";
+
+/// How kb_find reads an area: `free` (the Workers Free plan: trees plus
+/// blobs, small areas only) or `paid` (the Workers Paid plan: one archive
+/// of the commit). Optional, `free` when unset. Set `paid` only on a
+/// Worker that runs on the Paid plan: on the free plan the archive path
+/// would pass the CPU limit and the platform would end the request.
+pub const KB_FIND_PLAN: &str = "KB_FIND_PLAN";
 
 /// Local only: `on` makes the cipher self test fail, so the scripted
 /// client test can see the MCP endpoint refuse with 503.
@@ -185,6 +192,8 @@ pub struct Settings {
     /// The backup digest the owner set, when set: 64 lowercase hex digits.
     /// Compared by the core ([`kb_core::KeyState`]).
     pub master_key_backup_sha256: Option<String>,
+    /// How kb_find reads an area (KB_FIND_PLAN).
+    pub find_plan: FindPlan,
     /// The local only switches.
     pub local: LocalSwitches,
 }
@@ -401,6 +410,17 @@ impl Settings {
             }
         };
 
+        let find_plan = match get(KB_FIND_PLAN).as_deref() {
+            None => FindPlan::Free,
+            Some(v) if cfg!(feature = "break_settings_find_plan") => {
+                FindPlan::parse(v).unwrap_or(FindPlan::Paid)
+            }
+            Some(v) => match FindPlan::parse(v) {
+                Some(p) => p,
+                None => return refuse(KB_FIND_PLAN, "must be free, paid or unset"),
+            },
+        };
+
         Ok(Self {
             base_url,
             loopback,
@@ -417,6 +437,7 @@ impl Settings {
             master_key,
             encrypted_folders,
             master_key_backup_sha256,
+            find_plan,
             local,
         })
     }
@@ -666,6 +687,18 @@ pub(crate) mod tests {
         assert_eq!(s.local, LocalSwitches::default());
     }
 
+    #[test]
+    fn find_plan_is_free_unless_set_to_paid() {
+        assert_eq!(load(&local()).unwrap().find_plan, FindPlan::Free);
+        let s = load(&with(local(), KB_FIND_PLAN, "paid")).unwrap();
+        assert_eq!(s.find_plan, FindPlan::Paid);
+        let s = load(&with(local(), KB_FIND_PLAN, "free")).unwrap();
+        assert_eq!(s.find_plan, FindPlan::Free);
+        for bad in ["Paid", "pro", "on", "paid plan"] {
+            let e = load(&with(local(), KB_FIND_PLAN, bad)).unwrap_err();
+            assert_eq!(e.setting, KB_FIND_PLAN, "{bad}");
+        }
+    }
     #[test]
     fn dynamic_registration_off_by_default() {
         assert!(!load(&local()).unwrap().dynamic_registration);

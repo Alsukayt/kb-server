@@ -47,12 +47,30 @@ break_github_conflict_typed = ["guard-removal"]
 break_github_conflict_kind = ["guard-removal"]
 break_github_read_exact = ["guard-removal"]
 break_github_list_commit = ["guard-removal"]
+# v0.2 slice C: the archive read.
+break_github_archive_host = ["guard-removal"]
+break_github_archive_token = ["guard-removal"]
+break_github_archive_packed = ["guard-removal"]
+break_github_archive_unpacked = ["guard-removal"]
+break_github_archive_crc = ["guard-removal"]
+break_github_archive_pax = ["guard-removal"]
+break_github_archive_prefix = ["guard-removal"]
+break_github_archive_links = ["guard-removal"]
+break_github_archive_kept = ["guard-removal"]
+break_github_archive_meta = ["guard-removal"]
+break_github_archive_end = ["guard-removal"]
+break_github_archive_top = ["guard-removal"]
+break_github_download_cap = ["guard-removal"]
+break_github_download_auth = ["guard-removal"]
 
 [dependencies]
 kb-core.workspace = true
 # JSON request and response bodies. Plain Rust, no platform code, already
 # used by kb-core.
 serde_json = "1.0.154"
+# The deflate decoder of the archive read. Pure Rust, builds for wasm32;
+# already in both lock files.
+miniz_oxide = "0.9"
 
 [dev-dependencies]
 kb-core = { workspace = true, features = ["test-support"] }

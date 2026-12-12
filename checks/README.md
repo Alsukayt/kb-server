@@ -1,4 +1,4 @@
-# The eight checks, and check 9
+# The ten checks
 
 The checks run on a folder that is a git clone of a notes repository.
 
@@ -38,7 +38,8 @@ or message are replaced by `?`.
 | 6 | fail | No secrets. |
 | 7 | warn | No personal data outside folders marked sensitive. Markers and encrypted files agree. |
 | 8 | warn | No text aimed at instructing the assistant. |
-| 9 | fail for a router or the settings file, warn for a note | Sizes, with the limits in `.kb/limits.toml` (defaults when it is missing). A note above the warn limit warns. The root router above its limit, or an area router (`projects/README.md`, `users/<login>/README.md`) above its limit, fails. A settings file the server would refuse fails: malformed, not UTF-8, mixed line endings, a folder, a link, or a file that cannot be read. CRLF on every line is read as LF. Sizes count CRLF as LF. archive/ and encrypted files are skipped. |
+| 9 | warn | Names and logs, see below. |
+| 10 | fail for a router or the settings file, warn for a note | Sizes, with the limits in `.kb/limits.toml` (defaults when it is missing). A note above the warn limit warns. The root router above its limit, or an area router (`projects/README.md`, `users/<login>/README.md`) above its limit, fails. A settings file the server would refuse fails: malformed, not UTF-8, mixed line endings, a folder, a link, or a file that cannot be read. CRLF on every line is read as LF. Sizes count CRLF as LF. archive/ and encrypted files are skipped. |
 
 ### Routers and how a path is recognised (checks 1 and 2)
 
@@ -98,9 +99,33 @@ the newest commit.
   mixed line endings do not. Every check skips
   such a file and check 6 warns that it was not scanned. A note that only
   starts with the same words is read as text.
-- Check 9 skips encrypted files, so it cannot see the size of an encrypted
+- Check 10 skips encrypted files, so it cannot see the size of an encrypted
   note. This is a known limit. The server still holds every write to the
   limit, measured on the plaintext before encryption.
+
+### Names and logs (check 9)
+
+Version 0.2 adds check 9. Every finding warns.
+
+- A file in the top level `logs/` folder is `logs/<name>/YYYY-MM.md`, with
+  `<name>` one word of lowercase letters and a month from 01 to 12. This is
+  the rule the server applies: only `kb_append` changes a log, and it creates
+  a missing month file with the title `# <name> log` and the heading
+  `## Entries`.
+- A log file is at most 64 KB (65536 bytes). A later version reads this
+  limit from a settings file. An encrypted log has no size check.
+- A heading names a topic, not a session or a date. It warns when the
+  heading holds a date (`2026-12-01`, `2026-12`, `3/12/2026`,
+  `December 2026`, `4 Dec`) or starts with one of the words session,
+  meeting, call, standup, sync, today, yesterday, tomorrow or "notes from".
+  Headings in logs, archive/, skills/ and a project's `log/` folder are not
+  checked, because a log is ordered by date on purpose.
+- Every project folder `projects/<slug>/` holds `overview.md`,
+  `decisions.md` and `open-threads.md`. Its `log/` folder is not required,
+  because it appears with its first entry.
+
+Logs are not routers and are outside the scope of check 2, so checks 1 and
+2 never ask for them to be routed. Checks 6 and 7 still read them.
 
 ### Secrets (check 6)
 

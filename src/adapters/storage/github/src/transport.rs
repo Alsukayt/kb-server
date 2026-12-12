@@ -132,6 +132,125 @@ impl fmt::Display for TransportError {
 
 impl std::error::Error for TransportError {}
 
+/// The start of every archive link the adapter follows: GitHub's download
+/// host. A link anywhere else is refused before it is fetched.
+pub const DOWNLOAD_BASE: &str = "https://codeload.github.com/";
+
+/// One download of a binary body from an absolute URL, the second request
+/// of an archive read. It never carries the repository token: the link
+/// itself grants the access, for a few minutes.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Download {
+    /// The absolute URL, as GitHub's redirect gave it. It holds a
+    /// temporary token in its query string: never log it.
+    pub url: String,
+    /// Header names and values.
+    pub headers: Vec<(String, String)>,
+    /// The most bytes of body to read: the packed archive limit. A
+    /// transport refuses a larger Content-Length before reading and stops
+    /// reading at this many bytes ([`CappedBody`]).
+    pub max_bytes: u64,
+}
+
+impl Download {
+    /// The value of a header, the name compared without case.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        find_header(&self.headers, name)
+    }
+}
+
+impl fmt::Debug for Download {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names: Vec<&str> = self.headers.iter().map(|(n, _)| n.as_str()).collect();
+        f.debug_struct("Download")
+            .field("url", &self.url.split('?').next().unwrap_or(""))
+            .field("headers", &names)
+            .finish()
+    }
+}
+
+/// The answer to a [`Download`]: the status and the body as bytes.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Downloaded {
+    /// The HTTP status code.
+    pub status: u16,
+    /// The body.
+    pub body: Vec<u8>,
+    /// The body passed [`Download::max_bytes`]: it was not read whole.
+    pub over_cap: bool,
+}
+
+impl fmt::Debug for Downloaded {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Downloaded")
+            .field("status", &self.status)
+            .field("body_bytes", &self.body.len())
+            .finish()
+    }
+}
+
+/// A download body read within a byte cap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OverCap;
+
+/// A download body read chunk by chunk, never past its cap.
+pub struct CappedBody {
+    max: u64,
+    bytes: Vec<u8>,
+}
+
+impl CappedBody {
+    /// Starts a body of at most `max` bytes. `content_length` is the
+    /// header's value, when the answer had one.
+    pub fn new(max: u64, content_length: Option<&str>) -> Result<Self, OverCap> {
+        let declared = content_length.and_then(|v| v.trim().parse::<u64>().ok());
+        if declared.is_some_and(|n| n > max) && !cfg!(feature = "break_github_download_cap") {
+            return Err(OverCap);
+        }
+        Ok(Self {
+            max,
+            bytes: Vec::new(),
+        })
+    }
+
+    /// Adds a chunk. On an error, stop reading.
+    pub fn push(&mut self, chunk: &[u8]) -> Result<(), OverCap> {
+        let over = self.bytes.len() as u64 + chunk.len() as u64 > self.max;
+        if over && !cfg!(feature = "break_github_download_cap") {
+            return Err(OverCap);
+        }
+        self.bytes.extend_from_slice(chunk);
+        Ok(())
+    }
+
+    /// The bytes read so far.
+    pub fn len(&self) -> usize {
+        self.bytes.len()
+    }
+
+    /// True when nothing was read.
+    pub fn is_empty(&self) -> bool {
+        self.bytes.is_empty()
+    }
+
+    /// The bytes read.
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
+}
+
+/// The headers a download is sent with: those of `headers` without any
+/// Authorization header, whatever its case.
+pub fn download_headers(headers: &[(String, String)]) -> Vec<(String, String)> {
+    headers
+        .iter()
+        .filter(|(k, _)| {
+            !k.eq_ignore_ascii_case("authorization") || cfg!(feature = "break_github_download_auth")
+        })
+        .cloned()
+        .collect()
+}
+
 /// Sends one request and returns the answer, whatever its status.
 ///
 /// The future has no `Send` bound, because futures on Cloudflare Workers
@@ -142,4 +261,13 @@ pub trait Transport {
     /// Sends `request`. Any status is an answer; only a request that got no
     /// answer at all is a [`TransportError`].
     async fn send(&self, request: Request) -> Result<Response, TransportError>;
+
+    /// Fetches `download` and returns its status and body as bytes. It
+    /// never follows a redirect and never adds the Authorization header.
+    /// The default has no downloads: an archive read then fails as a
+    /// request that did not complete.
+    async fn download(&self, download: Download) -> Result<Downloaded, TransportError> {
+        let _ = download;
+        Err(TransportError)
+    }
 }

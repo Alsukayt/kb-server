@@ -7,6 +7,13 @@
 //!
 //! Every path goes through [`NotePath::parse`]. Append, edit and write refuse
 //! a path inside an `archive` folder. Move may go into or out of one.
+//! A file in the top level `logs` folder is a run log: only append may
+//! change it, its path must be `logs/<name>/YYYY-MM.md`, and append creates
+//! a missing month file with a fixed title and the heading [`LOG_HEADING`].
+//! Append into a log names only that heading, and its text holds no
+//! heading line, so the heading can never appear twice.
+//! Edit, write and move refuse any path in `logs`, as source or
+//! destination.
 //! Content holding a carriage return is refused wherever the guards look at
 //! it, so a file never mixes line endings.
 
@@ -54,6 +61,13 @@ pub enum WriteError {
     InvalidPath(PathRule),
     /// Append, edit and write refuse a path inside an archive folder.
     Archive,
+    /// A path in the logs folder is not `logs/<name>/YYYY-MM.md`.
+    LogPath,
+    /// Only append may change a file in the logs folder.
+    LogAppendOnly,
+    /// Text appended to a log holds a heading line. A second heading could
+    /// repeat "## Entries" and lock the log, so log text holds none.
+    LogHeadingInText,
     /// The file to append to or edit does not exist.
     NotFound,
     /// No heading matches. Lists the headings the file has.
@@ -134,6 +148,15 @@ impl fmt::Display for WriteError {
             WriteError::Archive => {
                 f.write_str("files in an archive folder can only be moved, not changed")
             }
+            WriteError::LogPath => f.write_str(
+                "a log must be logs/<name>/YYYY-MM.md, with <name> one lowercase word and a month from 01 to 12",
+            ),
+            WriteError::LogAppendOnly => {
+                f.write_str("files under logs/ are changed only by kb_append")
+            }
+            WriteError::LogHeadingInText => {
+                f.write_str("text appended to a log must not hold a heading line")
+            }
             WriteError::NotFound => f.write_str("the file does not exist"),
             WriteError::HeadingMissing { existing } if existing.is_empty() => {
                 f.write_str("heading not found; the file has no headings")
@@ -209,6 +232,9 @@ impl fmt::Debug for WriteError {
         match self {
             WriteError::InvalidPath(rule) => f.debug_tuple("InvalidPath").field(rule).finish(),
             WriteError::Archive => f.write_str("Archive"),
+            WriteError::LogPath => f.write_str("LogPath"),
+            WriteError::LogAppendOnly => f.write_str("LogAppendOnly"),
+            WriteError::LogHeadingInText => f.write_str("LogHeadingInText"),
             WriteError::NotFound => f.write_str("NotFound"),
             WriteError::HeadingMissing { existing } => {
                 let mut d = f.debug_struct("HeadingMissing");
@@ -419,6 +445,34 @@ fn note_path(path: &str, check_off: bool) -> Result<NotePath, WriteError> {
     }
 }
 
+/// The heading every log month file holds. Append into a log names it.
+pub const LOG_HEADING: &str = "## Entries";
+
+/// The content of a new log month file for the log `name`.
+pub fn new_log_file(name: &str) -> String {
+    format!("# {name} log\n\n{LOG_HEADING}\n")
+}
+
+/// True when `line` is an ATX heading: up to three spaces, one to six
+/// `#`, then a space, a tab or the end of the line.
+fn is_atx_heading(line: &str) -> bool {
+    let t = line.trim_start_matches(' ');
+    if line.len() - t.len() > 3 {
+        return false;
+    }
+    let hashes = t.bytes().take_while(|b| *b == b'#').count();
+    (1..=6).contains(&hashes) && (t.len() == hashes || t[hashes..].starts_with([' ', '\t']))
+}
+
+/// Refuses a path in the logs folder for every write but append. Any new
+/// write tool calls it too.
+pub(crate) fn refuse_logs(path: &NotePath, check_off: bool) -> Result<(), WriteError> {
+    if path.is_in_logs() && !check_off {
+        return Err(WriteError::LogAppendOnly);
+    }
+    Ok(())
+}
+
 fn refuse_cr(s: &str, place: CrIn, check_off: bool) -> Result<(), WriteError> {
     if s.contains('\r') && !check_off {
         return Err(WriteError::CarriageReturn(place));
@@ -492,6 +546,15 @@ pub async fn append<S: Storage>(
     if path.is_in_archive() && !cfg!(feature = "break_append_archive") {
         return Err(WriteError::Archive);
     }
+    let log = if path.is_in_logs() {
+        match path.log_name() {
+            Some(name) => Some(name.to_owned()),
+            None if !cfg!(feature = "break_log_name") => return Err(WriteError::LogPath),
+            None => Some("log".to_owned()),
+        }
+    } else {
+        None
+    };
     refuse_cr(
         req.text,
         CrIn::Text,
@@ -506,20 +569,28 @@ pub async fn append<S: Storage>(
         return Err(WriteError::NowIsReplaced);
     }
     let head = store.head().await?;
-    let file = store
-        .read(&head, path.as_str())
-        .await?
-        .ok_or(WriteError::NotFound)?;
-    refuse_cr(
-        &file.content,
-        CrIn::File,
-        cfg!(feature = "break_append_crlf_file"),
-    )?;
+    let file = match (store.read(&head, path.as_str()).await?, &log) {
+        (Some(f), _) => f.content,
+        (None, Some(name)) if !cfg!(feature = "break_log_create") => new_log_file(name),
+        (None, Some(_)) => return Err(WriteError::NotFound),
+        (None, None) => return Err(WriteError::NotFound),
+    };
+    refuse_cr(&file, CrIn::File, cfg!(feature = "break_append_crlf_file"))?;
 
-    let body = file.content.strip_suffix('\n').unwrap_or(&file.content);
+    let body = file.strip_suffix('\n').unwrap_or(&file);
     let lines: Vec<&str> = body.split('\n').collect();
     let headings = markdown::headings(&lines);
     let wanted = req.heading.trim();
+    if log.is_some() {
+        if text.split('\n').any(is_atx_heading) && !cfg!(feature = "break_log_heading_text") {
+            return Err(WriteError::LogHeadingInText);
+        }
+        if wanted != LOG_HEADING && !cfg!(feature = "break_log_target_heading") {
+            return Err(WriteError::HeadingMissing {
+                existing: vec![LOG_HEADING.to_owned()],
+            });
+        }
+    }
     let found: Vec<&markdown::Heading> = headings.iter().filter(|h| h.text == wanted).collect();
     let target = match found.as_slice() {
         [] if !cfg!(feature = "break_append_missing_heading") => {
@@ -564,7 +635,7 @@ pub async fn append<S: Storage>(
         store,
         &head,
         &path,
-        Some(file.content.len()),
+        Some(file.len()),
         content.len(),
         cfg!(feature = "break_append_size"),
     )
@@ -593,6 +664,7 @@ pub async fn edit<S: Storage>(
     if path.is_in_archive() && !cfg!(feature = "break_edit_archive") {
         return Err(WriteError::Archive);
     }
+    refuse_logs(&path, cfg!(feature = "break_log_edit"))?;
     refuse_cr(
         req.passage,
         CrIn::Passage,
@@ -671,6 +743,7 @@ pub async fn replace_section<S: Storage>(
     req: ReplaceSectionRequest<'_>,
 ) -> Result<WriteOutcome, WriteError> {
     let path = note_path(req.path, cfg!(feature = "break_replace_path"))?;
+    refuse_logs(&path, cfg!(feature = "break_log_replace_section"))?;
     if path.is_in_archive() && !cfg!(feature = "break_replace_archive") {
         return Err(WriteError::Archive);
     }
@@ -840,6 +913,7 @@ pub async fn write<S: Storage>(
     if path.is_in_archive() && !cfg!(feature = "break_write_archive") {
         return Err(WriteError::Archive);
     }
+    refuse_logs(&path, cfg!(feature = "break_log_write"))?;
     refuse_cr(
         req.content,
         CrIn::Content,
@@ -903,6 +977,8 @@ pub async fn move_note<S: Storage>(
 ) -> Result<WriteOutcome, WriteError> {
     let from = note_path(req.from, cfg!(feature = "break_move_source_path"))?;
     let to = note_path(req.to, cfg!(feature = "break_move_destination_path"))?;
+    refuse_logs(&from, cfg!(feature = "break_log_move_source"))?;
+    refuse_logs(&to, cfg!(feature = "break_log_move_destination"))?;
     let head = store.head().await?;
     let source = store.read(&head, from.as_str()).await?;
     let content = match source {

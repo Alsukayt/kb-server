@@ -1,6 +1,6 @@
 //! Platform independent core of the knowledge base template.
 //!
-//! Routing, rules injection, the seven tools, the write guards and the login
+//! Routing, rules injection, the tools, the write guards and the login
 //! logic live here. This crate never depends on a platform or provider
 //! library. `scripts/check.ps1` fails if one appears in its dependency tree.
 //!
@@ -26,6 +26,7 @@ pub mod commit;
 pub mod crypto;
 pub mod encrypted;
 pub mod limits;
+pub mod find;
 pub(crate) mod markdown;
 pub mod path;
 pub mod router;
@@ -38,6 +39,9 @@ pub mod writes;
 
 #[cfg(test)]
 mod tools_tests;
+
+#[cfg(test)]
+mod find_tests;
 
 #[cfg(test)]
 mod encrypted_tests;
@@ -54,11 +58,13 @@ pub use encrypted::{
     Backup, EncryptedFolders, EncryptingStore, EncryptionError, EncryptionStatus, KeyState,
 };
 pub use limits::{Limits, LimitsError};
+pub use find::{FindPlan, FindRefusal};
 pub use path::{NotePath, PathRule};
 pub use rules::{AbsoluteRules, Rules};
 pub use server::{Secret, ServerInfo};
 pub use storage::{
-    BlobSha, Change, CommitId, Entry, EntryKind, FileAtCommit, Storage, StorageError,
+    ArchiveLimits, ArchivedFile, BlobSha, Change, CommitId, Entry, EntryKind, FileAtCommit,
+    Storage, StorageError,
 };
 pub use tools::{ArgProblem, ToolDefinition, ToolError, ToolFailure, dispatch, tool_definitions};
 pub use writes::{

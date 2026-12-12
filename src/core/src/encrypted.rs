@@ -975,6 +975,18 @@ impl<S: Storage, C: Cipher> Storage for EncryptingStore<S, C> {
         self.inner.commit(parent, &out, &message).await
     }
 
+    /// The inner store's archive, as stored: encrypted files stay
+    /// ciphertext. kb_find never searches a folder marked sensitive, so it
+    /// needs no decryption here.
+    async fn archive(
+        &self,
+        at: &CommitId,
+        keep: &dyn Fn(&str) -> bool,
+        limits: &crate::storage::ArchiveLimits,
+    ) -> Result<Vec<crate::storage::ArchivedFile>, StorageError> {
+        self.inner.archive(at, keep, limits).await
+    }
+
     fn encryption(&self) -> Option<EncryptionStatus> {
         Some(self.keys.status())
     }

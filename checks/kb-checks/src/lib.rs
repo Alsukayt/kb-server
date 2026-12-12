@@ -1,4 +1,4 @@
-//! The eight checks that run on a notes repository, and check 9 on sizes.
+//! The ten checks that run on a notes repository.
 //!
 //! The checks read a local folder that is a git clone of the notes. They
 //! write one line per finding (see [`report`]) and the run fails only when a
@@ -16,6 +16,7 @@ compile_error!(
 mod content;
 mod links;
 mod meta;
+mod names;
 mod notes;
 pub mod report;
 mod sizes;
@@ -28,7 +29,7 @@ use std::path::Path;
 pub use notes::{SENSITIVE_MARKER, looks_encrypted};
 pub use report::{Finding, Level, Report};
 
-/// Runs the eight checks on the notes in `root` and returns the report.
+/// Runs the ten checks on the notes in `root` and returns the report.
 pub fn run(root: &Path) -> io::Result<Report> {
     let notes = notes::Notes::load(root)?;
     let mut report = Report::default();
@@ -43,6 +44,7 @@ pub fn run(root: &Path) -> io::Result<Report> {
     content::check_encrypted_folders(&notes, &mut report);
     content::check_instructions(&notes, &mut report);
     sizes::check_sizes(root, &notes, &mut report);
+    names::check_names(&notes, &mut report);
     report.sort();
     Ok(report)
 }

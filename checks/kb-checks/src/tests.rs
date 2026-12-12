@@ -1,4 +1,4 @@
-//! Tests for the eight checks. Every fixture is a small invented notes
+//! Tests for the ten checks. Every fixture is a small invented notes
 //! folder built in a temporary folder. Fake secrets are put together from
 //! parts at test time, so no string in this file looks like a real token.
 
@@ -806,12 +806,12 @@ fn report_is_sorted_and_stable() {
 
 #[test]
 fn non_utf8_note_is_scanned_with_a_warning() {
-    let fx = Fx::new(&[("README.md", "- `projects/p/overview.md`\n")]);
-    fx.raw("projects/p/overview.md", b"caf\xe9\n");
+    let fx = Fx::new(&[("README.md", "- `notes/p/overview.md`\n")]);
+    fx.raw("notes/p/overview.md", b"caf\xe9\n");
     let all: Vec<String> = fx.report().render().lines().map(str::to_string).collect();
     assert_eq!(
         all,
-        vec![format!("6\twarn\tprojects/p/overview.md\t-\t{W_LOSSY}")]
+        vec![format!("6\twarn\tnotes/p/overview.md\t-\t{W_LOSSY}")]
     );
 }
 
@@ -1529,7 +1529,206 @@ fn empty_markers_and_keyed_folders_in_order_are_quiet_for_check_7() {
     assert_eq!(fx.lines(7), Vec::<String>::new());
 }
 
-// Version 0.2 slice B: check 9, sizes.
+// ------------------------------------------------- check 9, names and logs
+
+/// The check 9 lines, with path, line and message only.
+fn names_lines(fx: &Fx) -> Vec<String> {
+    fx.lines(9)
+}
+
+#[test]
+fn log_file_outside_the_layout_warns() {
+    let fx = Fx::new(&[
+        ("logs/runs/2026-12.md", "# runs log\n\n## Entries\n"),
+        ("logs/runs/notes.md", "# x\n"),
+        ("logs/2026-12.md", "# x\n"),
+        ("logs/runs/2026-13.md", "# x\n"),
+        ("logs/run-log/2026-12.md", "# x\n"),
+    ]);
+    let got = names_lines(&fx);
+    let warned: Vec<&str> = got.iter().map(|l| l.split('\t').nth(2).unwrap()).collect();
+    assert_eq!(
+        warned,
+        vec![
+            "logs/2026-12.md",
+            "logs/run-log/2026-12.md",
+            "logs/runs/2026-13.md",
+            "logs/runs/notes.md"
+        ],
+        "{got:?}"
+    );
+}
+
+#[test]
+fn log_file_over_the_size_limit_warns() {
+    let line = "- invented run line\n";
+    let big = format!(
+        "# runs log\n\n## Entries\n\n{}",
+        line.repeat(64 * 1024 / line.len() + 1)
+    );
+    let small = format!("# runs log\n\n## Entries\n\n{}", line.repeat(10));
+    let fx = Fx::new(&[
+        ("logs/runs/2026-11.md", &big),
+        ("logs/runs/2026-12.md", &small),
+    ]);
+    let got = names_lines(&fx);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(
+        got[0].starts_with("9\twarn\tlogs/runs/2026-11.md\t-\t"),
+        "{got:?}"
+    );
+    assert!(got[0].contains("64 KB"), "{got:?}");
+}
+
+#[test]
+fn logs_are_skipped_by_the_routing_checks() {
+    let fx = Fx::new(&[
+        ("README.md", "# Root\n"),
+        (
+            "logs/runs/2026-12.md",
+            "# runs log\n\n## Entries\n\n### 2026-12-01\n",
+        ),
+    ]);
+    assert!(fx.lines(1).is_empty(), "{:?}", fx.lines(1));
+    assert!(fx.lines(2).is_empty(), "{:?}", fx.lines(2));
+    // Dates under a log's entries are the point of a log.
+    assert!(fx.lines(9).is_empty(), "{:?}", fx.lines(9));
+}
+
+#[test]
+fn logs_are_still_checked_for_secrets_and_personal_data() {
+    let (_, secret) = fake_secrets().remove(0);
+    let fx = Fx::new(&[
+        (
+            "logs/runs/2026-11.md",
+            &format!("# runs log\n\n## Entries\n\n- {secret}\n"),
+        ),
+        (
+            "logs/runs/2026-12.md",
+            "# runs log\n\n## Entries\n\n- Call +966 50 123 4567 today\n",
+        ),
+    ]);
+    let six = fx.lines(6);
+    assert!(
+        six.iter()
+            .any(|l| l.contains("logs/runs/2026-11.md") && l.contains("\tfail\t")),
+        "{six:?}"
+    );
+    let seven = fx.lines(7);
+    assert!(
+        seven.iter().any(|l| l.contains("logs/runs/2026-12.md")),
+        "{seven:?}"
+    );
+}
+
+#[test]
+fn heading_with_a_date_warns() {
+    let fx = Fx::new(&[(
+        "notes.md",
+        "# Notes\n\n## 2026-12-01\n\n## Plan for 2026-12\n\n## Review on 3/12/2026\n\n## December 2026\n\n## Notes of 4 Dec\n\n## Pricing\n\n```\n## 2026-12-01 in code\n```\n",
+    )]);
+    let got = names_lines(&fx);
+    let lines: Vec<&str> = got.iter().map(|l| l.split('\t').nth(3).unwrap()).collect();
+    assert_eq!(lines, vec!["3", "5", "7", "9", "11"], "{got:?}");
+    assert!(
+        got.iter()
+            .all(|l| l.ends_with("heading holds a date; name the topic instead"))
+    );
+}
+
+#[test]
+fn heading_naming_a_session_warns() {
+    let fx = Fx::new(&[(
+        "notes.md",
+        "# Notes\n\n## Session with the team\n\n### Meeting notes\n\n## Yesterday\n\n## Standup: pricing\n\n## Sessions are not topics\n\n## Calls and callbacks\n\n## Pricing sync\n",
+    )]);
+    let got = names_lines(&fx);
+    let lines: Vec<&str> = got.iter().map(|l| l.split('\t').nth(3).unwrap()).collect();
+    assert_eq!(lines, vec!["3", "5", "7", "9"], "{got:?}");
+    assert!(
+        got.iter()
+            .all(|l| l.ends_with("heading names a session; name the topic instead"))
+    );
+}
+
+#[test]
+fn topic_headings_starting_with_call_sync_or_today_do_not_warn() {
+    let fx = Fx::new(&[(
+        "notes.md",
+        "# Notes\n\n## Call graph\n\n## Sync engine\n\n## Today view\n\n## Call\n\n## Sync: pricing\n",
+    )]);
+    assert!(names_lines(&fx).is_empty(), "{:?}", names_lines(&fx));
+}
+
+#[test]
+fn decision_headings_with_a_date_do_not_warn() {
+    let fx = Fx::new(&[
+        ("projects/p/overview.md", "# P\n"),
+        (
+            "projects/p/decisions.md",
+            "# P decisions\n\n## 2026-12-01 Use Rust\n\n## Storage, 3 Dec 2026\n",
+        ),
+        ("projects/p/open-threads.md", "# P threads\n"),
+    ]);
+    assert!(names_lines(&fx).is_empty(), "{:?}", names_lines(&fx));
+}
+
+#[test]
+fn decision_headings_naming_a_session_still_warn() {
+    let fx = Fx::new(&[
+        ("projects/p/overview.md", "# P\n"),
+        (
+            "projects/p/decisions.md",
+            "# P decisions\n\n## Meeting outcome\n",
+        ),
+        ("projects/p/open-threads.md", "# P threads\n"),
+        ("notes.md", "# Notes\n\n## 2026-12-01\n"),
+    ]);
+    let got = names_lines(&fx);
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert!(
+        got[0].contains("notes.md") || got[1].contains("notes.md"),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn heading_rule_skips_archive_skills_and_project_logs() {
+    let fx = Fx::new(&[
+        ("archive/old.md", "# Session 2026-01-01\n"),
+        ("skills/a/SKILL.md", "# Session 2026-01-01\n"),
+        ("projects/p/overview.md", "# P\n"),
+        ("projects/p/decisions.md", "# P decisions\n"),
+        ("projects/p/open-threads.md", "# P threads\n"),
+        ("projects/p/log/2026-12.md", "# P log\n\n## 2026-12-01\n"),
+    ]);
+    assert!(names_lines(&fx).is_empty(), "{:?}", names_lines(&fx));
+}
+
+#[test]
+fn project_folder_missing_a_file_warns() {
+    let fx = Fx::new(&[
+        ("projects/README.md", "# Projects\n"),
+        ("projects/full/overview.md", "# Full\n"),
+        ("projects/full/decisions.md", "# Full decisions\n"),
+        ("projects/full/open-threads.md", "# Full threads\n"),
+        ("projects/thin/overview.md", "# Thin\n"),
+        ("projects/archive/old/overview.md", "# Old\n"),
+    ]);
+    let got = names_lines(&fx);
+    let paths: Vec<&str> = got.iter().map(|l| l.split('\t').nth(2).unwrap()).collect();
+    assert_eq!(
+        paths,
+        vec![
+            "projects/thin/decisions.md",
+            "projects/thin/open-threads.md"
+        ],
+        "{got:?}"
+    );
+    assert!(got.iter().all(|l| l.starts_with("9\twarn\t")));
+}
+
+// Version 0.2 slice B: check 10, sizes.
 
 fn sized(bytes: usize) -> String {
     let mut s = String::from("# Big\n");
@@ -1547,8 +1746,8 @@ fn note_above_warn_limit_warns() {
         ("projects/a/ok.md", &sized(16 * 1024)),
     ]);
     assert_eq!(
-        fx.lines(9),
-        vec!["9\twarn\tprojects/a/big.md\t-\tnote is above the warn limit; split it into smaller notes".to_string()]
+        fx.lines(10),
+        vec!["10\twarn\tprojects/a/big.md\t-\tnote is above the warn limit; split it into smaller notes".to_string()]
     );
     assert!(!fx.report().has_failures());
 }
@@ -1560,21 +1759,21 @@ fn archived_and_crlf_notes_are_measured_as_stored() {
         ("archive/big.md", &sized(40 * 1024)),
         ("projects/a/crlf.md", &crlf),
     ]);
-    assert!(fx.lines(9).is_empty(), "{:?}", fx.lines(9));
+    assert!(fx.lines(10).is_empty(), "{:?}", fx.lines(10));
 }
 
 #[test]
 fn root_router_above_limit_fails() {
     let fx = Fx::new(&[("README.md", &sized(8 * 1024 + 1))]);
-    let l = fx.lines(9);
+    let l = fx.lines(10);
     assert_eq!(l.len(), 1, "{l:?}");
     assert!(
-        l[0].starts_with("9\tfail\tREADME.md\t-\troot router"),
+        l[0].starts_with("10\tfail\tREADME.md\t-\troot router"),
         "{l:?}"
     );
     assert!(fx.report().has_failures());
     let fx = Fx::new(&[("README.md", &sized(8 * 1024))]);
-    assert!(fx.lines(9).is_empty());
+    assert!(fx.lines(10).is_empty());
 }
 
 #[test]
@@ -1584,7 +1783,7 @@ fn area_router_above_limit_fails() {
         ("users/sample-user/README.md", &sized(16 * 1024 + 1)),
         ("users/other/README.md", &sized(16 * 1024)),
     ]);
-    let l = fx.lines(9);
+    let l = fx.lines(10);
     assert_eq!(l.len(), 2, "{l:?}");
     assert!(
         l.iter()
@@ -1603,7 +1802,7 @@ fn limits_file_sets_the_limits() {
         ("projects/README.md", &sized(61)),
         ("projects/a/n.md", &sized(101)),
     ]);
-    let l = fx.lines(9);
+    let l = fx.lines(10);
     assert_eq!(l.len(), 3, "{l:?}");
     assert_eq!(
         l.iter().filter(|x| x.contains("\tfail\t")).count(),
@@ -1615,9 +1814,9 @@ fn limits_file_sets_the_limits() {
 #[test]
 fn malformed_limits_file_fails() {
     let fx = Fx::new(&[(LIMITS, "version = 1\nnote_max_bytes = lots\n")]);
-    let l = fx.lines(9);
+    let l = fx.lines(10);
     assert_eq!(l.len(), 1, "{l:?}");
-    assert!(l[0].starts_with("9\tfail\t.kb/limits.toml\t-\t"), "{l:?}");
+    assert!(l[0].starts_with("10\tfail\t.kb/limits.toml\t-\t"), "{l:?}");
     assert!(!l[0].contains("lots"), "{l:?}");
     assert!(fx.report().has_failures());
 }
@@ -1626,18 +1825,18 @@ fn malformed_limits_file_fails() {
 fn limits_file_with_crlf_is_read() {
     let text = "version = 1\r\nnote_warn_bytes = 100\r\nnote_max_bytes = 200\r\nroot_router_max_bytes = 8192\r\narea_router_max_bytes = 16384\r\n";
     let fx = Fx::new(&[(LIMITS, text), ("projects/a/n.md", &sized(101))]);
-    let l = fx.lines(9);
+    let l = fx.lines(10);
     assert_eq!(l.len(), 1, "{l:?}");
     assert!(l[0].contains("\twarn\tprojects/a/n.md"), "{l:?}");
 }
 
 // Version 0.2 slice B review: the limits file is read fail closed.
 
-/// The one check 9 line on the limits file, which must be a fail.
+/// The one check 10 line on the limits file, which must be a fail.
 fn limits_fail_line(fx: &Fx) {
-    let l = fx.lines(9);
+    let l = fx.lines(10);
     assert_eq!(l.len(), 1, "{l:?}");
-    assert!(l[0].starts_with("9\tfail\t.kb/limits.toml\t-\t"), "{l:?}");
+    assert!(l[0].starts_with("10\tfail\t.kb/limits.toml\t-\t"), "{l:?}");
     assert!(fx.report().has_failures());
 }
 
@@ -1738,7 +1937,7 @@ fn limits_file_with_mixed_line_endings_fails() {
         (LIMITS, &text.replace('\n', "\r\n")),
         ("projects/a/n.md", &sized(101)),
     ]);
-    let l = fx.lines(9);
+    let l = fx.lines(10);
     assert_eq!(l.len(), 1, "{l:?}");
     assert!(l[0].contains("\twarn\tprojects/a/n.md"), "{l:?}");
 }

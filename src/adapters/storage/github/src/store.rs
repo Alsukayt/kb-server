@@ -56,9 +56,10 @@
 //! not log.
 
 use crate::base64;
-use crate::transport::{Method, Request, Response, Transport};
+use crate::transport::{DOWNLOAD_BASE, Download, Method, Request, Response, Transport};
 use kb_core::{
-    BlobSha, Change, CommitId, Entry, EntryKind, FileAtCommit, Secret, Storage, StorageError,
+    ArchiveLimits, ArchivedFile, BlobSha, Change, CommitId, Entry, EntryKind, FileAtCommit, Secret,
+    Storage, StorageError,
 };
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -202,6 +203,7 @@ enum Step {
     ReadCommit,
     ReadTree,
     ReadBlob,
+    ReadArchive,
     CreateTree,
     CreateCommit,
     UpdateRef,
@@ -239,7 +241,10 @@ fn rate_limited(r: &Response) -> bool {
 /// never read.
 fn status_error(step: Step, r: &Response) -> StorageError {
     let s = r.status;
-    let reading = matches!(step, Step::ReadCommit | Step::ReadTree | Step::ReadBlob);
+    let reading = matches!(
+        step,
+        Step::ReadCommit | Step::ReadTree | Step::ReadBlob | Step::ReadArchive
+    );
     match s {
         401 => adapter("GitHub refused the repository credential", Some(s)),
         403 | 429 if rate_limited(r) => adapter("the GitHub rate limit was reached", Some(s)),
@@ -432,15 +437,9 @@ impl<T: Transport> GitHubStore<T> {
         format!("/repos/{}/{}/{rest}", self.owner, self.repo)
     }
 
-    /// Sends one request and returns its JSON body on a 2xx answer.
-    async fn call(
-        &self,
-        step: Step,
-        method: Method,
-        path: String,
-        body: Option<Value>,
-    ) -> Result<(u16, Value), StorageError> {
-        let mut headers = vec![
+    /// The headers of every API request: the token among them.
+    fn api_headers(&self) -> Vec<(String, String)> {
+        vec![
             (
                 "Authorization".to_owned(),
                 format!("Bearer {}", self.token.expose()),
@@ -451,7 +450,18 @@ impl<T: Transport> GitHubStore<T> {
             ),
             ("X-GitHub-Api-Version".to_owned(), API_VERSION.to_owned()),
             ("User-Agent".to_owned(), USER_AGENT.to_owned()),
-        ];
+        ]
+    }
+
+    /// Sends one request and returns its JSON body on a 2xx answer.
+    async fn call(
+        &self,
+        step: Step,
+        method: Method,
+        path: String,
+        body: Option<Value>,
+    ) -> Result<(u16, Value), StorageError> {
+        let mut headers = self.api_headers();
         if body.is_some() {
             headers.push(("Content-Type".to_owned(), "application/json".to_owned()));
         }
@@ -819,6 +829,73 @@ impl<T: Transport> Storage for GitHubStore<T> {
             .collect();
         out.sort();
         Ok(out)
+    }
+
+    /// Two requests. `GET tarball/<sha>` with the token, redirect manual:
+    /// GitHub answers 302 with a temporary link on its download host. The
+    /// link is fetched WITHOUT the token (it grants access by itself), and
+    /// only when it starts with [`DOWNLOAD_BASE`]. The body is a gzip tar,
+    /// unpacked in [`crate::archive`] within `limits`.
+    async fn archive(
+        &self,
+        at: &CommitId,
+        keep: &dyn Fn(&str) -> bool,
+        limits: &ArchiveLimits,
+    ) -> Result<Vec<ArchivedFile>, StorageError> {
+        if !is_sha(at.as_str()) {
+            return Err(StorageError::NotFound);
+        }
+        let request = Request {
+            method: Method::Get,
+            path: self.repo_path(&format!("tarball/{}", at.as_str())),
+            headers: self.api_headers(),
+            body: None,
+        };
+        let r = self
+            .transport
+            .send(request)
+            .await
+            .map_err(|_| adapter("the request to GitHub did not complete", None))?;
+        if !matches!(r.status, 301 | 302 | 303 | 307 | 308) {
+            if (200..300).contains(&r.status) {
+                return Err(adapter("GitHub sent no archive link", Some(r.status)));
+            }
+            return Err(status_error(Step::ReadArchive, &r));
+        }
+        let link = r.header("location").unwrap_or("");
+        let on_host = link.starts_with(DOWNLOAD_BASE)
+            && !link.chars().any(|c| c.is_control() || c.is_whitespace());
+        if !on_host && !cfg!(feature = "break_github_archive_host") {
+            return Err(adapter(
+                "GitHub sent an archive link off its download host",
+                Some(r.status),
+            ));
+        }
+        let mut headers = vec![("User-Agent".to_owned(), USER_AGENT.to_owned())];
+        if cfg!(feature = "break_github_archive_token") {
+            headers = self.api_headers();
+        }
+        let got = self
+            .transport
+            .download(Download {
+                url: link.to_owned(),
+                headers,
+                max_bytes: limits.max_packed_bytes,
+            })
+            .await
+            .map_err(|_| adapter("the archive download did not complete", None))?;
+        if got.over_cap {
+            return Err(StorageError::OverBudget);
+        }
+        if got.status != 200 {
+            return Err(adapter("the archive download failed", Some(got.status)));
+        }
+        let packed_ok = got.body.len() as u64 <= limits.max_packed_bytes
+            || cfg!(feature = "break_github_archive_packed");
+        if !packed_ok {
+            return Err(StorageError::OverBudget);
+        }
+        crate::archive::unpack(&got.body, keep, limits)
     }
 
     async fn commit(

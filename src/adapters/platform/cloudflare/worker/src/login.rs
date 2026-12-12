@@ -2,7 +2,7 @@
 //! request with its consent page, GitHub sign in, the token and revocation
 //! endpoints, and the revoke command.
 
-use crate::fetch::{CimdFetcher, GitHubTransport, Outbound, send};
+use crate::fetch::{Cap, CimdFetcher, GitHubTransport, Outbound, send};
 use crate::store::{DoCaller, storage};
 use crate::{html, json, oauth_error, page, redirect};
 use chrono::{Duration, Utc};
@@ -265,7 +265,7 @@ async fn github_user(s: &Settings, code: &str) -> Option<github::GitHubUser> {
         ],
         body: Some(form),
         timeout_ms: GITHUB_FETCH_TIMEOUT_MS,
-        capped: false,
+        cap: Cap::None,
         follow_redirects: false,
     })
     .await
@@ -285,7 +285,7 @@ async fn github_user(s: &Settings, code: &str) -> Option<github::GitHubUser> {
         ],
         body: None,
         timeout_ms: GITHUB_FETCH_TIMEOUT_MS,
-        capped: false,
+        cap: Cap::None,
         follow_redirects: false,
     })
     .await
@@ -296,8 +296,9 @@ async fn github_user(s: &Settings, code: &str) -> Option<github::GitHubUser> {
 /// The notes store for one request.
 pub(crate) fn notes(s: &Settings) -> Option<GitHubStore<GitHubTransport>> {
     let base = github::api_base(s).to_owned();
+    let download_map = github::download_map(s);
     let store = GitHubStore::new(
-        GitHubTransport { base },
+        GitHubTransport { base, download_map },
         &s.notes_owner,
         &s.notes_repo,
         &s.notes_branch,

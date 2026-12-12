@@ -1,4 +1,4 @@
-//! Check 9: sizes of notes and routers.
+//! Check 10: sizes of notes and routers.
 //!
 //! The limits come from `.kb/limits.toml` (the same file and parser the
 //! server uses, kb_core::limits). A missing file gives the defaults. A
@@ -19,7 +19,7 @@ use kb_core::limits::{self, Kind, Limits};
 use crate::notes::{Notes, skipped_as_archive};
 use crate::report::{Level, Report};
 
-pub const CHECK: u8 = 9;
+pub const CHECK: u8 = 10;
 pub const F_LIMITS: &str =
     "the settings file is not valid; the server refuses writes until it is fixed";
 pub const W_NOTE: &str = "note is above the warn limit; split it into smaller notes";

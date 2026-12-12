@@ -16,7 +16,8 @@
 //! GitHub adapter. Reads and listings compare paths byte for byte.
 
 use crate::storage::{
-    BlobSha, Change, CommitId, Entry, EntryKind, FileAtCommit, Storage, StorageError,
+    ArchiveLimits, ArchivedFile, BlobSha, Change, CommitId, Entry, EntryKind, FileAtCommit,
+    Storage, StorageError,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -253,6 +254,39 @@ impl Storage for MemoryStore {
             .into_iter()
             .map(|(name, kind)| Entry { name, kind })
             .collect())
+    }
+
+    /// The files of the commit's tree, as one archive. Packed and unpacked
+    /// sizes are both the sum of every file's length; links are left out.
+    async fn archive(
+        &self,
+        at: &CommitId,
+        keep: &dyn Fn(&str) -> bool,
+        limits: &ArchiveLimits,
+    ) -> Result<Vec<ArchivedFile>, StorageError> {
+        let state = self.state.borrow();
+        let commit = state.commits.get(at).ok_or(StorageError::NotFound)?;
+        let total: u64 = commit.tree.values().map(|c| c.len() as u64).sum();
+        let checked = !cfg!(feature = "break_memory_archive_limits");
+        if checked && (total > limits.max_packed_bytes || total > limits.max_unpacked_bytes) {
+            return Err(StorageError::OverBudget);
+        }
+        let mut out = Vec::new();
+        let mut kept = 0u64;
+        for (path, content) in &commit.tree {
+            if !keep(path) {
+                continue;
+            }
+            kept += content.len() as u64;
+            if checked && (kept > limits.max_kept_bytes || out.len() >= limits.max_kept_files) {
+                return Err(StorageError::OverBudget);
+            }
+            out.push(ArchivedFile {
+                path: path.clone(),
+                content: content.as_bytes().to_vec(),
+            });
+        }
+        Ok(out)
     }
 
     async fn commit(

@@ -12,7 +12,8 @@ use futures::future::{Either, select};
 use kb_platform_cloudflare::cimd::{self, DocumentBody};
 use kb_platform_cloudflare::limits::{CIMD_FETCH_TIMEOUT_MS, GITHUB_FETCH_TIMEOUT_MS};
 use kb_storage_github::{
-    Method as GMethod, Request as GRequest, Response as GResponse, Transport, TransportError,
+    CappedBody, DOWNLOAD_BASE, Download, Downloaded, Method as GMethod, Request as GRequest,
+    Response as GResponse, Transport, TransportError, download_headers,
 };
 use oauth_provider::Documents;
 use oauth_provider::clients::parse_document;
@@ -48,22 +49,53 @@ pub struct Outbound<'a> {
     pub headers: Vec<(&'a str, String)>,
     pub body: Option<String>,
     pub timeout_ms: u32,
-    /// Stop reading the body past this many bytes (the metadata document cap).
-    pub capped: bool,
+    /// How much of the body to read.
+    pub cap: Cap,
     pub follow_redirects: bool,
 }
 
-async fn read_body(resp: &mut worker::Response, capped: bool) -> Result<Vec<u8>, FetchError> {
-    if !capped {
-        return resp.bytes().await.map_err(|_| FetchError::Network);
+/// How much of a body [`send`] reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cap {
+    /// All of it (GitHub API answers, bounded by the adapter's own checks).
+    None,
+    /// The metadata document cap.
+    Document,
+    /// At most this many bytes: refused early on a larger Content-Length,
+    /// and the stream stops at the cap.
+    Bytes(u64),
+}
+
+async fn read_body(
+    resp: &mut worker::Response,
+    headers: &[(String, String)],
+    cap: Cap,
+) -> Result<Vec<u8>, FetchError> {
+    match cap {
+        Cap::None => resp.bytes().await.map_err(|_| FetchError::Network),
+        Cap::Document => {
+            let mut stream = resp.stream().map_err(|_| FetchError::Network)?;
+            let mut body = DocumentBody::default();
+            while let Some(chunk) = stream.next().await {
+                let chunk = chunk.map_err(|_| FetchError::Network)?;
+                body.push(&chunk).map_err(|_| FetchError::TooLarge)?;
+            }
+            Ok(body.into_bytes())
+        }
+        Cap::Bytes(max) => {
+            let length = headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+                .map(|(_, v)| v.as_str());
+            let mut body = CappedBody::new(max, length).map_err(|_| FetchError::TooLarge)?;
+            let mut stream = resp.stream().map_err(|_| FetchError::Network)?;
+            while let Some(chunk) = stream.next().await {
+                let chunk = chunk.map_err(|_| FetchError::Network)?;
+                body.push(&chunk).map_err(|_| FetchError::TooLarge)?;
+            }
+            Ok(body.into_bytes())
+        }
     }
-    let mut stream = resp.stream().map_err(|_| FetchError::Network)?;
-    let mut body = DocumentBody::default();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|_| FetchError::Network)?;
-        body.push(&chunk).map_err(|_| FetchError::TooLarge)?;
-    }
-    Ok(body.into_bytes())
 }
 
 /// Sends one request and reads its answer, within the timeout.
@@ -88,7 +120,7 @@ pub async fn send(o: Outbound<'_>) -> Result<Fetched, FetchError> {
     let req = Request::new_with_init(o.url, &init).map_err(|_| FetchError::Network)?;
     let controller = AbortController::default();
     let signal = controller.signal();
-    let capped = o.capped;
+    let cap = o.cap;
     let work = async move {
         let mut resp = Fetch::Request(req)
             .send_with_signal(&signal)
@@ -96,7 +128,7 @@ pub async fn send(o: Outbound<'_>) -> Result<Fetched, FetchError> {
             .map_err(|_| FetchError::Network)?;
         let status = resp.status_code();
         let headers: Vec<(String, String)> = resp.headers().entries().collect();
-        let body = read_body(&mut resp, capped).await?;
+        let body = read_body(&mut resp, &headers, cap).await?;
         Ok(Fetched {
             status,
             headers,
@@ -118,6 +150,9 @@ pub async fn send(o: Outbound<'_>) -> Result<Fetched, FetchError> {
 pub struct GitHubTransport {
     /// https://api.github.com, or the local simulator.
     pub base: String,
+    /// What GitHub's download host maps to: set on a local run only
+    /// (`kb_platform_cloudflare::github::download_map`).
+    pub download_map: Option<String>,
 }
 
 impl Transport for GitHubTransport {
@@ -139,7 +174,7 @@ impl Transport for GitHubTransport {
             headers,
             body: r.body.clone(),
             timeout_ms: GITHUB_FETCH_TIMEOUT_MS,
-            capped: false,
+            cap: Cap::None,
             follow_redirects: false,
         })
         .await
@@ -150,6 +185,45 @@ impl Transport for GitHubTransport {
             headers: got.headers,
             body,
         })
+    }
+
+    /// The second request of an archive read: the link GitHub's redirect
+    /// gave, fetched without the Authorization header (dropped here even
+    /// if a caller set it) and without following a redirect. The body is
+    /// read within `max_bytes`: a larger Content-Length is refused before
+    /// reading, and the stream stops at the cap. On a local run only, the
+    /// download host maps to the simulator.
+    async fn download(&self, d: Download) -> Result<Downloaded, TransportError> {
+        let url = match &self.download_map {
+            Some(to) => d.url.replacen(DOWNLOAD_BASE, to, 1),
+            None => d.url.clone(),
+        };
+        let kept = download_headers(&d.headers);
+        let headers: Vec<(&str, String)> =
+            kept.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+        let got = send(Outbound {
+            url: &url,
+            method: Method::Get,
+            headers,
+            body: None,
+            timeout_ms: GITHUB_FETCH_TIMEOUT_MS,
+            cap: Cap::Bytes(d.max_bytes),
+            follow_redirects: false,
+        })
+        .await;
+        match got {
+            Ok(got) => Ok(Downloaded {
+                status: got.status,
+                body: got.body,
+                over_cap: false,
+            }),
+            Err(FetchError::TooLarge) => Ok(Downloaded {
+                status: 200,
+                body: Vec::new(),
+                over_cap: true,
+            }),
+            Err(_) => Err(TransportError),
+        }
     }
 }
 
@@ -174,7 +248,7 @@ async fn fetch_document(url: &str, target: &str) -> Result<Vec<u8>, String> {
         headers: vec![("Accept", "application/json".to_owned())],
         body: None,
         timeout_ms,
-        capped: true,
+        cap: Cap::Document,
         follow_redirects: cfg!(feature = "break_cimd_redirect"),
     })
     .await

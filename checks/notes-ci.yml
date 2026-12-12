@@ -1,5 +1,5 @@
 # Copy this file into a notes repository as .github/workflows/notes-checks.yml.
-# It runs the eight checks on every push and on demand. The run fails only
+# It runs the ten checks on every push and on demand. The run fails only
 # when a check that fails the push has a finding (a missing router path, or a
 # secret). Warnings are printed in the log and kept in the report file.
 #
@@ -37,5 +37,5 @@ jobs:
           TEMPLATE_REVISION: 0000000000000000000000000000000000000000
         run: cargo +1.100.1 install --locked --git "$TEMPLATE_REPOSITORY" --rev "$TEMPLATE_REVISION" kb-checks
       # The report is printed in the log by this step, and kept in the file.
-      - name: Run the eight checks
+      - name: Run the ten checks
         run: kb-checks . --report notes-checks-report.txt

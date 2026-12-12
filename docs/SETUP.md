@@ -530,6 +530,17 @@ Leave `DYNAMIC_REGISTRATION` empty. Leave `[observability]` as it is
 (`enabled = false`, see step 13). Keep this edited `wrangler.toml`: step 17
 never overwrites it.
 
+`KB_FIND_PLAN` chooses how the search tool `kb_find` reads an area. Leave
+it unset, or set `KB_FIND_PLAN = "free"`, on Cloudflare's free plan: the
+server then reads a small area note by note and refuses an area that needs
+more than 22 reads, pointing to the router, `kb_outline` and `kb_read` by
+section. Set `KB_FIND_PLAN = "paid"` only after you moved the account to
+the Workers Paid plan yourself: the server then reads the whole commit as
+one archive (two requests to GitHub) and searches areas of any size within
+its limits (16 MiB packed, 64 MiB unpacked). On the free plan the archive
+would pass the CPU limit, so `paid` there makes searches fail. Any other
+value stops the server with an error that names the setting.
+
 ### Before the secrets: clipboard history
 
 The secrets below pass through the clipboard. A clipboard history or a
@@ -1045,14 +1056,16 @@ quoted one.
 The free plan allows 50 outbound requests per invocation (limits page above).
 The server keeps each tool call under two thirds of that, 33. Measured cold,
 with GitHub simulated: `kb_status` 2, `kb_router` 13, `kb_read` 12,
-`kb_append` 23, `kb_edit` 23, `kb_write` 22, `kb_move` 23. The sign in
+`kb_append` 23, `kb_edit` 23, `kb_write` 22, `kb_move` 23, `kb_find` 13 on a
+small area (22 on an own area of a few folders; on the paid plan 11 to 12,
+the archive being 2 of them). The sign in
 callback adds 2 requests to GitHub and 5 for the identity map. A deep folder
 tree costs more reads. A Worker size limit of 64 MiB applies to the free
 plan, and the built Worker is well inside it.
 
 ## 14. The checks on the notes repository
 
-Eight checks look after the notes. They run in CI on every push, and you can
+Ten checks look after the notes. They run in CI on every push, and you can
 run them by hand.
 
 | Check | Fails the push? | What it looks for |
@@ -1065,6 +1078,8 @@ run them by hand.
 | 6 | Yes | No secrets (tokens, keys, passwords) in notes |
 | 7 | Warns | No phone, identity or bank numbers outside folders marked sensitive |
 | 8 | Warns | No text aimed at instructing the assistant inside notes |
+| 9 | Warns | Log files follow the layout under `logs/`, and names follow the conventions |
+| 10 | Yes for a router or `.kb/limits.toml`, warns for a note | Sizes of notes and routers, with the limits in `.kb/limits.toml` |
 
 Details are in `checks/README.md`.
 

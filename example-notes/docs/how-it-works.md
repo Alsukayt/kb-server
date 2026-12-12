@@ -42,7 +42,7 @@ success.
 
 ## Checks
 
-kb-checks runs eight checks on this folder. It reports no failure and no
+kb-checks runs ten checks on this folder. It reports no failure and no
 warning on the example. To run them on every push, copy the file
 checks/notes-ci.yml of the template repository into your notes repository as
 .github/workflows/notes-checks.yml, and set the two values it names. The

@@ -1,6 +1,6 @@
 //! `kb-checks <folder> [--report <file>]`
 //!
-//! Runs the eight checks on a folder that is a git clone of a notes
+//! Runs the ten checks on a folder that is a git clone of a notes
 //! repository. The report goes to standard output and, with `--report`, to
 //! the file as well. A summary goes to standard error. Exit code 0 when no
 //! check that fails the push has a finding, 1 when one has, 2 on a usage or

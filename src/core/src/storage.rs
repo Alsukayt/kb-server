@@ -185,6 +185,9 @@ pub enum StorageError {
         /// A status code from the provider, when there is one.
         status: Option<u16>,
     },
+    /// A read would pass a size or work limit the caller set, such as the
+    /// archive limits of [`Storage::archive`]. Nothing partial is returned.
+    OverBudget,
     /// An encrypted read or write was refused
     /// ([`EncryptingStore`](crate::encrypted::EncryptingStore)). Nothing
     /// was committed.
@@ -204,12 +207,54 @@ impl fmt::Display for StorageError {
                 status: Some(s),
             } => write!(f, "storage failed: {what} (status {s})"),
             StorageError::Adapter { what, status: None } => write!(f, "storage failed: {what}"),
+            StorageError::OverBudget => f.write_str("the read passed its size or work limit"),
             StorageError::Encryption(e) => write!(f, "{e}"),
         }
     }
 }
 
 impl std::error::Error for StorageError {}
+
+/// The limits of one archive read ([`Storage::archive`]). They stand in
+/// for a CPU budget: on Workers the clock does not move while code runs,
+/// so the work is bounded by bytes, checked as it goes, before the
+/// platform would end the request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArchiveLimits {
+    /// The most bytes of the packed archive, as it comes over the wire.
+    pub max_packed_bytes: u64,
+    /// The most bytes unpacked, every entry counted, kept or not.
+    pub max_unpacked_bytes: u64,
+    /// The most bytes of the files kept.
+    pub max_kept_bytes: u64,
+    /// The most files kept.
+    pub max_kept_files: usize,
+}
+
+/// One regular file of an archive. Its `Debug` output shows the path and
+/// the length, never the content.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ArchivedFile {
+    /// Path from the repository root, no leading slash.
+    pub path: String,
+    /// The bytes as stored. An encrypted file comes as its ciphertext.
+    pub content: Vec<u8>,
+}
+
+impl fmt::Debug for ArchivedFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut d = f.debug_struct("ArchivedFile");
+        d.field("path", &self.path)
+            .field("bytes", &self.content.len());
+        if cfg!(feature = "break_debug_redaction") {
+            d.field("content", &String::from_utf8_lossy(&self.content));
+        }
+        d.finish()
+    }
+}
+
+/// The adapter error of a store that has no archive read.
+pub const NO_ARCHIVE: &str = "this storage cannot read an archive";
 
 /// The interface between the core and a storage provider.
 ///
@@ -284,6 +329,27 @@ pub trait Storage {
         changes: &[Change],
         message: &str,
     ) -> Result<CommitId, StorageError>;
+
+    /// Every regular file at a commit whose path `keep` accepts, read as
+    /// one archive, sorted by path. Links and submodules are never
+    /// returned. Paths compare byte for byte, as in `read`. `NotFound` when
+    /// the commit does not exist. Passing any of `limits` is `OverBudget`,
+    /// and then nothing is returned, never a part of the files.
+    ///
+    /// The default has no archive and answers an adapter error
+    /// ([`NO_ARCHIVE`]); kb_find then refuses its archive plan.
+    async fn archive(
+        &self,
+        at: &CommitId,
+        keep: &dyn Fn(&str) -> bool,
+        limits: &ArchiveLimits,
+    ) -> Result<Vec<ArchivedFile>, StorageError> {
+        let _ = (at, keep, limits);
+        Err(StorageError::Adapter {
+            what: NO_ARCHIVE,
+            status: None,
+        })
+    }
 
     /// Whether this store encrypts, for kb_status. `None` for a store that
     /// is not an [`EncryptingStore`](crate::encrypted::EncryptingStore).
