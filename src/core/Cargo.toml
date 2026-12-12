@@ -196,6 +196,7 @@ break_edit_size = ["guard-removal"]
 break_replace_size = ["guard-removal"]
 break_write_size = ["guard-removal"]
 break_move_size = ["guard-removal"]
+break_move_router_only = ["guard-removal"]
 
 [dependencies]
 # Git blob sha1, so blob shas match what git and GitHub report. No
