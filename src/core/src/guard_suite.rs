@@ -145,6 +145,7 @@ macro_rules! guard_suite {
             log_append_refuses_a_heading_in_text,
             log_append_targets_only_the_entries_heading,
             log_edit_is_refused,
+            log_replace_section_is_refused,
             log_write_is_refused,
             log_move_out_is_refused,
             log_move_in_is_refused,
@@ -2382,6 +2383,22 @@ pub async fn log_edit_is_refused<S: Storage>(store: S) {
     let sha = sha_at_head(&s, RUN_LOG).await;
     let before = head(&s).await;
     let got = writes::edit(&s, &context(), edit_req(RUN_LOG, &sha, "- one", "- two")).await;
+    refused(got, &WriteError::LogAppendOnly);
+    assert_eq!(head(&s).await, before);
+}
+
+/// Replace section refuses a log file, even with the right sha.
+pub async fn log_replace_section_is_refused<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    seed(&s, &[(RUN_LOG, "# runs log\n\n## Entries\n\n- one\n")]).await;
+    let sha = sha_at_head(&s, RUN_LOG).await;
+    let before = head(&s).await;
+    let got = writes::replace_section(
+        &s,
+        &context(),
+        replace_req(RUN_LOG, "## Entries", "- two", &sha),
+    )
+    .await;
     refused(got, &WriteError::LogAppendOnly);
     assert_eq!(head(&s).await, before);
 }
