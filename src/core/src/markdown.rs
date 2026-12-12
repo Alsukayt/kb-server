@@ -113,6 +113,66 @@ pub(crate) fn headings(lines: &[&str]) -> Vec<Heading> {
     out
 }
 
+/// The lines of a file: split on `\n`, without the empty piece after a
+/// final newline.
+pub(crate) fn lines_of(content: &str) -> Vec<&str> {
+    content
+        .strip_suffix('\n')
+        .unwrap_or(content)
+        .split('\n')
+        .collect()
+}
+
+/// The title of a heading line: the line without its `#` run and the
+/// spaces around it. `## Now` gives `Now`.
+pub(crate) fn title(heading: &str) -> &str {
+    heading.trim().trim_start_matches('#').trim()
+}
+
+/// The line after the last line of the section that `h` opens: the next
+/// heading of the same or a higher level, or the end of the file.
+pub(crate) fn section_end(headings: &[Heading], h: &Heading, line_count: usize) -> usize {
+    headings
+        .iter()
+        .find(|n| n.line > h.line && n.level <= h.level)
+        .map_or(line_count, |n| n.line)
+}
+
+/// The byte offset where each line starts in `content`, plus one more entry
+/// for the end of the content. `lines` comes from [`lines_of`].
+pub(crate) fn line_starts(content: &str, lines: &[&str]) -> Vec<usize> {
+    let mut out = Vec::with_capacity(lines.len() + 1);
+    let mut at = 0;
+    for l in lines {
+        out.push(at);
+        at += l.len() + 1;
+    }
+    out.push(at.min(content.len()));
+    out
+}
+
+/// The result of looking for one heading line.
+pub(crate) enum Found<'h> {
+    /// No heading matches.
+    Missing,
+    /// Exactly one heading matches.
+    One(&'h Heading),
+    /// The heading appears this many times; the first is given.
+    Repeated(usize, &'h Heading),
+}
+
+/// Looks for the heading whose whole line, trimmed, equals `wanted`
+/// trimmed, as kb_append matches it.
+pub(crate) fn find<'h>(headings: &'h [Heading], wanted: &str) -> Found<'h> {
+    let wanted = wanted.trim();
+    let all: Vec<&Heading> = headings.iter().filter(|h| h.text == wanted).collect();
+    match all.as_slice() {
+        [] => Found::Missing,
+        [one] => Found::One(one),
+        many => Found::Repeated(many.len(), many[0]),
+    }
+}
+
 /// The level of a setext underline: 1 for a run of `=`, 2 for a run of `-`,
 /// with up to three spaces before it and spaces after it.
 fn underline_level(line: &str) -> Option<usize> {
