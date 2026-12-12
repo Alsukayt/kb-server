@@ -43,11 +43,18 @@ break_encrypted_format = ["guard-removal"]
 break_check_sealed_without_key = ["guard-removal"]
 break_check_plain_in_encrypted = ["guard-removal"]
 break_check_marker_name = ["guard-removal"]
+# Version 0.2 slice B: sizes.
+break_check_limits_file = ["guard-removal"]
+break_check_note_size = ["guard-removal"]
+break_check_root_router_size = ["guard-removal"]
+break_check_area_router_size = ["guard-removal"]
 
 [dependencies]
 # Pattern matching for the secret, personal data and instruction checks.
 # Plain Rust, no network code.
 regex = "1.13"
+# The size limits and their parser, shared with the server.
+kb-core = { workspace = true }
 
 [lints]
 workspace = true

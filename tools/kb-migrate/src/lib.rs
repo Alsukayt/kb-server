@@ -1,4 +1,5 @@
-//! The migration script of the template: schema version 0 to version 1.
+//! The migration script of the template: schema version 0 to version 1,
+//! and version 1 to version 2 (the size limits file, see [`run_limits`]).
 //!
 //! Version 0 is a flat base: the person's own files sit at the root and the
 //! base has no `.kb/` folder. Version 1 has one folder per person under
@@ -704,4 +705,111 @@ fn day_text(days: i64) -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
     format!("{y:04}-{m:02}-{d:02}")
+}
+
+// Schema version 1 to version 2: the size limits file.
+
+/// The size limits file, relative to the root of the notes.
+pub const LIMITS_PATH: &str = kb_core::limits::LIMITS_PATH;
+
+/// The schema version the second migration moves to.
+pub const LIMITS_SCHEMA_VERSION: u32 = 2;
+
+/// The schema version of a base: 0 when the schema file is missing.
+pub fn schema_version(folder: &Path) -> Result<u32, Refusal> {
+    match fs::read_to_string(folder.join(SCHEMA_PATH)) {
+        Ok(text) => parse_schema(&text).ok_or(Refusal::SchemaUnreadable),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Checks every refusal of the migration from version 1 to 2 and lists
+/// what would change. Touches nothing. The migration adds
+/// `.kb/limits.toml` with the default limits, then sets the schema
+/// version to 2. Nothing else changes.
+pub fn plan_limits(folder: &Path) -> Result<Vec<Action>, Refusal> {
+    if !folder.is_dir() {
+        return Err(Refusal::NotAFolder);
+    }
+    if inside_other_repository(folder) && !cfg!(feature = "break_migrate_nested") {
+        return Err(Refusal::NestedRepo);
+    }
+    let v = schema_version(folder)?;
+    if v != SCHEMA_VERSION && !cfg!(feature = "break_migrate2_version") {
+        return Err(if v > SCHEMA_VERSION {
+            Refusal::AlreadyCurrent(v)
+        } else {
+            Refusal::SchemaUnreadable
+        });
+    }
+    if is_link(&folder.join(".kb")) && !cfg!(feature = "break_migrate_link") {
+        return Err(Refusal::WrongKind(".kb".to_owned()));
+    }
+    if exists(&folder.join(LIMITS_PATH)) && !cfg!(feature = "break_migrate2_target_exists") {
+        return Err(Refusal::TargetExists(LIMITS_PATH.to_owned()));
+    }
+    if is_clone(folder) && !cfg!(feature = "break_migrate2_dirty") {
+        let status = git(folder, &["status", "--porcelain"])?;
+        if !status.trim().is_empty() {
+            return Err(Refusal::Dirty);
+        }
+    }
+    Ok(vec![
+        Action::Create {
+            path: LIMITS_PATH.to_owned(),
+        },
+        Action::Create {
+            path: SCHEMA_PATH.to_owned(),
+        },
+    ])
+}
+
+/// Plans, and unless this is a dry run, runs the migration from version 1
+/// to 2. A failure undoes what was done. Never commits.
+pub fn run_limits(folder: &Path, dry_run: bool) -> Result<Vec<Action>, Refusal> {
+    let actions = plan_limits(folder)?;
+    if dry_run && !cfg!(feature = "break_migrate_dry_run") {
+        return Ok(actions);
+    }
+    let old_schema = fs::read(folder.join(SCHEMA_PATH))?;
+    let limits = folder.join(LIMITS_PATH);
+    let steps = || -> io::Result<()> {
+        seam::step()?;
+        fs::write(&limits, kb_core::limits::default_text())?;
+        seam::step()?;
+        // The schema file goes last: a run that stops early still reads as
+        // version 1.
+        fs::write(
+            folder.join(SCHEMA_PATH),
+            format!("version = {LIMITS_SCHEMA_VERSION}\n"),
+        )
+    };
+    let Err(cause) = steps() else {
+        return Ok(actions);
+    };
+    let cause = cause.to_string();
+    let undo = || -> io::Result<()> {
+        seam::undo_step()?;
+        fs::write(folder.join(SCHEMA_PATH), &old_schema)?;
+        match fs::remove_file(&limits) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    };
+    match undo() {
+        Ok(()) => Err(Refusal::ApplyFailed {
+            cause,
+            undone: true,
+            restore: Vec::new(),
+        }),
+        Err(why) => Err(Refusal::ApplyFailed {
+            cause: format!("{cause}; the undo failed too: {why}"),
+            undone: false,
+            restore: vec![
+                format!("delete {LIMITS_PATH}"),
+                format!("put {SCHEMA_PATH} back to version = {SCHEMA_VERSION}"),
+            ],
+        }),
+    }
 }

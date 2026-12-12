@@ -1,10 +1,13 @@
 //! `kb-migrate <folder> --login <name> --provider github --id <number> [--dry-run]`
+//! `kb-migrate <folder> [--dry-run]` on a base at schema version 1
 //!
 //! Migrates a flat notes base (schema version 0) to version 1 in a local
-//! clone. It never commits and never pushes. Exit code 0 when it ran, 1 when
-//! it refused, 2 on a usage error.
+//! clone. On a base at version 1 it adds the size limits file and moves it
+//! to version 2; the login options are not needed then. It never commits
+//! and never pushes. Exit code 0 when it ran, 1 when it refused, 2 on a
+//! usage error.
 
-use kb_migrate::{Options, run};
+use kb_migrate::{Action, Options, Refusal, run, run_limits, schema_version};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -23,18 +26,29 @@ fn main() -> ExitCode {
             _ => return usage(),
         }
     }
-    let (Some(folder), Some(login), Some(provider), Some(id)) = (folder, login, provider, id)
-    else {
+    let Some(folder) = folder else {
         return usage();
     };
-    let opts = Options {
-        folder,
-        login,
-        provider,
-        id,
-        dry_run,
+    let result = if matches!(schema_version(&folder), Ok(1)) {
+        run_limits(&folder, dry_run)
+    } else {
+        let (Some(login), Some(provider), Some(id)) = (login, provider, id) else {
+            return usage();
+        };
+        let opts = Options {
+            folder,
+            login,
+            provider,
+            id,
+            dry_run,
+        };
+        run(&opts)
     };
-    match run(&opts) {
+    report(result, dry_run)
+}
+
+fn report(result: Result<Vec<Action>, Refusal>, dry_run: bool) -> ExitCode {
+    match result {
         Ok(actions) => {
             let verb = if dry_run { "would " } else { "" };
             for a in &actions {
@@ -56,7 +70,7 @@ fn main() -> ExitCode {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: kb-migrate <folder> --login <name> --provider github --id <number> [--dry-run]"
+        "usage: kb-migrate <folder> --login <name> --provider github --id <number> [--dry-run]\n       kb-migrate <folder> [--dry-run]   (a base at schema version 1)"
     );
     ExitCode::from(2)
 }

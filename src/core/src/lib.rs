@@ -25,6 +25,7 @@ pub mod caller;
 pub mod commit;
 pub mod crypto;
 pub mod encrypted;
+pub mod limits;
 pub(crate) mod markdown;
 pub mod path;
 pub mod router;
@@ -52,6 +53,7 @@ pub use crypto::{Cipher, CryptoError, MasterKey};
 pub use encrypted::{
     Backup, EncryptedFolders, EncryptingStore, EncryptionError, EncryptionStatus, KeyState,
 };
+pub use limits::{Limits, LimitsError};
 pub use path::{NotePath, PathRule};
 pub use rules::{AbsoluteRules, Rules};
 pub use server::{Secret, ServerInfo};

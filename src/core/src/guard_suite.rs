@@ -120,6 +120,16 @@ macro_rules! guard_suite {
             write_refuses_file_under_a_file,
             write_refuses_file_over_a_folder,
             write_refuses_file_under_a_plain_file,
+            size_write_refuses_new_note_above_limit,
+            size_write_allows_note_at_limit,
+            size_write_allows_smaller_result_above_limit,
+            size_write_refuses_growth_above_limit,
+            size_append_refuses_above_limit,
+            size_edit_refuses_above_limit,
+            size_replace_section_refuses_above_limit,
+            size_limits_file_sets_the_limits,
+            size_routers_hold_to_their_limits,
+            size_malformed_limits_refuse_every_write,
             move_renames_in_one_commit,
             move_out_of_archive,
             move_refuses_existing_destination,
@@ -2230,4 +2240,253 @@ macro_rules! link_guard_suite {
             );
         }
     };
+}
+
+// Version 0.2 slice B: size limits. Sizes are bytes of plaintext.
+
+/// A note of exactly `bytes` bytes: a title line, then `x` lines.
+fn note_of(bytes: usize) -> String {
+    let mut s = String::from("# Big\n\n## Body\n\n");
+    while s.len() + 61 <= bytes {
+        s.push_str(&"x".repeat(60));
+        s.push('\n');
+    }
+    let rest = bytes - s.len();
+    if rest > 0 {
+        s.push_str(&"y".repeat(rest - 1));
+        s.push('\n');
+    }
+    assert_eq!(s.len(), bytes);
+    s
+}
+
+const NOTE_MAX: usize = crate::limits::DEFAULT.note_max_bytes;
+
+/// kb_write refuses a new note above the hard limit and says to split it.
+pub async fn size_write_refuses_new_note_above_limit<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    let before = head(&s).await;
+    let big = note_of(NOTE_MAX + 1);
+    let got = writes::write(&s, &context(), write_req("notes/big.md", &big, None)).await;
+    if let Err(e) = &got {
+        assert!(e.to_string().contains("split the note"), "{e}");
+    }
+    refused(
+        got,
+        &WriteError::TooLarge {
+            new_bytes: NOTE_MAX + 1,
+            limit: NOTE_MAX,
+        },
+    );
+    assert_eq!(head(&s).await, before);
+}
+
+/// The limit itself is allowed.
+pub async fn size_write_allows_note_at_limit<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    let at = note_of(NOTE_MAX);
+    writes::write(&s, &context(), write_req("notes/at.md", &at, None))
+        .await
+        .expect("a note at the limit is written");
+    assert_eq!(
+        at_head(&s, "notes/at.md").await.as_deref(),
+        Some(at.as_str())
+    );
+}
+
+/// A file already above the limit may be made smaller, even when the result
+/// is still above the limit.
+pub async fn size_write_allows_smaller_result_above_limit<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    seed(&s, &[("notes/big.md", &note_of(NOTE_MAX + 4000))]).await;
+    let sha = sha_at_head(&s, "notes/big.md").await;
+    let smaller = note_of(NOTE_MAX + 2000);
+    writes::write(
+        &s,
+        &context(),
+        write_req("notes/big.md", &smaller, Some(&sha)),
+    )
+    .await
+    .expect("a smaller result is written");
+    let sha = sha_at_head(&s, "notes/big.md").await;
+    let edit = edit_req("notes/big.md", &sha, "# Big", "#");
+    writes::edit(&s, &context(), edit)
+        .await
+        .expect("an edit that removes text is written");
+}
+
+/// A file above the limit may not grow, nor be rewritten at the same size.
+pub async fn size_write_refuses_growth_above_limit<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    let old = note_of(NOTE_MAX + 100);
+    seed(&s, &[("notes/big.md", &old)]).await;
+    let sha = sha_at_head(&s, "notes/big.md").await;
+    let before = head(&s).await;
+    for n in [NOTE_MAX + 101, NOTE_MAX + 100] {
+        let new = note_of(n).replace("# Big", "# Bag");
+        let got = writes::write(&s, &context(), write_req("notes/big.md", &new, Some(&sha))).await;
+        refused(
+            got,
+            &WriteError::TooLarge {
+                new_bytes: n,
+                limit: NOTE_MAX,
+            },
+        );
+    }
+    assert_eq!(head(&s).await, before);
+}
+
+/// kb_append refuses a result above the limit.
+pub async fn size_append_refuses_above_limit<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    let old = note_of(NOTE_MAX - 10);
+    seed(&s, &[("notes/big.md", &old)]).await;
+    let before = head(&s).await;
+    let got = writes::append(
+        &s,
+        &context(),
+        append_req("notes/big.md", "## Body", "twenty bytes of text"),
+    )
+    .await;
+    match got {
+        Err(WriteError::TooLarge { new_bytes, limit }) => {
+            assert_eq!(limit, NOTE_MAX);
+            assert!(new_bytes > NOTE_MAX);
+        }
+        other => panic!("expected TooLarge, got {other:?}"),
+    }
+    assert_eq!(head(&s).await, before);
+    writes::append(&s, &context(), append_req("notes/big.md", "## Body", "ok"))
+        .await
+        .expect("a short append under the limit is written");
+}
+
+/// kb_edit refuses a result above the limit.
+pub async fn size_edit_refuses_above_limit<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    seed(&s, &[("notes/big.md", &note_of(NOTE_MAX - 3))]).await;
+    let sha = sha_at_head(&s, "notes/big.md").await;
+    let before = head(&s).await;
+    let got = writes::edit(
+        &s,
+        &context(),
+        edit_req("notes/big.md", &sha, "# Big", "# Biggest"),
+    )
+    .await;
+    refused(
+        got,
+        &WriteError::TooLarge {
+            new_bytes: NOTE_MAX + 1,
+            limit: NOTE_MAX,
+        },
+    );
+    assert_eq!(head(&s).await, before);
+}
+
+/// kb_replace_section refuses a result above the limit.
+pub async fn size_replace_section_refuses_above_limit<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    let old = "# Big\n\n## Now\n\nToday.\n\n## Body\n\nText.\n";
+    seed(&s, &[("notes/big.md", old)]).await;
+    let sha = sha_at_head(&s, "notes/big.md").await;
+    let before = head(&s).await;
+    let text = "z".repeat(NOTE_MAX);
+    let got = writes::replace_section(
+        &s,
+        &context(),
+        replace_req("notes/big.md", "## Now", &text, &sha),
+    )
+    .await;
+    match got {
+        Err(WriteError::TooLarge { limit, .. }) => assert_eq!(limit, NOTE_MAX),
+        other => panic!("expected TooLarge, got {other:?}"),
+    }
+    assert_eq!(head(&s).await, before);
+}
+
+/// The settings file in .kb/ sets the limits.
+pub async fn size_limits_file_sets_the_limits<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    let text = crate::limits::default_text()
+        .replace("note_warn_bytes = 16384", "note_warn_bytes = 100")
+        .replace("note_max_bytes = 32768", "note_max_bytes = 200");
+    seed(&s, &[(crate::limits::LIMITS_PATH, &text)]).await;
+    let before = head(&s).await;
+    let got = writes::write(&s, &context(), write_req("notes/a.md", &note_of(201), None)).await;
+    refused(
+        got,
+        &WriteError::TooLarge {
+            new_bytes: 201,
+            limit: 200,
+        },
+    );
+    assert_eq!(head(&s).await, before);
+    writes::write(&s, &context(), write_req("notes/a.md", &note_of(200), None))
+        .await
+        .expect("a note at the lower limit is written");
+}
+
+/// The routers hold to their own limits.
+pub async fn size_routers_hold_to_their_limits<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    let root = crate::limits::DEFAULT.root_router_max_bytes;
+    let area = crate::limits::DEFAULT.area_router_max_bytes;
+    let before = head(&s).await;
+    for (p, limit) in [
+        ("README.md", root),
+        ("projects/README.md", area),
+        ("users/sample-user/README.md", area),
+    ] {
+        let got = writes::write(&s, &context(), write_req(p, &note_of(limit + 1), None)).await;
+        match got {
+            Err(WriteError::TooLarge {
+                new_bytes,
+                limit: l,
+            }) => {
+                assert_eq!((new_bytes, l), (limit + 1, limit), "{p}");
+            }
+            other => panic!("{p}: expected TooLarge, got {other:?}"),
+        }
+    }
+    assert_eq!(head(&s).await, before);
+}
+
+/// A malformed settings file refuses every write that changes a size, even
+/// a small one.
+pub async fn size_malformed_limits_refuse_every_write<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    let file = "# A\n\n## Now\n\nToday.\n\n## Body\n\nText.\n";
+    seed(
+        &s,
+        &[
+            (
+                crate::limits::LIMITS_PATH,
+                "version = 1\nnote_max_bytes = lots\n",
+            ),
+            ("notes/a.md", file),
+        ],
+    )
+    .await;
+    let sha = sha_at_head(&s, "notes/a.md").await;
+    let before = head(&s).await;
+    let want = "LimitsInvalid(Syntax { line: 2 })";
+    let got = writes::write(&s, &context(), write_req("notes/b.md", "# B\n", None)).await;
+    refused_as(got, want);
+    let got = writes::append(&s, &context(), append_req("notes/a.md", "## Body", "More.")).await;
+    refused_as(got, want);
+    let got = writes::edit(
+        &s,
+        &context(),
+        edit_req("notes/a.md", &sha, "Text.", "Words."),
+    )
+    .await;
+    refused_as(got, want);
+    let got = writes::replace_section(
+        &s,
+        &context(),
+        replace_req("notes/a.md", "## Now", "Later.", &sha),
+    )
+    .await;
+    refused_as(got, want);
+    assert_eq!(head(&s).await, before);
 }

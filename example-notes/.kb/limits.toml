@@ -1,0 +1,6 @@
+# Size limits in bytes of plain text, read by the server and kb-checks.
+version = 1
+note_warn_bytes = 16384
+note_max_bytes = 32768
+root_router_max_bytes = 8192
+area_router_max_bytes = 16384

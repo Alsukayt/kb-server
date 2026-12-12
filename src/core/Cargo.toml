@@ -185,6 +185,17 @@ break_replace_shrink = ["guard-removal"]
 break_read_section_missing = ["guard-removal"]
 break_read_section_repeated = ["guard-removal"]
 
+# Version 0.2 slice B: size limits.
+break_limits_strict = ["guard-removal"]
+break_limits_range = ["guard-removal"]
+break_limits_missing_key = ["guard-removal"]
+break_limits_fail_closed = ["guard-removal"]
+break_size_smaller_only = ["guard-removal"]
+break_append_size = ["guard-removal"]
+break_edit_size = ["guard-removal"]
+break_replace_size = ["guard-removal"]
+break_write_size = ["guard-removal"]
+
 [dependencies]
 # Git blob sha1, so blob shas match what git and GitHub report. No
 # dependencies of its own.

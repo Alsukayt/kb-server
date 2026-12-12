@@ -133,11 +133,14 @@ fn the_example_holds_its_schema_version_and_one_identity() {
             .1
             .clone()
     };
-    assert_eq!(kb_migrate::parse_schema(&get(".kb/schema.toml")), Some(1));
+    assert_eq!(kb_migrate::parse_schema(&get(".kb/schema.toml")), Some(2));
     assert_eq!(
         kb_migrate::parse_schema(&get(".kb/schema.toml")),
-        Some(kb_migrate::SCHEMA_VERSION)
+        Some(kb_migrate::LIMITS_SCHEMA_VERSION)
     );
+    // The size limits file holds the defaults, the text the migration
+    // from version 1 to 2 writes.
+    assert_eq!(get(".kb/limits.toml"), kb_core::limits::default_text());
     // The format the platform reads, and the same text the migration writes.
     let opts = kb_migrate::Options {
         folder: PathBuf::new(),

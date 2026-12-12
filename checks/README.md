@@ -1,4 +1,4 @@
-# The eight checks
+# The eight checks, and check 9
 
 The checks run on a folder that is a git clone of a notes repository.
 
@@ -17,7 +17,7 @@ One line per finding. Five fields, separated by one tab:
 
 | Field | Value |
 | --- | --- |
-| check | 1 to 8 |
+| check | 1 to 9 |
 | level | `fail` or `warn` |
 | path | the note, relative to the root of the notes. `.` for the folder itself |
 | line | the line number, or `-` when the finding has no line |
@@ -38,6 +38,7 @@ or message are replaced by `?`.
 | 6 | fail | No secrets. |
 | 7 | warn | No personal data outside folders marked sensitive. Markers and encrypted files agree. |
 | 8 | warn | No text aimed at instructing the assistant. |
+| 9 | fail for a router or the settings file, warn for a note | Sizes, with the limits in `.kb/limits.toml` (defaults when it is missing). A note above the warn limit warns. The root router above its limit, or an area router (`projects/README.md`, `users/<login>/README.md`) above its limit, fails. A malformed settings file fails. Sizes count CRLF as LF. archive/ and encrypted files are skipped. |
 
 ### Routers and how a path is recognised (checks 1 and 2)
 

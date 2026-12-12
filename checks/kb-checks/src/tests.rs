@@ -1528,3 +1528,105 @@ fn empty_markers_and_keyed_folders_in_order_are_quiet_for_check_7() {
     ]);
     assert_eq!(fx.lines(7), Vec::<String>::new());
 }
+
+// Version 0.2 slice B: check 9, sizes.
+
+fn sized(bytes: usize) -> String {
+    let mut s = String::from("# Big\n");
+    s.push_str(&"a".repeat(bytes - s.len() - 1));
+    s.push('\n');
+    s
+}
+
+const LIMITS: &str = ".kb/limits.toml";
+
+#[test]
+fn note_above_warn_limit_warns() {
+    let fx = Fx::new(&[
+        ("projects/a/big.md", &sized(16 * 1024 + 1)),
+        ("projects/a/ok.md", &sized(16 * 1024)),
+    ]);
+    assert_eq!(
+        fx.lines(9),
+        vec!["9\twarn\tprojects/a/big.md\t-\tnote is above the warn limit; split it into smaller notes".to_string()]
+    );
+    assert!(!fx.report().has_failures());
+}
+
+#[test]
+fn archived_and_crlf_notes_are_measured_as_stored() {
+    let crlf = sized(16 * 1024).replace('\n', "\r\n");
+    let fx = Fx::new(&[
+        ("archive/big.md", &sized(40 * 1024)),
+        ("projects/a/crlf.md", &crlf),
+    ]);
+    assert!(fx.lines(9).is_empty(), "{:?}", fx.lines(9));
+}
+
+#[test]
+fn root_router_above_limit_fails() {
+    let fx = Fx::new(&[("README.md", &sized(8 * 1024 + 1))]);
+    let l = fx.lines(9);
+    assert_eq!(l.len(), 1, "{l:?}");
+    assert!(
+        l[0].starts_with("9\tfail\tREADME.md\t-\troot router"),
+        "{l:?}"
+    );
+    assert!(fx.report().has_failures());
+    let fx = Fx::new(&[("README.md", &sized(8 * 1024))]);
+    assert!(fx.lines(9).is_empty());
+}
+
+#[test]
+fn area_router_above_limit_fails() {
+    let fx = Fx::new(&[
+        ("projects/README.md", &sized(16 * 1024 + 1)),
+        ("users/sample-user/README.md", &sized(16 * 1024 + 1)),
+        ("users/other/README.md", &sized(16 * 1024)),
+    ]);
+    let l = fx.lines(9);
+    assert_eq!(l.len(), 2, "{l:?}");
+    assert!(
+        l.iter()
+            .all(|x| x.contains("\tfail\t") && x.contains("area router")),
+        "{l:?}"
+    );
+    assert!(fx.report().has_failures());
+}
+
+#[test]
+fn limits_file_sets_the_limits() {
+    let text = "version = 1\nnote_warn_bytes = 100\nnote_max_bytes = 200\nroot_router_max_bytes = 50\narea_router_max_bytes = 60\n";
+    let fx = Fx::new(&[
+        (LIMITS, text),
+        ("README.md", &sized(51)),
+        ("projects/README.md", &sized(61)),
+        ("projects/a/n.md", &sized(101)),
+    ]);
+    let l = fx.lines(9);
+    assert_eq!(l.len(), 3, "{l:?}");
+    assert_eq!(
+        l.iter().filter(|x| x.contains("\tfail\t")).count(),
+        2,
+        "{l:?}"
+    );
+}
+
+#[test]
+fn malformed_limits_file_fails() {
+    let fx = Fx::new(&[(LIMITS, "version = 1\nnote_max_bytes = lots\n")]);
+    let l = fx.lines(9);
+    assert_eq!(l.len(), 1, "{l:?}");
+    assert!(l[0].starts_with("9\tfail\t.kb/limits.toml\t-\t"), "{l:?}");
+    assert!(!l[0].contains("lots"), "{l:?}");
+    assert!(fx.report().has_failures());
+}
+
+#[test]
+fn limits_file_with_crlf_is_read() {
+    let text = "version = 1\r\nnote_warn_bytes = 100\r\nnote_max_bytes = 200\r\nroot_router_max_bytes = 8192\r\narea_router_max_bytes = 16384\r\n";
+    let fx = Fx::new(&[(LIMITS, text), ("projects/a/n.md", &sized(101))]);
+    let l = fx.lines(9);
+    assert_eq!(l.len(), 1, "{l:?}");
+    assert!(l[0].contains("\twarn\tprojects/a/n.md"), "{l:?}");
+}

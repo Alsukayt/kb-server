@@ -733,3 +733,92 @@ fn day_text_counts_civil_days() {
     assert_eq!(day_text(19_782), "2024-02-29");
     assert_eq!(day_text(19_783), "2024-03-01");
 }
+
+// Version 0.2 slice B: schema version 1 to 2.
+
+const V1: &[(&str, &str)] = &[
+    ("README.md", "# Router\n"),
+    (".kb/schema.toml", "version = 1\n"),
+    (".kb/identities.toml", "version = 1\n"),
+];
+
+#[test]
+fn migrate2_adds_the_limits_file_and_nothing_else() {
+    let fx = Fx::clone(V1);
+    let before = fx.snapshot();
+    let done = crate::run_limits(&fx.dir, false).expect("runs");
+    assert_eq!(done.len(), 2);
+    let after = fx.snapshot();
+    let changed: Vec<&String> = after
+        .keys()
+        .filter(|k| before.get(*k) != after.get(*k))
+        .collect();
+    assert_eq!(changed, vec![".kb/limits.toml", ".kb/schema.toml"]);
+    assert_eq!(fx.text(SCHEMA_PATH), "version = 2\n");
+    assert_eq!(
+        kb_core::limits::parse(&fx.text(crate::LIMITS_PATH)),
+        Ok(kb_core::limits::DEFAULT)
+    );
+    assert_eq!(fx.commits(), 1, "never commits");
+}
+
+#[test]
+fn migrate2_dry_run_changes_nothing() {
+    let fx = Fx::clone(V1);
+    let before = fx.snapshot();
+    assert_eq!(crate::run_limits(&fx.dir, true).expect("plans").len(), 2);
+    assert_eq!(before, fx.snapshot());
+}
+
+fn refused2(fx: &Fx) -> Refusal {
+    let before = fx.snapshot();
+    let r = crate::run_limits(&fx.dir, false).expect_err("the migration should refuse");
+    assert_eq!(before, fx.snapshot(), "a refusal changed the folder");
+    r
+}
+
+#[test]
+fn migrate2_refuses_a_version_other_than_1() {
+    for (v, want) in [
+        ("version = 2\n", Refusal::AlreadyCurrent(2)),
+        ("version = 0\n", Refusal::SchemaUnreadable),
+    ] {
+        let fx = Fx::clone(&[("README.md", "# Router\n"), (".kb/schema.toml", v)]);
+        assert_eq!(refused2(&fx), want, "{v}");
+    }
+    let fx = Fx::clone(&[("README.md", "# Router\n")]);
+    assert_eq!(refused2(&fx), Refusal::SchemaUnreadable);
+}
+
+#[test]
+fn migrate2_refuses_an_existing_limits_file() {
+    let mut files = V1.to_vec();
+    files.push((".kb/limits.toml", "# mine\n"));
+    let fx = Fx::clone(&files);
+    assert_eq!(
+        refused2(&fx),
+        Refusal::TargetExists(".kb/limits.toml".to_owned())
+    );
+}
+
+#[test]
+fn migrate2_refuses_a_dirty_working_tree() {
+    let fx = Fx::clone(V1);
+    fx.put("README.md", "# Router changed\n");
+    assert_eq!(refused2(&fx), Refusal::Dirty);
+}
+
+#[test]
+fn migrate2_failure_is_undone() {
+    for n in 1..=2 {
+        let fx = Fx::clone(V1);
+        let before = fx.snapshot();
+        let _seam = crate::seam::fail_step(n);
+        let r = crate::run_limits(&fx.dir, false).expect_err("fails");
+        assert!(
+            matches!(r, Refusal::ApplyFailed { undone: true, .. }),
+            "{r:?}"
+        );
+        assert_eq!(before, fx.snapshot(), "step {n}");
+    }
+}

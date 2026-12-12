@@ -27,6 +27,21 @@ a notes repository. A release that does so ships a migration and says so here.
   starts with one.
 - Tool descriptions say to outline a large file first and read one
   section, and that "Now" is replaced, never appended to.
+- Size limits in `.kb/limits.toml`: a warn limit and a hard limit for a
+  note, and a limit for the root router and for an area router. Defaults
+  when the file is missing: 16384, 32768, 8192 and 16384 bytes. The file is
+  read strictly; a malformed file refuses every write that changes a size,
+  and fails kb-checks.
+- `kb_append`, `kb_edit`, `kb_replace_section` and `kb_write` refuse a
+  result above the limit of the file, unless the write makes the file
+  smaller. A router holds to its router limit. The refusal says to split
+  the note. Sizes are bytes of plain text, before encryption.
+- kb-checks check 9: a note above the warn limit warns; the root router or
+  an area router above its limit fails. archive/ and encrypted files are
+  skipped.
+- Schema version 2: `kb-migrate <folder> [--dry-run]` on a base at version
+  1 adds `.kb/limits.toml` with the defaults and sets the schema version to
+  2. Nothing else changes. `example-notes/` is at version 2.
 
 - kb_router takes an optional area (root, projects or users/ and your own folder). With it, the answer holds only that router, the rules and the list of areas. Without it, the answer is the same as in version 0.1. Another person's folder is never an area.
 - The checks warn on a router line that holds a date or is longer than 300 characters. Code fences and frontmatter are not looked at.

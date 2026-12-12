@@ -11,6 +11,7 @@
 //! it, so a file never mixes line endings.
 
 use crate::commit::{self, Action, CommitContext, ContextField};
+use crate::limits::{self, Limits, LimitsError};
 use crate::markdown;
 use crate::path::{NotePath, PathRule};
 use crate::storage::{BlobSha, Change, CommitId, Storage, StorageError};
@@ -89,6 +90,17 @@ pub enum WriteError {
     },
     /// A carriage return was found.
     CarriageReturn(CrIn),
+    /// The result is above the size limit for the file and the write does
+    /// not make the file smaller.
+    TooLarge {
+        /// New length in bytes.
+        new_bytes: usize,
+        /// The limit in bytes.
+        limit: usize,
+    },
+    /// The settings file `.kb/limits.toml` is malformed. Every write that
+    /// checks a size is refused until it is fixed.
+    LimitsInvalid(LimitsError),
     /// kb_append was asked to add to the section named Now, which is
     /// replaced, never appended to.
     NowIsReplaced,
@@ -161,6 +173,11 @@ impl fmt::Display for WriteError {
             WriteError::CarriageReturn(place) => {
                 write!(f, "{place} holds Windows line endings; only LF is accepted")
             }
+            WriteError::TooLarge { new_bytes, limit } => write!(
+                f,
+                "the result ({new_bytes} bytes) is above the limit of {limit} bytes for this file; split the note: put a section in a new note with kb_write (or kb_move a note out), shorten this one, then route the new note in a router"
+            ),
+            WriteError::LimitsInvalid(e) => write!(f, "writes are refused: {e}"),
             WriteError::NowIsReplaced => f.write_str(
                 "the section Now is replaced, never appended to; use kb_replace_section",
             ),
@@ -225,6 +242,12 @@ impl fmt::Debug for WriteError {
             WriteError::CarriageReturn(place) => {
                 f.debug_tuple("CarriageReturn").field(place).finish()
             }
+            WriteError::TooLarge { new_bytes, limit } => f
+                .debug_struct("TooLarge")
+                .field("new_bytes", new_bytes)
+                .field("limit", limit)
+                .finish(),
+            WriteError::LimitsInvalid(e) => f.debug_tuple("LimitsInvalid").field(e).finish(),
             WriteError::NowIsReplaced => f.write_str("NowIsReplaced"),
             WriteError::OutlineChange => f.write_str("OutlineChange"),
             WriteError::DestinationExists => f.write_str("DestinationExists"),
@@ -421,6 +444,40 @@ fn occurrences(hay: &str, needle: &str) -> (usize, Option<usize>) {
     (count, first)
 }
 
+/// Reads the size limits at `head`. A missing file gives the defaults; a
+/// malformed one refuses the write.
+async fn limits_at<S: Storage>(store: &S, head: &CommitId) -> Result<Limits, WriteError> {
+    match store.read(head, limits::LIMITS_PATH).await? {
+        None => Ok(Limits::default()),
+        Some(f) => match limits::parse(&f.content) {
+            Ok(l) => Ok(l),
+            Err(_) if cfg!(feature = "break_limits_fail_closed") => Ok(Limits::default()),
+            Err(e) => Err(WriteError::LimitsInvalid(e)),
+        },
+    }
+}
+
+/// Refuses a result above the limit for `path`, unless the write makes the
+/// file smaller. Sizes are bytes of plaintext: the content before any
+/// encryption, the same bytes the shrink guard measures. `old_bytes` is
+/// `None` for a new file.
+async fn refuse_too_large<S: Storage>(
+    store: &S,
+    head: &CommitId,
+    path: &NotePath,
+    old_bytes: Option<usize>,
+    new_bytes: usize,
+    off: bool,
+) -> Result<(), WriteError> {
+    let limit = limits_at(store, head).await?.max_for(path.as_str());
+    let smaller =
+        old_bytes.is_some_and(|old| new_bytes < old) && !cfg!(feature = "break_size_smaller_only");
+    if new_bytes > limit && !smaller && !off {
+        return Err(WriteError::TooLarge { new_bytes, limit });
+    }
+    Ok(())
+}
+
 /// The title of the section that holds what is true today. kb_append
 /// refuses it; kb_replace_section replaces it.
 pub const NOW: &str = "Now";
@@ -503,6 +560,15 @@ pub async fn append<S: Storage>(
     }
     out.extend_from_slice(&lines[insert..]);
     let content = out.join("\n") + "\n";
+    refuse_too_large(
+        store,
+        &head,
+        &path,
+        Some(file.content.len()),
+        content.len(),
+        cfg!(feature = "break_append_size"),
+    )
+    .await?;
 
     let sha = BlobSha::of(&content);
     let changes = vec![Change::Put {
@@ -573,6 +639,15 @@ pub async fn edit<S: Storage>(
         ),
         None => file.content.clone(),
     };
+    refuse_too_large(
+        store,
+        &head,
+        &path,
+        Some(file.content.len()),
+        content.len(),
+        cfg!(feature = "break_edit_size"),
+    )
+    .await?;
 
     let sha = BlobSha::of(&content);
     let changes = vec![Change::Put {
@@ -685,6 +760,15 @@ pub async fn replace_section<S: Storage>(
             new_bytes,
         });
     }
+    refuse_too_large(
+        store,
+        &head,
+        &path,
+        Some(old_bytes),
+        new_bytes,
+        cfg!(feature = "break_replace_size"),
+    )
+    .await?;
     commit_put(store, &head, &path, content, ctx).await
 }
 
@@ -787,6 +871,16 @@ pub async fn write<S: Storage>(
             });
         }
     }
+
+    refuse_too_large(
+        store,
+        &head,
+        &path,
+        current.as_ref().map(|f| f.content.len()),
+        req.content.len(),
+        cfg!(feature = "break_write_size"),
+    )
+    .await?;
 
     let sha = BlobSha::of(req.content);
     let changes = vec![Change::Put {

@@ -1,4 +1,4 @@
-//! The eight checks that run on a notes repository.
+//! The eight checks that run on a notes repository, and check 9 on sizes.
 //!
 //! The checks read a local folder that is a git clone of the notes. They
 //! write one line per finding (see [`report`]) and the run fails only when a
@@ -18,6 +18,7 @@ mod links;
 mod meta;
 mod notes;
 pub mod report;
+mod sizes;
 #[cfg(test)]
 mod tests;
 
@@ -41,6 +42,7 @@ pub fn run(root: &Path) -> io::Result<Report> {
     content::check_personal_data(&notes, &mut report);
     content::check_encrypted_folders(&notes, &mut report);
     content::check_instructions(&notes, &mut report);
+    sizes::check_sizes(root, &notes, &mut report);
     report.sort();
     Ok(report)
 }

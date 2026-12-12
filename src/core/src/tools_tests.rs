@@ -2153,6 +2153,14 @@ fn text_arguments_are_capped() {
 #[test]
 fn text_arguments_at_the_cap_are_accepted() {
     let s = seeded();
+    // The size limits would refuse these notes first; raise them so this
+    // test reaches the argument cap.
+    let big = (MAX_TEXT * 4).to_string();
+    let limits = crate::limits::default_text()
+        .replace("= 16384", &format!("= {big}"))
+        .replace("= 32768", &format!("= {big}"))
+        .replace("= 8192", &format!("= {big}"));
+    seed_files(&s, &[(crate::limits::LIMITS_PATH, limits.as_str())]);
     let mut content = String::from("# Big\n");
     content.push_str(&"a".repeat(MAX_TEXT - content.len() - 1));
     content.push('\n');

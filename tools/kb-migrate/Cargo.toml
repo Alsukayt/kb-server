@@ -1,6 +1,6 @@
 [package]
 name = "kb-migrate"
-description = "Migration script for a notes repository: schema version 0 to 1"
+description = "Migration script for a notes repository: schema version 0 to 1, and 1 to 2"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -26,6 +26,10 @@ break_migrate_nested = ["guard-removal"]
 break_migrate_link = ["guard-removal"]
 break_migrate_wrong_kind = ["guard-removal"]
 break_migrate_undo = ["guard-removal"]
+# Version 0.2 slice B: version 1 to 2.
+break_migrate2_version = ["guard-removal"]
+break_migrate2_target_exists = ["guard-removal"]
+break_migrate2_dirty = ["guard-removal"]
 
 [dependencies]
 # The same rule for a person's folder name that the server applies.
