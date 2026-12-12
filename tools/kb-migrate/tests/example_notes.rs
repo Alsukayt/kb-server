@@ -173,6 +173,7 @@ fn server() -> ServerInfo {
     ServerInfo {
         build: "kb-server example test".to_owned(),
         credential: Some(Secret::new("test-credential-value-4f2a9c")),
+        find_plan: Default::default(),
     }
 }
 

@@ -168,6 +168,7 @@ pub async fn serve(mut req: Request, env: &Env, s: &Settings) -> Result<Response
     let info = ServerInfo {
         build: crate::BUILD.to_owned(),
         credential: Some(s.notes_token.clone()),
+        find_plan: s.find_plan,
     };
     // Every tool goes through the encrypting store: reads of encrypted
     // folders decrypt, writes into them encrypt. Web Crypto must first pass

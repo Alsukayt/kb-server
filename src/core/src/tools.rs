@@ -1,11 +1,11 @@
-//! The seven tools, in plain Rust: their definitions, a strict check of
+//! The tools, in plain Rust: their definitions, a strict check of
 //! their arguments, and one dispatch function.
 //!
 //! The platform (slice 5) wires these to MCP. It lists
 //! [`tool_definitions`] for the caller's scope and passes every call to
 //! [`dispatch`], which returns a JSON result or a [`ToolFailure`].
 //!
-//! Scope: a read grant sees kb_status, kb_router and kb_read only. When it
+//! Scope: a read grant sees kb_status, kb_router, kb_read and kb_find only. When it
 //! calls a write tool by name, the answer is exactly the answer to a tool
 //! that does not exist, so it learns nothing about the write tools.
 //!
@@ -53,6 +53,7 @@
 
 use crate::caller::Caller;
 use crate::commit::CommitContext;
+use crate::find::{self, FindError, FindRefusal};
 use crate::path::{ReadPath, ReadRule};
 use crate::router;
 use crate::rules::{AbsoluteRules, ORG_RULES, Rules};
@@ -136,7 +137,7 @@ const PATH: Field = Field {
 
 const EXPECT_SHA: &str = "The blob sha of the file as you last read it with kb_read.";
 
-/// The seven tools, in the order they are listed.
+/// The tools, in the order they are listed.
 pub const TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: "kb_status",
@@ -161,6 +162,31 @@ pub const TOOLS: &[ToolSpec] = &[
                 kind: Kind::Text,
                 required: false,
                 description: "A full commit id to read at. Default: the head. Read at the head before you write.",
+            },
+        ],
+    },
+    ToolSpec {
+        name: "kb_find",
+        description: "Searches one area for an exact text (letter case counts; no patterns) at one commit. Returns path, heading, line and a short snippet per hit, with the standing rules. complete is false when it stopped at a cap. Another person's personal folder, folders marked sensitive, dot folders and archive/ (unless the area is in archive/) are never searched. Read a hit with kb_read. On a large area it may refuse: then use the router, kb_outline and kb_read by section.",
+        writes: false,
+        fields: &[
+            Field {
+                name: "text",
+                kind: Kind::Text,
+                required: true,
+                description: "The exact text, on one line, at most 200 bytes.",
+            },
+            Field {
+                name: "area",
+                kind: Kind::Text,
+                required: true,
+                description: "The folder to search, for example projects/alpha or users/<your folder>. An empty text searches the whole base.",
+            },
+            Field {
+                name: "at",
+                kind: Kind::Text,
+                required: false,
+                description: "A full commit id to search at. Default: the head.",
             },
         ],
     },
@@ -401,6 +427,8 @@ pub enum ToolError {
     Write(WriteError),
     /// The storage failed.
     Storage(StorageError),
+    /// kb_find refused the search.
+    Find(FindRefusal),
 }
 
 impl fmt::Display for ToolError {
@@ -419,6 +447,7 @@ impl fmt::Display for ToolError {
             }
             ToolError::Write(e) => write!(f, "{e}"),
             ToolError::Storage(e) => write!(f, "{e}"),
+            ToolError::Find(r) => write!(f, "{r}"),
         }
     }
 }
@@ -615,6 +644,7 @@ async fn run<S: Storage>(
             Ok(v)
         }
         "kb_read" => read(store, caller, args).await,
+        "kb_find" => find_tool(store, server, caller, args).await,
         "kb_append" => {
             refuse_protected(caller, args.text("path"))?;
             refuse_unreadable_org(store, caller).await?;
@@ -837,6 +867,35 @@ async fn read<S: Storage>(store: &S, caller: &Caller, args: &Args<'_>) -> Result
         "sha": file.sha.as_str(),
         "content": file.content,
     });
+    with_rules(&mut v, &rules);
+    Ok(v)
+}
+
+/// kb_find: the search at `at` (default: the head) and the rules at the
+/// head, named as `rules_commit`, as kb_read does. See [`crate::find`].
+async fn find_tool<S: Storage>(
+    store: &S,
+    server: &ServerInfo,
+    caller: &Caller,
+    args: &Args<'_>,
+) -> Result<Value, ToolError> {
+    let text = args.text("text");
+    find::check_text(text).map_err(ToolError::Find)?;
+    let area = find::check_area(args.text("area")).map_err(ToolError::Find)?;
+    let asked = args.opt("at").map(commit_arg).transpose()?;
+    let head = store.head().await?;
+    let at = asked.unwrap_or_else(|| head.clone());
+    let found = match find::find(store, server.find_plan, caller, text, &area, &at).await {
+        Ok(f) => f,
+        Err(FindError::Refused(r)) => return Err(ToolError::Find(r)),
+        Err(FindError::CommitNotFound) => return Err(ToolError::CommitNotFound),
+        Err(FindError::Storage(e)) => return Err(e.into()),
+    };
+    let rules = Rules::read(store, &head, caller).await?;
+    let mut v = found.to_json(server.find_plan);
+    if let Some(m) = v.as_object_mut() {
+        m.insert("rules_commit".to_owned(), json!(head.as_str()));
+    }
     with_rules(&mut v, &rules);
     Ok(v)
 }

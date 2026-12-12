@@ -49,4 +49,6 @@ pub struct ServerInfo {
     pub build: String,
     /// The repository credential, or `None` when it is not set.
     pub credential: Option<Secret>,
+    /// How kb_find reads an area: the setting KB_FIND_PLAN.
+    pub find_plan: crate::find::FindPlan,
 }

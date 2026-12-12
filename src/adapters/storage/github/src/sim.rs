@@ -21,7 +21,9 @@
 //! Every value in it is invented.
 
 use crate::base64;
-use crate::transport::{Method, Request, Response, Transport, TransportError};
+use crate::transport::{
+    DOWNLOAD_BASE, Download, Downloaded, Method, Request, Response, Transport, TransportError,
+};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -31,6 +33,10 @@ pub const OWNER: &str = "test-owner";
 pub const REPO: &str = "test-repo";
 pub const BRANCH: &str = "main";
 pub const TOKEN: &str = "test-token-value-9d3e1b";
+/// The download host of archive links.
+pub const DOWNLOAD_HOST: &str = DOWNLOAD_BASE;
+/// The temporary token in an archive link's query string.
+pub const DOWNLOAD_TOKEN: &str = "sim-download-token-41c";
 
 fn sha1_hex(kind: &str, data: &[u8]) -> String {
     let mut h = sha1_smol::Sha1::new();
@@ -164,6 +170,12 @@ pub struct State {
     /// might, so only the check after the blob read can refuse a file.
     pub sizeless: bool,
     pub log: Vec<Request>,
+    /// Every archive download, in order.
+    pub downloads: Vec<Download>,
+    /// Answers the next download instead of the archive.
+    pub download_answer: Option<(u16, Vec<u8>)>,
+    /// Every archive entry gets a pax header naming its path.
+    pub pax_all: bool,
     hooks: Vec<Hook>,
     clock: u64,
 }
@@ -525,6 +537,21 @@ impl State {
                 });
                 ok(200, &v)
             }
+            (Method::Get, ["tarball", sha]) => {
+                if !self.commits.contains_key(*sha) {
+                    return error(404, "Not Found");
+                }
+                Response {
+                    status: 302,
+                    headers: vec![(
+                        "location".to_owned(),
+                        format!(
+                            "{DOWNLOAD_HOST}{OWNER}/{REPO}/legacy.tar.gz/{sha}?token={DOWNLOAD_TOKEN}"
+                        ),
+                    )],
+                    body: String::new(),
+                }
+            }
             (Method::Get, ["git", "blobs", sha]) => {
                 let Some(data) = self.blobs.get(*sha) else {
                     return error(404, "Not Found");
@@ -671,6 +698,9 @@ impl Sim {
             truncated: false,
             sizeless: false,
             log: Vec::new(),
+            downloads: Vec::new(),
+            download_answer: None,
+            pax_all: false,
             hooks: Vec::new(),
             clock: 0,
         };
@@ -719,8 +749,8 @@ impl Sim {
     }
 }
 
-impl Transport for Sim {
-    async fn send(&self, request: Request) -> Result<Response, TransportError> {
+impl Sim {
+    fn send_api(&self, request: Request) -> Result<Response, TransportError> {
         let mut s = self.0.borrow_mut();
         s.log.push(request.clone());
         let bare = request.path.split('?').next().unwrap_or("").to_owned();
@@ -753,5 +783,169 @@ impl Transport for Sim {
             Some(f) => f(answer),
             None => answer,
         })
+    }
+}
+
+/// One entry of a built archive: path, tar type flag, content, link target.
+pub type TarEntry = (String, u8, Vec<u8>, String);
+
+fn put_field(h: &mut [u8; 512], at: usize, bytes: &[u8]) {
+    h[at..at + bytes.len()].copy_from_slice(bytes);
+}
+
+fn tar_header(name: &str, prefix: &str, size: usize, kind: u8, link: &str) -> [u8; 512] {
+    let mut h = [0u8; 512];
+    put_field(&mut h, 0, &name.as_bytes()[..name.len().min(100)]);
+    put_field(&mut h, 100, b"0000644\0");
+    put_field(&mut h, 108, b"0000000\0");
+    put_field(&mut h, 116, b"0000000\0");
+    put_field(&mut h, 124, format!("{size:011o}\0").as_bytes());
+    put_field(&mut h, 136, b"14712345670\0");
+    put_field(&mut h, 148, b"        ");
+    h[156] = kind;
+    put_field(&mut h, 157, &link.as_bytes()[..link.len().min(100)]);
+    put_field(&mut h, 257, b"ustar\0");
+    put_field(&mut h, 263, b"00");
+    put_field(&mut h, 345, prefix.as_bytes());
+    let sum: u32 = h.iter().map(|&b| u32::from(b)).sum();
+    put_field(&mut h, 148, format!("{sum:06o}\0 ").as_bytes());
+    h
+}
+
+fn tar_body(out: &mut Vec<u8>, data: &[u8]) {
+    out.extend_from_slice(data);
+    let pad = (512 - data.len() % 512) % 512;
+    out.extend(std::iter::repeat_n(0u8, pad));
+}
+
+/// One pax record, its length counting itself.
+fn pax_record(key: &str, value: &str) -> String {
+    let rest = format!(" {key}={value}\n");
+    let mut len = rest.len() + 1;
+    while format!("{len}{rest}").len() != len {
+        len += 1;
+    }
+    format!("{len}{rest}")
+}
+
+/// A tar file as `git archive` writes it: a pax global header naming the
+/// commit, then every entry under `top/`, then two zero blocks. A path too
+/// long for the name field goes into the ustar prefix when it fits, into a
+/// pax header otherwise (or always, with `pax_all`).
+pub fn build_tar(top: &str, commit: &str, entries: &[TarEntry], pax_all: bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    let global = pax_record("comment", commit);
+    out.extend_from_slice(&tar_header("pax_global_header", "", global.len(), b'g', ""));
+    tar_body(&mut out, global.as_bytes());
+    out.extend_from_slice(&tar_header(&format!("{top}/"), "", 0, b'5', ""));
+    for (path, kind, content, link) in entries {
+        let full = format!("{top}/{path}");
+        let split = full
+            .char_indices()
+            .filter(|(_, c)| *c == '/')
+            .map(|(i, _)| i)
+            .find(|&i| i <= 155 && full.len() - i - 1 <= 100);
+        let (name, prefix) = if pax_all || (full.len() > 100 && split.is_none()) {
+            let rec = pax_record("path", &full);
+            out.extend_from_slice(&tar_header("pax-header", "", rec.len(), b'x', ""));
+            tar_body(&mut out, rec.as_bytes());
+            ("truncated-name".to_owned(), String::new())
+        } else if full.len() > 100 {
+            let i = split.unwrap_or(0);
+            (full[i + 1..].to_owned(), full[..i].to_owned())
+        } else {
+            (full.clone(), String::new())
+        };
+        out.extend_from_slice(&tar_header(&name, &prefix, content.len(), *kind, link));
+        tar_body(&mut out, content);
+    }
+    out.extend(std::iter::repeat_n(0u8, 1024));
+    out
+}
+
+/// A gzip stream of `data`, one member, with its CRC-32 and length.
+pub fn gzip(data: &[u8]) -> Vec<u8> {
+    let mut out = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3];
+    out.extend(miniz_oxide::deflate::compress_to_vec(data, 6));
+    out.extend_from_slice(&crate::archive::crc32(0, data).to_le_bytes());
+    out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    out
+}
+
+impl State {
+    /// The archive of a commit, as GitHub's tarball endpoint sends it.
+    pub fn tarball(&self, commit: &str) -> Vec<u8> {
+        let mut flat = Vec::new();
+        self.flatten(&self.commits[commit].tree, "", &mut flat);
+        let mut entries: Vec<TarEntry> = Vec::new();
+        for e in &flat {
+            let path = e["path"].as_str().unwrap_or_default().to_owned();
+            let sha = e["sha"].as_str().unwrap_or_default();
+            match (e["type"].as_str(), e["mode"].as_str()) {
+                (Some("blob"), Some("120000")) => {
+                    let target = String::from_utf8_lossy(&self.blobs[sha]).into_owned();
+                    entries.push((path, b'2', Vec::new(), target));
+                }
+                (Some("blob"), _) => {
+                    entries.push((path, b'0', self.blobs[sha].clone(), String::new()))
+                }
+                (Some("tree"), _) => {
+                    entries.push((format!("{path}/"), b'5', Vec::new(), String::new()))
+                }
+                _ => {}
+            }
+        }
+        let top = format!("{OWNER}-{REPO}-{}", &commit[..7]);
+        gzip(&build_tar(&top, commit, &entries, self.pax_all))
+    }
+}
+
+impl Sim {
+    /// Every archive download so far.
+    pub fn downloads(&self) -> Vec<Download> {
+        self.0.borrow().downloads.clone()
+    }
+}
+
+impl Transport for Sim {
+    async fn send(&self, request: Request) -> Result<Response, TransportError> {
+        self.send_api(request)
+    }
+
+    /// The download host: the archive of the commit the link names, when
+    /// the link holds the temporary token and the request holds no
+    /// Authorization header (refused with 400 here, so a test notices).
+    async fn download(&self, d: Download) -> Result<Downloaded, TransportError> {
+        let mut s = self.0.borrow_mut();
+        s.downloads.push(d.clone());
+        if let Some((status, body)) = s.download_answer.take() {
+            return Ok(Downloaded { status, body });
+        }
+        if d.header("authorization").is_some() {
+            return Ok(Downloaded {
+                status: 400,
+                body: b"an archive link takes no credential".to_vec(),
+            });
+        }
+        let start = format!("{DOWNLOAD_HOST}{OWNER}/{REPO}/legacy.tar.gz/");
+        let query = format!("?token={DOWNLOAD_TOKEN}");
+        let Some(sha) = d
+            .url
+            .strip_prefix(&start)
+            .and_then(|r| r.strip_suffix(&query))
+        else {
+            return Ok(Downloaded {
+                status: 404,
+                body: Vec::new(),
+            });
+        };
+        if !s.commits.contains_key(sha) {
+            return Ok(Downloaded {
+                status: 404,
+                body: Vec::new(),
+            });
+        }
+        let body = s.tarball(sha);
+        Ok(Downloaded { status: 200, body })
     }
 }

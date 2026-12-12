@@ -53,11 +53,12 @@ const MARKERS: &[&str] = &[
     "OLD-7c1",
 ];
 
-const READ_TOOLS: [&str; 3] = ["kb_status", "kb_router", "kb_read"];
-const ALL_TOOLS: [&str; 7] = [
+const READ_TOOLS: [&str; 4] = ["kb_status", "kb_router", "kb_read", "kb_find"];
+const ALL_TOOLS: [&str; 8] = [
     "kb_status",
     "kb_router",
     "kb_read",
+    "kb_find",
     "kb_append",
     "kb_edit",
     "kb_write",
@@ -80,6 +81,7 @@ fn server() -> ServerInfo {
     ServerInfo {
         build: BUILD.to_owned(),
         credential: Some(Secret::new(CREDENTIAL)),
+        find_plan: Default::default(),
     }
 }
 
@@ -181,6 +183,7 @@ fn ok(r: Result<Value, ToolFailure>) -> Value {
 fn valid_args(tool: &str, sha: &str) -> Value {
     match tool {
         "kb_read" => json!({ "path": "projects/alpha/overview.md" }),
+        "kb_find" => json!({ "text": "Alpha", "area": "projects" }),
         "kb_append" => json!({
             "path": "projects/alpha/overview.md",
             "heading": "## Decisions",
@@ -518,10 +521,11 @@ fn empty_reason_is_refused() {
 
 #[test]
 fn input_schemas_are_strict() {
-    let want: [(&str, &[&str], &[&str]); 7] = [
+    let want: [(&str, &[&str], &[&str]); 8] = [
         ("kb_status", &[], &[]),
         ("kb_router", &[], &[]),
         ("kb_read", &["path", "at"], &["path"]),
+        ("kb_find", &["text", "area", "at"], &["text", "area"]),
         (
             "kb_append",
             &["path", "heading", "text", "reason"],
@@ -566,7 +570,7 @@ fn input_schemas_are_strict() {
         }
         assert!(!def.description.is_empty());
     }
-    let write = &defs[5].input_schema["properties"];
+    let write = &defs[6].input_schema["properties"];
     assert_eq!(write["allow_shrink"]["type"], json!("boolean"));
     assert_eq!(write["content"]["type"], json!("string"));
 }
@@ -1051,6 +1055,7 @@ fn status_without_credential() {
         let info = ServerInfo {
             build: BUILD.to_owned(),
             credential,
+            find_plan: Default::default(),
         };
         let v = block_on(dispatch(&s, &info, &reader(), "kb_status", &json!({}))).expect("status");
         assert_eq!(v["credential_set"], json!(false));

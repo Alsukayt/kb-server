@@ -719,6 +719,7 @@ fn status_of(s: &Enc) -> serde_json::Value {
     let info = ServerInfo {
         build: "test".to_owned(),
         credential: None,
+        find_plan: Default::default(),
     };
     block_on(dispatch(s, &info, &caller, "kb_status", &json!({}))).expect("status")
 }
@@ -759,6 +760,7 @@ fn kb_read_and_kb_edit_work_on_encrypted_files() {
     let info = ServerInfo {
         build: "test".to_owned(),
         credential: None,
+        find_plan: Default::default(),
     };
     let path = "users/sample-user/personal/diary.md";
     let r = block_on(dispatch(
@@ -1253,6 +1255,7 @@ fn tool_write(s: &Enc, path: &str, content: &str) -> Result<serde_json::Value, S
     let info = ServerInfo {
         build: "test".to_owned(),
         credential: None,
+        find_plan: Default::default(),
     };
     let args = json!({ "path": path, "content": content, "reason": "merge test" });
     block_on(dispatch(s, &info, &caller, "kb_write", &args)).map_err(|f| f.error.to_string())

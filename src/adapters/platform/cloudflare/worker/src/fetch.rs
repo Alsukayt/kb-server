@@ -12,7 +12,8 @@ use futures::future::{Either, select};
 use kb_platform_cloudflare::cimd::{self, DocumentBody};
 use kb_platform_cloudflare::limits::{CIMD_FETCH_TIMEOUT_MS, GITHUB_FETCH_TIMEOUT_MS};
 use kb_storage_github::{
-    Method as GMethod, Request as GRequest, Response as GResponse, Transport, TransportError,
+    API_BASE, DOWNLOAD_BASE, Download, Downloaded, Method as GMethod, Request as GRequest,
+    Response as GResponse, Transport, TransportError,
 };
 use oauth_provider::Documents;
 use oauth_provider::clients::parse_document;
@@ -149,6 +150,40 @@ impl Transport for GitHubTransport {
             status: got.status,
             headers: got.headers,
             body,
+        })
+    }
+
+    /// The second request of an archive read: the link GitHub's redirect
+    /// gave, fetched without the Authorization header (dropped here even
+    /// if a caller set it) and without following a redirect. Against the
+    /// local simulator, the download host maps to `<base>/codeload/`.
+    async fn download(&self, d: Download) -> Result<Downloaded, TransportError> {
+        let url = if self.base == API_BASE {
+            d.url.clone()
+        } else {
+            d.url
+                .replacen(DOWNLOAD_BASE, &format!("{}/codeload/", self.base), 1)
+        };
+        let headers: Vec<(&str, String)> = d
+            .headers
+            .iter()
+            .filter(|(k, _)| !k.eq_ignore_ascii_case("authorization"))
+            .map(|(k, v)| (k.as_str(), v.clone()))
+            .collect();
+        let got = send(Outbound {
+            url: &url,
+            method: Method::Get,
+            headers,
+            body: None,
+            timeout_ms: GITHUB_FETCH_TIMEOUT_MS,
+            capped: false,
+            follow_redirects: false,
+        })
+        .await
+        .map_err(|_| TransportError)?;
+        Ok(Downloaded {
+            status: got.status,
+            body: got.body,
         })
     }
 }

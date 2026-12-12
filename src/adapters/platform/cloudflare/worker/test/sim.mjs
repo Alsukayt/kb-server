@@ -8,7 +8,9 @@
 //      exchanges it, /user says who it is;
 //    - the Git Data API for one repository and one branch: ref, commits,
 //      trees (with recursive), blobs, create tree, create commit, move the
-//      branch with force false. Blob shas are real git blob shas; tree and
+//      branch with force false; the tarball endpoint (a redirect to the
+//      download host, served here under /codeload/, which refuses a
+//      credential). Blob shas are real git blob shas; tree and
 //      commit shas are sha1 of their content, which is all the adapter
 //      checks.
 // 2. A server of Client ID Metadata Documents (LOCAL_CIMD_MAP sends the
@@ -19,6 +21,7 @@
 
 import http from "node:http";
 import crypto from "node:crypto";
+import zlib from "node:zlib";
 
 export const GITHUB_PORT = 8793;
 export const CIMD_PORT = 8790;
@@ -136,6 +139,7 @@ export const sim = {
   userTokens: new Map(),
   repo: null,
   hits: [],
+  downloads: [],
 };
 
 function send(res, status, body, headers = {}) {
@@ -181,6 +185,24 @@ async function github(req, res) {
     const u = sim.userTokens.get(t);
     if (!u) return send(res, 401, { message: "Bad credentials" });
     return send(res, 200, { login: u.login, id: u.id, type: "User" });
+  }
+  // The archive read: the tarball endpoint answers with a redirect to the
+  // download host, which the Worker maps to /codeload/ here. The download
+  // must come without the token.
+  let am;
+  if (req.method === "GET" && (am = new RegExp(`^/repos/${OWNER}/${REPO}/tarball/([0-9a-f]{40})$`).exec(path))) {
+    if (req.headers.authorization !== `Bearer ${NOTES_TOKEN_VALUE}`) return send(res, 401, { message: "Bad credentials" });
+    if (!sim.repo.commits.has(am[1])) return send(res, 404, { message: "Not Found" });
+    res.writeHead(302, { Location: `https://codeload.github.com/${OWNER}/${REPO}/legacy.tar.gz/${am[1]}?token=${DOWNLOAD_TOKEN}` });
+    return res.end();
+  }
+  if (req.method === "GET" && (am = new RegExp(`^/codeload/${OWNER}/${REPO}/legacy\\.tar\\.gz/([0-9a-f]{40})$`).exec(path))) {
+    sim.downloads.push({ authorization: req.headers.authorization ?? null });
+    if (req.headers.authorization) return send(res, 400, { message: "an archive link takes no credential" });
+    if (url.searchParams.get("token") !== DOWNLOAD_TOKEN || !sim.repo.commits.has(am[1])) return send(res, 404, { message: "Not Found" });
+    const body = tarball(sim.repo, am[1]);
+    res.writeHead(200, { "Content-Type": "application/x-gzip", "Content-Length": body.length });
+    return res.end(body);
   }
   const prefix = `/repos/${OWNER}/${REPO}/git/`;
   if (!path.startsWith(prefix)) return send(res, 404, { message: "Not Found" });
@@ -233,6 +255,66 @@ async function github(req, res) {
   return send(res, 404, { message: "Not Found" });
 }
 
+
+// ---------------------------------------------------------------- archive
+
+const DOWNLOAD_TOKEN = "sim-download-token-77d";
+
+function tarHeader(name, size, type, prefix = "") {
+  const h = Buffer.alloc(512);
+  h.write(name.slice(0, 100), 0, "utf8");
+  h.write("0000644\0", 100);
+  h.write("0000000\0", 108);
+  h.write("0000000\0", 116);
+  h.write(size.toString(8).padStart(11, "0") + "\0", 124);
+  h.write("14712345670\0", 136);
+  h.write("        ", 148);
+  h.write(type, 156);
+  h.write("ustar\0", 257);
+  h.write("00", 263);
+  h.write(prefix, 345);
+  let sum = 0;
+  for (const b of h) sum += b;
+  h.write(sum.toString(8).padStart(6, "0") + "\0 ", 148);
+  return h;
+}
+
+function tarBody(data) {
+  const pad = (512 - (data.length % 512)) % 512;
+  return Buffer.concat([data, Buffer.alloc(pad)]);
+}
+
+function paxRecord(key, value) {
+  const rest = ` ${key}=${value}\n`;
+  let len = Buffer.byteLength(rest) + 1;
+  while (String(len).length + Buffer.byteLength(rest) !== len) len++;
+  return Buffer.from(`${len}${rest}`);
+}
+
+// The archive of a commit as git archive writes it: a pax global header,
+// the top folder, every file (long paths in a pax header), two zero blocks.
+export function tarball(repo, commit) {
+  const top = `${OWNER}-${REPO}-${commit.slice(0, 7)}`;
+  const parts = [];
+  const g = paxRecord("comment", commit);
+  parts.push(tarHeader("pax_global_header", g.length, "g"), tarBody(g));
+  parts.push(tarHeader(`${top}/`, 0, "5"));
+  const files = repo.flatFiles(repo.commits.get(commit).tree);
+  for (const [path, f] of Object.entries(files).sort()) {
+    const full = `${top}/${path}`;
+    const data = repo.blobs.get(f.sha);
+    let name = full;
+    if (Buffer.byteLength(full) > 100) {
+      const rec = paxRecord("path", full);
+      parts.push(tarHeader("pax-header", rec.length, "x"), tarBody(rec));
+      name = "long-name";
+    }
+    if (f.mode === "120000") parts.push(tarHeader(name, 0, "2"));
+    else parts.push(tarHeader(name, data.length, "0"), tarBody(data));
+  }
+  parts.push(Buffer.alloc(1024));
+  return zlib.gzipSync(Buffer.concat(parts));
+}
 // ---------------------------------------------------------------- CIMD
 
 export const cimdHits = {};

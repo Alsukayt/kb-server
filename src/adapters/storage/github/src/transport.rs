@@ -132,6 +132,57 @@ impl fmt::Display for TransportError {
 
 impl std::error::Error for TransportError {}
 
+/// The start of every archive link the adapter follows: GitHub's download
+/// host. A link anywhere else is refused before it is fetched.
+pub const DOWNLOAD_BASE: &str = "https://codeload.github.com/";
+
+/// One download of a binary body from an absolute URL, the second request
+/// of an archive read. It never carries the repository token: the link
+/// itself grants the access, for a few minutes.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Download {
+    /// The absolute URL, as GitHub's redirect gave it. It holds a
+    /// temporary token in its query string: never log it.
+    pub url: String,
+    /// Header names and values.
+    pub headers: Vec<(String, String)>,
+}
+
+impl Download {
+    /// The value of a header, the name compared without case.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        find_header(&self.headers, name)
+    }
+}
+
+impl fmt::Debug for Download {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names: Vec<&str> = self.headers.iter().map(|(n, _)| n.as_str()).collect();
+        f.debug_struct("Download")
+            .field("url", &self.url.split('?').next().unwrap_or(""))
+            .field("headers", &names)
+            .finish()
+    }
+}
+
+/// The answer to a [`Download`]: the status and the body as bytes.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Downloaded {
+    /// The HTTP status code.
+    pub status: u16,
+    /// The body.
+    pub body: Vec<u8>,
+}
+
+impl fmt::Debug for Downloaded {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Downloaded")
+            .field("status", &self.status)
+            .field("body_bytes", &self.body.len())
+            .finish()
+    }
+}
+
 /// Sends one request and returns the answer, whatever its status.
 ///
 /// The future has no `Send` bound, because futures on Cloudflare Workers
@@ -142,4 +193,13 @@ pub trait Transport {
     /// Sends `request`. Any status is an answer; only a request that got no
     /// answer at all is a [`TransportError`].
     async fn send(&self, request: Request) -> Result<Response, TransportError>;
+
+    /// Fetches `download` and returns its status and body as bytes. It
+    /// never follows a redirect and never adds the Authorization header.
+    /// The default has no downloads: an archive read then fails as a
+    /// request that did not complete.
+    async fn download(&self, download: Download) -> Result<Downloaded, TransportError> {
+        let _ = download;
+        Err(TransportError)
+    }
 }

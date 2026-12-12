@@ -30,13 +30,19 @@ compile_error!(
     "live-github and guard-removal are never on together: the live suite must not run against a real repository with a guard removed."
 );
 
+mod archive;
 mod base64;
 pub mod store;
 pub mod transport;
 
 pub use store::{API_VERSION, ConfigError, GitHubStore, MAX_FILE_BYTES, USER_AGENT};
-pub use transport::{API_BASE, Method, Request, Response, Transport, TransportError};
+pub use transport::{
+    API_BASE, DOWNLOAD_BASE, Download, Downloaded, Method, Request, Response, Transport,
+    TransportError,
+};
 
+#[cfg(test)]
+mod archive_tests;
 #[cfg(test)]
 mod curl;
 #[cfg(test)]

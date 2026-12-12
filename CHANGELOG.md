@@ -4,6 +4,25 @@ All notable changes are listed here, newest first. The versions follow
 semantic versioning. Before 1.0.0 a minor version may change the structure of
 a notes repository. A release that does so ships a migration and says so here.
 
+## Unreleased
+
+- New read tool `kb_find(text, area, at)`: exact text search inside one
+  area at one commit. Each hit gives path, heading, line and a snippet.
+  At most 50 hits and 16 KiB per answer; `complete` is false and
+  `stopped` names the cap when it stops early. Read grants see it.
+- `kb_find` never searches another person's `personal/` folder (an area
+  inside one answers like a missing area), dot folders, `archive/` unless
+  the area is in it, or folders marked sensitive (counted in
+  `skipped_sensitive`).
+- New optional setting `KB_FIND_PLAN`: `free` (the default) reads small
+  areas note by note and refuses an area that needs more than 22 reads;
+  `paid` reads the commit as one archive for the Workers Paid plan. A
+  budget guard counts bytes and requests and refuses before the platform
+  would end the request.
+- Storage interface: a new `archive` operation with a default, implemented
+  by the in memory store and by the GitHub adapter (tarball endpoint, the
+  download fetched without the token, gzip and tar unpacked in pure Rust).
+
 ## 0.1.0 (12 December 2026)
 
 The first release. Before it, a full setup was followed end to end on
