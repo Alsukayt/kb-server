@@ -124,6 +124,8 @@ macro_rules! guard_suite {
             log_append_creates_the_month_file,
             log_append_to_a_new_file_needs_the_fixed_heading,
             log_append_refuses_a_bad_log_path,
+            log_append_refuses_a_heading_in_text,
+            log_append_targets_only_the_entries_heading,
             log_edit_is_refused,
             log_write_is_refused,
             log_move_out_is_refused,
@@ -1826,7 +1828,7 @@ pub async fn log_append_to_a_new_file_needs_the_fixed_heading<S: Storage>(store:
     refused(
         got,
         &WriteError::HeadingMissing {
-            existing: vec!["# runs log".to_owned(), "## Entries".to_owned()],
+            existing: vec![writes::LOG_HEADING.to_owned()],
         },
     );
     assert_eq!(head(&s).await, before);
@@ -1851,6 +1853,74 @@ pub async fn log_append_refuses_a_bad_log_path<S: Storage>(store: S) {
     ] {
         let got = append(&s, &context(), append_req(p, writes::LOG_HEADING, "- x")).await;
         refused_for(p, got, &WriteError::LogPath);
+    }
+    assert_eq!(head(&s).await, before);
+}
+
+/// Append refuses log text that holds an ATX heading line, so a second
+/// "## Entries" can never lock the log. Text with a hash that is not a
+/// heading is accepted.
+pub async fn log_append_refuses_a_heading_in_text<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    let first = "# runs log\n\n## Entries\n\n- one\n";
+    seed(&s, &[(RUN_LOG, first)]).await;
+    let before = head(&s).await;
+    for text in [
+        "- x\n## Entries",
+        "## Other",
+        "- x\n   ### Deep",
+        "#\tTab",
+        "#",
+        "- x\n###### Six",
+    ] {
+        let got = append(
+            &s,
+            &context(),
+            append_req(RUN_LOG, writes::LOG_HEADING, text),
+        )
+        .await;
+        let kind = got.as_ref().err().map(|e| format!("{e:?}"));
+        assert_eq!(kind.as_deref(), Some("LogHeadingInText"), "{text:?}");
+    }
+    assert_eq!(head(&s).await, before);
+    let got = append(
+        &s,
+        &context(),
+        append_req(
+            RUN_LOG,
+            writes::LOG_HEADING,
+            "- issue #42\n#tag\n####### seven",
+        ),
+    )
+    .await;
+    written(
+        &s,
+        got,
+        RUN_LOG,
+        &format!("{first}- issue #42\n#tag\n####### seven\n"),
+    )
+    .await;
+}
+
+/// Append into a log names only "## Entries"; any other heading of the
+/// file is refused, and only "## Entries" is listed. Nothing is written.
+pub async fn log_append_targets_only_the_entries_heading<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    seed(
+        &s,
+        &[(RUN_LOG, "# runs log\n\n## Entries\n\n- one\n\n## Extra\n")],
+    )
+    .await;
+    let before = head(&s).await;
+    for h in ["# runs log", "## Extra"] {
+        let got = append(&s, &context(), append_req(RUN_LOG, h, "- x")).await;
+        refused_for(
+            h,
+            got,
+            &WriteError::HeadingMissing {
+                existing: vec![writes::LOG_HEADING.to_owned()],
+            },
+        );
     }
     assert_eq!(head(&s).await, before);
 }

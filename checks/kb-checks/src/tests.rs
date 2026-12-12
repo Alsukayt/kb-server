@@ -1496,7 +1496,7 @@ fn heading_with_a_date_warns() {
 fn heading_naming_a_session_warns() {
     let fx = Fx::new(&[(
         "notes.md",
-        "# Notes\n\n## Session with the team\n\n### Meeting notes\n\n## Today\n\n## Sync: pricing\n\n## Sessions are not topics\n\n## Calls and callbacks\n\n## Pricing sync\n",
+        "# Notes\n\n## Session with the team\n\n### Meeting notes\n\n## Yesterday\n\n## Standup: pricing\n\n## Sessions are not topics\n\n## Calls and callbacks\n\n## Pricing sync\n",
     )]);
     let got = names_lines(&fx);
     let lines: Vec<&str> = got.iter().map(|l| l.split('\t').nth(3).unwrap()).collect();
@@ -1504,6 +1504,47 @@ fn heading_naming_a_session_warns() {
     assert!(
         got.iter()
             .all(|l| l.ends_with("heading names a session; name the topic instead"))
+    );
+}
+
+#[test]
+fn topic_headings_starting_with_call_sync_or_today_do_not_warn() {
+    let fx = Fx::new(&[(
+        "notes.md",
+        "# Notes\n\n## Call graph\n\n## Sync engine\n\n## Today view\n\n## Call\n\n## Sync: pricing\n",
+    )]);
+    assert!(names_lines(&fx).is_empty(), "{:?}", names_lines(&fx));
+}
+
+#[test]
+fn decision_headings_with_a_date_do_not_warn() {
+    let fx = Fx::new(&[
+        ("projects/p/overview.md", "# P\n"),
+        (
+            "projects/p/decisions.md",
+            "# P decisions\n\n## 2026-12-01 Use Rust\n\n## Storage, 3 Dec 2026\n",
+        ),
+        ("projects/p/open-threads.md", "# P threads\n"),
+    ]);
+    assert!(names_lines(&fx).is_empty(), "{:?}", names_lines(&fx));
+}
+
+#[test]
+fn decision_headings_naming_a_session_still_warn() {
+    let fx = Fx::new(&[
+        ("projects/p/overview.md", "# P\n"),
+        (
+            "projects/p/decisions.md",
+            "# P decisions\n\n## Meeting outcome\n",
+        ),
+        ("projects/p/open-threads.md", "# P threads\n"),
+        ("notes.md", "# Notes\n\n## 2026-12-01\n"),
+    ]);
+    let got = names_lines(&fx);
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert!(
+        got[0].contains("notes.md") || got[1].contains("notes.md"),
+        "{got:?}"
     );
 }
 
