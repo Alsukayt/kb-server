@@ -10,6 +10,8 @@ use crate::report::{Level, Report};
 pub struct Frontmatter {
     pub fields: Vec<(usize, String, String)>,
     pub closed: bool,
+    /// The 1-based line number of the closing `---`, when there is one.
+    pub end_line: Option<usize>,
 }
 
 /// Reads the block at the top of a note: a first line `---`, then fields,
@@ -32,6 +34,7 @@ pub fn frontmatter(text: &str) -> Option<Frontmatter> {
             return Some(Frontmatter {
                 fields,
                 closed: true,
+                end_line: Some(i + 1),
             });
         }
         if line.starts_with([' ', '\t', '#', '-']) {
@@ -44,6 +47,7 @@ pub fn frontmatter(text: &str) -> Option<Frontmatter> {
     Some(Frontmatter {
         fields,
         closed: false,
+        end_line: None,
     })
 }
 

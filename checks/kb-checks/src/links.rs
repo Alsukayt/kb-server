@@ -212,21 +212,24 @@ pub fn check_router_lines(notes: &Notes, report: &mut Report) {
         };
         // The frontmatter block is not a router line.
         let skip = match frontmatter(text) {
-            Some(fm) if fm.closed && !cfg!(feature = "break_router_line_frontmatter") => text
-                .lines()
-                .skip(1)
-                .position(|l| l.trim_end() == "---")
-                .map_or(0, |p| p + 2),
+            Some(fm) if !cfg!(feature = "break_router_line_frontmatter") => {
+                fm.end_line.unwrap_or(0)
+            }
             _ => 0,
         };
         let all = all.into_iter().filter(|(line, _)| *line > skip);
-        let iso = re!(r"\b\d{4}-\d{2}-\d{2}\b");
+        let iso =
+            re!(r"\b\d{4}-\d{2}-\d{2}\b|\b\d{4}/\d{2}/\d{2}\b|\b\d{1,2}[./]\d{1,2}[./]\d{4}\b");
+        let spans = re!(r"`[^`]*`|\]\([^)]*\)");
         let named = regex::Regex::new(&format!(
             r"(?i)\b(?:\d{{1,2}}(?:st|nd|rd|th)?\s+)?{MONTH}\.?\s+(?:\d{{1,2}}(?:st|nd|rd|th)?,?\s+)?\d{{4}}\b"
         ))
         .expect("a fixed pattern compiles");
         for (line, l) in all {
-            if !cfg!(feature = "break_check_router_date") && (iso.is_match(l) || named.is_match(l))
+            // A date inside a path or a link target is part of a name.
+            let bare = spans.replace_all(l, " ");
+            if !cfg!(feature = "break_check_router_date")
+                && (iso.is_match(&bare) || named.is_match(&bare))
             {
                 report.push(2, Level::Warn, &n.path, line, "router line holds a date");
             }
