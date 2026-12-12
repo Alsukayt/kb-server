@@ -691,6 +691,7 @@ async fn run<S: Storage>(
                 heading: args.text("heading"),
                 text: args.text("text"),
                 expect_sha: args.text("expect_sha"),
+                allow_shrink: false,
             };
             let out = writes::replace_section(store, &context(caller, args), req).await;
             written(store, caller, out).await

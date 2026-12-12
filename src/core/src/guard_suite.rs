@@ -100,7 +100,12 @@ macro_rules! guard_suite {
             replace_section_refuses_archive,
             replace_section_refuses_outline_change,
             replace_section_refuses_moved_branch,
+            replace_section_refuses_shrink,
+            replace_section_allows_short_now_refresh,
+            replace_section_refuses_unclosed_fence_at_end,
+            replace_section_refuses_hidden_headings,
             append_refuses_now,
+            append_refuses_now_in_any_case,
             write_creates_file,
             write_replaces_with_sha,
             write_allows_half_and_allow_shrink,
@@ -1150,6 +1155,7 @@ fn replace_req<'a>(
         heading,
         text,
         expect_sha,
+        allow_shrink: false,
     }
 }
 
@@ -1201,7 +1207,10 @@ pub async fn replace_section_last_and_empty<S: Storage>(store: S) {
     let got = writes::replace_section(
         &s,
         &context(),
-        replace_req("notes/plan.md", "## Now", " \n", &sha),
+        ReplaceSectionRequest {
+            allow_shrink: true,
+            ..replace_req("notes/plan.md", "## Now", " \n", &sha)
+        },
     )
     .await;
     let want = "# Plan\n\n## Now\n\n## History\n\n- two\n";
@@ -1409,6 +1418,126 @@ pub async fn replace_section_refuses_moved_branch<S: Storage>(store: S) {
         at_head(&s, "notes/plan.md").await.as_deref(),
         Some(other.as_str())
     );
+}
+
+const SHRINK_FILE: &str = "# Plan\n\nIntro line.\n\n## Now\n\nToday.\n\n## History\n\n- first entry of the long history list\n- second entry of the long history list\n- third entry of the long history list\n- fourth entry of the long history list\n";
+
+/// Replace section applies kb_write's shrink rule to the whole file: a
+/// result under half the old length is refused unless allow_shrink is set.
+/// Replacing the title section with nothing would leave only its heading.
+pub async fn replace_section_refuses_shrink<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    seed(&s, &[("notes/plan.md", SHRINK_FILE)]).await;
+    let sha = sha_at_head(&s, "notes/plan.md").await;
+    let before = head(&s).await;
+    let old_bytes = SHRINK_FILE.len();
+    let got = writes::replace_section(
+        &s,
+        &context(),
+        replace_req("notes/plan.md", "# Plan", "", &sha),
+    )
+    .await;
+    refused(
+        got,
+        &WriteError::Shrink {
+            old_bytes,
+            new_bytes: "# Plan\n".len(),
+        },
+    );
+    let want = "# Plan\n\nIntro line.\n\n## Now\n\nToday.\n\n## History\n\nx\n";
+    let got = writes::replace_section(
+        &s,
+        &context(),
+        replace_req("notes/plan.md", "## History", "x", &sha),
+    )
+    .await;
+    refused(
+        got,
+        &WriteError::Shrink {
+            old_bytes,
+            new_bytes: want.len(),
+        },
+    );
+    assert_eq!(head(&s).await, before);
+    let got = writes::replace_section(
+        &s,
+        &context(),
+        ReplaceSectionRequest {
+            allow_shrink: true,
+            ..replace_req("notes/plan.md", "## History", "x", &sha)
+        },
+    )
+    .await;
+    written(&s, got, "notes/plan.md", want).await;
+}
+
+/// A shorter Now that keeps the file over half its length needs no flag.
+pub async fn replace_section_allows_short_now_refresh<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    seed(&s, &[("notes/plan.md", SHRINK_FILE)]).await;
+    let sha = sha_at_head(&s, "notes/plan.md").await;
+    let got = writes::replace_section(
+        &s,
+        &context(),
+        replace_req("notes/plan.md", "## Now", "Done.", &sha),
+    )
+    .await;
+    let want = SHRINK_FILE.replace("Today.", "Done.");
+    written(&s, got, "notes/plan.md", &want).await;
+}
+
+/// A text that leaves a code fence open is refused even in the last
+/// section, where no heading follows that it could hide.
+pub async fn replace_section_refuses_unclosed_fence_at_end<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    seed(&s, &[("notes/plan.md", PLAN)]).await;
+    let sha = sha_at_head(&s, "notes/plan.md").await;
+    let before = head(&s).await;
+    for text in ["- two\n\n```\ncode", "- two\n\n~~~~\n", "````\n```"] {
+        let got = writes::replace_section(
+            &s,
+            &context(),
+            replace_req("notes/plan.md", "## History", text, &sha),
+        )
+        .await;
+        match got {
+            Ok(o) => panic!("{text:?}: expected OutlineChange, the write succeeded: {o:?}"),
+            Err(e) => assert_eq!(e, WriteError::OutlineChange, "{text:?}"),
+        }
+    }
+    assert_eq!(head(&s).await, before);
+}
+
+/// A text that changes how the lines before it are read is refused: in a
+/// file that opens with an unclosed frontmatter line, a body line of three
+/// hyphens would close it and hide every heading above.
+pub async fn replace_section_refuses_hidden_headings<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    let file = "---\n# Plan\n\n## Now\n\nOld.\n";
+    seed(&s, &[("notes/a.md", file)]).await;
+    let sha = sha_at_head(&s, "notes/a.md").await;
+    let before = head(&s).await;
+    let got = writes::replace_section(
+        &s,
+        &context(),
+        replace_req("notes/a.md", "## Now", "---", &sha),
+    )
+    .await;
+    refused(got, &WriteError::OutlineChange);
+    assert_eq!(head(&s).await, before);
+}
+
+/// Append refuses Now in any case and with a closing run of hashes.
+pub async fn append_refuses_now_in_any_case<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    let file = "# A\n\n## now\n\nOld.\n\n## NOW\n\nx\n\n## Now ##\n\ny\n";
+    seed(&s, &[("notes/a.md", file)]).await;
+    let before = head(&s).await;
+    for heading in ["## now", "## NOW", "## Now ##", "### nOw #"] {
+        let got = append(&s, &context(), append_req("notes/a.md", heading, "- more")).await;
+        refused(got, &WriteError::NowIsReplaced);
+    }
+    assert_eq!(head(&s).await, before);
 }
 
 /// Append refuses the section named Now, at any level and with any spaces,

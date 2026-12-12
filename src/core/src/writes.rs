@@ -321,6 +321,8 @@ pub struct ReplaceSectionRequest<'a> {
     pub text: &'a str,
     /// The blob sha the caller read. Required.
     pub expect_sha: &'a str,
+    /// Allows a result under half the old length of the file.
+    pub allow_shrink: bool,
 }
 
 /// Renames a file in one commit.

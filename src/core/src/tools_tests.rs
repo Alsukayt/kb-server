@@ -556,7 +556,14 @@ fn input_schemas_are_strict() {
         ),
         (
             "kb_replace_section",
-            &["path", "heading", "text", "expect_sha", "reason"],
+            &[
+                "path",
+                "heading",
+                "text",
+                "expect_sha",
+                "allow_shrink",
+                "reason",
+            ],
             &["path", "heading", "text", "expect_sha", "reason"],
         ),
         (
@@ -3056,6 +3063,50 @@ fn replace_section_refusals_through_the_tool() {
         );
     }
     assert_eq!(s.commit_count(), before);
+}
+
+#[test]
+fn replace_section_shrink_through_the_tool() {
+    let s = seeded_long();
+    let before = s.commit_count();
+    let sha = BlobSha::of(LONG);
+    let args = json!({
+        "path": LONG_PATH,
+        "heading": "# Beta",
+        "text": "",
+        "expect_sha": sha.as_str(),
+        "reason": "try",
+    });
+    let f = failed(call(&s, &writer(), "kb_replace_section", args.clone()));
+    assert!(
+        f.error.to_string().contains("set allow_shrink"),
+        "{}",
+        f.error
+    );
+    assert_eq!(s.commit_count(), before);
+    let mut args = args;
+    args["allow_shrink"] = json!(true);
+    ok(call(&s, &writer(), "kb_replace_section", args));
+    assert_eq!(s.commit_count(), before + 1);
+    let spec = TOOLS
+        .iter()
+        .find(|t| t.name == "kb_replace_section")
+        .expect("tool");
+    assert!(
+        spec.description.contains("archive/"),
+        "{}",
+        spec.description
+    );
+    assert!(
+        spec.description.contains("allow_shrink"),
+        "{}",
+        spec.description
+    );
+    let schema = spec.input_schema();
+    assert_eq!(
+        schema["properties"]["allow_shrink"]["type"],
+        json!("boolean")
+    );
 }
 
 #[test]

@@ -262,7 +262,7 @@ pub(crate) fn setext_headings(lines: &[&str]) -> Vec<Heading> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Heading, heading_level, headings};
+    use super::{Heading, heading_level, headings, title};
 
     #[test]
     fn debug_of_heading_hides_text() {
@@ -294,5 +294,16 @@ mod tests {
         let lines: Vec<&str> = file.split('\n').collect();
         let found: Vec<String> = headings(&lines).into_iter().map(|h| h.text).collect();
         assert_eq!(found, vec!["# One", "## Two"]);
+    }
+
+    #[test]
+    fn title_drops_a_closing_run_of_hashes() {
+        assert_eq!(title("## Now"), "Now");
+        assert_eq!(title("## Now ##"), "Now");
+        assert_eq!(title("## Now #"), "Now");
+        assert_eq!(title("  ### Now   ####  "), "Now");
+        assert_eq!(title("## C#"), "C#");
+        assert_eq!(title("## #"), "");
+        assert_eq!(title("##"), "");
     }
 }
