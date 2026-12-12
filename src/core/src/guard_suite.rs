@@ -132,6 +132,7 @@ macro_rules! guard_suite {
             size_malformed_limits_refuse_every_write,
             size_move_refuses_router_above_limit,
             size_move_allows_note_at_limit,
+            size_move_allows_note_above_limit,
             move_renames_in_one_commit,
             move_out_of_archive,
             move_refuses_existing_destination,
@@ -2498,21 +2499,49 @@ pub async fn size_malformed_limits_refuse_every_write<S: Storage>(store: S) {
 pub async fn size_move_refuses_router_above_limit<S: Storage>(store: S) {
     let s = Probe::new(store);
     let area = crate::limits::DEFAULT.area_router_max_bytes;
+    let root = crate::limits::DEFAULT.root_router_max_bytes;
     let size = area + 1000;
     assert!(size <= NOTE_MAX);
     seed(&s, &[("notes/big.md", &note_of(size))]).await;
     let before = head(&s).await;
-    for to in ["projects/README.md", "users/sample-user/README.md"] {
+    for (to, limit) in [
+        ("README.md", root),
+        ("projects/README.md", area),
+        ("users/sample-user/README.md", area),
+    ] {
         let got = writes::move_note(&s, &context(), move_req("notes/big.md", to)).await;
         refused(
             got,
             &WriteError::TooLarge {
                 new_bytes: size,
-                limit: area,
+                limit,
             },
         );
     }
     assert_eq!(head(&s).await, before);
+}
+
+/// A note already above the note limit moves to another note path and
+/// into archive/: a move never changes the size, so only a router
+/// destination is held to a limit.
+pub async fn size_move_allows_note_above_limit<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    let big = note_of(NOTE_MAX + 1);
+    seed(&s, &[("notes/big.md", &big)]).await;
+    writes::move_note(&s, &context(), move_req("notes/big.md", "notes/other.md"))
+        .await
+        .expect("a note above the limit moves to a note path");
+    writes::move_note(
+        &s,
+        &context(),
+        move_req("notes/other.md", "archive/notes/big.md"),
+    )
+    .await
+    .expect("a note above the limit moves into archive/");
+    assert_eq!(
+        at_head(&s, "archive/notes/big.md").await.as_deref(),
+        Some(big.as_str())
+    );
 }
 
 /// A move never changes the size: a note at the note limit moves.
