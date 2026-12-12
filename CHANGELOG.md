@@ -4,6 +4,11 @@ All notable changes are listed here, newest first. The versions follow
 semantic versioning. Before 1.0.0 a minor version may change the structure of
 a notes repository. A release that does so ships a migration and says so here.
 
+## Unreleased
+
+- kb_router takes an optional area (root, projects or users/ and your own folder). With it, the answer holds only that router, the rules and the list of areas. Without it, the answer is the same as in version 0.1. Another person's folder is never an area.
+- The checks warn on a router line that holds a date or is longer than 300 characters. Code fences and frontmatter are not looked at.
+
 ## 0.1.0 (12 December 2026)
 
 The first release. Before it, a full setup was followed end to end on

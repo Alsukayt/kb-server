@@ -146,9 +146,14 @@ pub const TOOLS: &[ToolSpec] = &[
     },
     ToolSpec {
         name: "kb_router",
-        description: "Returns the standing rules and the routers of the knowledge base (the root, projects and your own area), all read at one commit, which it names. Call it first, match the request against the router lines, then read the file a line names with kb_read. Follow the rules in every answer.",
+        description: "Returns the standing rules and the routers of the knowledge base (the root, projects and your own area), all read at one commit, which it names. Call it first, match the request against the router lines, then read the file a line names with kb_read. Optional area (root, projects or users/ and your own folder) returns only that router, the rules and the list of areas, which is lighter: read the root first, then the one area you need. Follow the rules in every answer.",
         writes: false,
-        fields: &[],
+        fields: &[Field {
+            name: "area",
+            kind: Kind::Text,
+            required: false,
+            description: "One area: root, projects or users/<your folder>. Default: all routers, as in version 1.",
+        }],
     },
     ToolSpec {
         name: "kb_read",
@@ -342,6 +347,8 @@ pub enum ArgProblem {
     },
     /// `at` is not a full commit id.
     BadCommit,
+    /// `area` is not one the caller may ask for.
+    BadArea,
     /// A text argument is longer than [`MAX_TEXT_ARG_BYTES`].
     TooLong {
         /// The argument.
@@ -368,6 +375,9 @@ impl fmt::Display for ArgProblem {
             ArgProblem::BadCommit => {
                 f.write_str("argument at must be a full commit id: 40 or 64 lowercase hex digits")
             }
+            ArgProblem::BadArea => f.write_str(
+                "argument area must be root, projects or users/ followed by your own folder name",
+            ),
             ArgProblem::TooLong { field } => write!(
                 f,
                 "argument {field} is longer than {MAX_TEXT_ARG_BYTES} bytes"
@@ -609,8 +619,19 @@ async fn run<S: Storage>(
     match spec.name {
         "kb_status" => status(store, server, caller).await,
         "kb_router" => {
-            let r = router::assemble(store, caller).await?;
+            let only = match args.opt("area") {
+                Some(a) => Some(
+                    router::area_path(caller, a)
+                        .ok_or(ToolError::Arguments(ArgProblem::BadArea))?,
+                ),
+                None => None,
+            };
+            let light = only.is_some();
+            let r = router::assemble(store, caller, only).await?;
             let mut v = json!({ "commit": r.commit.as_str(), "routers": r.areas_json() });
+            if light {
+                v["areas"] = json!(router::area_names(caller));
+            }
             with_rules(&mut v, &r.rules);
             Ok(v)
         }

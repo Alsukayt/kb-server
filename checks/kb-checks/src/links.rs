@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+use crate::meta::frontmatter;
 use crate::notes::{Notes, is_archive, is_router, prose_lines, re, skipped_as_archive, user_of};
 use crate::report::{Level, Report};
 
@@ -188,6 +189,56 @@ pub fn check_unnamed_notes(notes: &Notes, report: &mut Report) {
         let in_scope = p.starts_with("projects/") || p.starts_with("users/");
         if in_scope && !skipped_as_archive(p) && !is_router(p) && !named.contains(p) {
             report.push(2, Level::Warn, p, 0, "note is not named in any router");
+        }
+    }
+}
+
+/// The longest router line, in characters, before check 2 warns.
+pub const MAX_ROUTER_LINE: usize = 300;
+
+/// Check 2. A router line holds trigger phrases and a path, not a story. It
+/// warns on a line with a date or a line longer than [`MAX_ROUTER_LINE`]
+/// characters. Lines inside code fences are not looked at.
+pub fn check_router_lines(notes: &Notes, report: &mut Report) {
+    const MONTH: &str = "(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)";
+    for n in &notes.notes {
+        let (Some(text), true) = (n.text.as_deref(), is_router(&n.path)) else {
+            continue;
+        };
+        let all: Vec<(usize, &str)> = if cfg!(feature = "break_router_line_fence") {
+            text.lines().enumerate().map(|(i, l)| (i + 1, l)).collect()
+        } else {
+            prose_lines(text)
+        };
+        // The frontmatter block is not a router line.
+        let skip = match frontmatter(text) {
+            Some(fm) if fm.closed && !cfg!(feature = "break_router_line_frontmatter") => text
+                .lines()
+                .skip(1)
+                .position(|l| l.trim_end() == "---")
+                .map_or(0, |p| p + 2),
+            _ => 0,
+        };
+        let all = all.into_iter().filter(|(line, _)| *line > skip);
+        let iso = re!(r"\b\d{4}-\d{2}-\d{2}\b");
+        let named = regex::Regex::new(&format!(
+            r"(?i)\b(?:\d{{1,2}}(?:st|nd|rd|th)?\s+)?{MONTH}\.?\s+(?:\d{{1,2}}(?:st|nd|rd|th)?,?\s+)?\d{{4}}\b"
+        ))
+        .expect("a fixed pattern compiles");
+        for (line, l) in all {
+            if !cfg!(feature = "break_check_router_date") && (iso.is_match(l) || named.is_match(l))
+            {
+                report.push(2, Level::Warn, &n.path, line, "router line holds a date");
+            }
+            if !cfg!(feature = "break_check_router_long") && l.chars().count() > MAX_ROUTER_LINE {
+                report.push(
+                    2,
+                    Level::Warn,
+                    &n.path,
+                    line,
+                    "router line is longer than 300 characters",
+                );
+            }
         }
     }
 }
