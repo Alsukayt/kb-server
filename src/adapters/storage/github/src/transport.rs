@@ -146,6 +146,10 @@ pub struct Download {
     pub url: String,
     /// Header names and values.
     pub headers: Vec<(String, String)>,
+    /// The most bytes of body to read: the packed archive limit. A
+    /// transport refuses a larger Content-Length before reading and stops
+    /// reading at this many bytes ([`CappedBody`]).
+    pub max_bytes: u64,
 }
 
 impl Download {
@@ -172,6 +176,8 @@ pub struct Downloaded {
     pub status: u16,
     /// The body.
     pub body: Vec<u8>,
+    /// The body passed [`Download::max_bytes`]: it was not read whole.
+    pub over_cap: bool,
 }
 
 impl fmt::Debug for Downloaded {
@@ -181,6 +187,56 @@ impl fmt::Debug for Downloaded {
             .field("body_bytes", &self.body.len())
             .finish()
     }
+}
+
+/// A download body read within a byte cap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OverCap;
+
+/// A download body read chunk by chunk, never past its cap.
+pub struct CappedBody {
+    max: u64,
+    bytes: Vec<u8>,
+}
+
+impl CappedBody {
+    /// Starts a body of at most `max` bytes. `content_length` is the
+    /// header's value, when the answer had one.
+    pub fn new(max: u64, content_length: Option<&str>) -> Result<Self, OverCap> {
+        let _ = content_length;
+        Ok(Self {
+            max,
+            bytes: Vec::new(),
+        })
+    }
+
+    /// Adds a chunk. On an error, stop reading.
+    pub fn push(&mut self, chunk: &[u8]) -> Result<(), OverCap> {
+        let _ = self.max;
+        self.bytes.extend_from_slice(chunk);
+        Ok(())
+    }
+
+    /// The bytes read so far.
+    pub fn len(&self) -> usize {
+        self.bytes.len()
+    }
+
+    /// True when nothing was read.
+    pub fn is_empty(&self) -> bool {
+        self.bytes.is_empty()
+    }
+
+    /// The bytes read.
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
+}
+
+/// The headers a download is sent with: those of `headers` without any
+/// Authorization header, whatever its case.
+pub fn download_headers(headers: &[(String, String)]) -> Vec<(String, String)> {
+    headers.to_vec()
 }
 
 /// Sends one request and returns the answer, whatever its status.

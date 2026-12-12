@@ -880,6 +880,7 @@ impl<T: Transport> Storage for GitHubStore<T> {
             .download(Download {
                 url: link.to_owned(),
                 headers,
+                max_bytes: limits.max_packed_bytes,
             })
             .await
             .map_err(|_| adapter("the archive download did not complete", None))?;

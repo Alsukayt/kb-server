@@ -184,6 +184,7 @@ impl Transport for GitHubTransport {
         Ok(Downloaded {
             status: got.status,
             body: got.body,
+            over_cap: false,
         })
     }
 }

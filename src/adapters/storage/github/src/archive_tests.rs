@@ -295,3 +295,173 @@ fn debug_of_archived_file_hides_content() {
     };
     assert!(!format!("{f:?}").contains("distinctive"));
 }
+
+/// Bytes that deflate barely shrinks, from a fixed seed.
+fn noise(n: usize) -> String {
+    let alphabet = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/";
+    let mut x: u64 = 0x5e2_1234_5678;
+    (0..n)
+        .map(|_| {
+            x = x
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            char::from(alphabet[(x >> 58) as usize])
+        })
+        .collect()
+}
+
+const CAP: u64 = 50_000;
+
+fn big_sim() -> Sim {
+    let big = noise(200_000);
+    Sim::with_files(&[("notes/big.md", big.as_str())])
+}
+
+#[test]
+fn archive_download_stops_reading_at_the_cap() {
+    let sim = big_sim();
+    let tight = ArchiveLimits {
+        max_packed_bytes: CAP,
+        ..WIDE
+    };
+    assert_eq!(archive(&sim, &tight).err(), Some(StorageError::OverBudget));
+    assert_eq!(sim.downloads()[0].max_bytes, CAP);
+    let read = sim.0.borrow().download_read;
+    assert!(read as u64 <= CAP, "read {read} bytes past a cap of {CAP}");
+}
+
+#[test]
+fn archive_download_refuses_a_large_content_length() {
+    let sim = big_sim();
+    sim.0.borrow_mut().send_length = true;
+    sim.0.borrow_mut().download_read = usize::MAX;
+    let tight = ArchiveLimits {
+        max_packed_bytes: CAP,
+        ..WIDE
+    };
+    assert_eq!(archive(&sim, &tight).err(), Some(StorageError::OverBudget));
+    let read = sim.0.borrow().download_read;
+    assert_eq!(read, usize::MAX, "the body was read: {read} bytes");
+}
+
+#[test]
+fn capped_body_refuses_past_its_cap() {
+    use crate::transport::{CappedBody, OverCap};
+    assert_eq!(CappedBody::new(10, Some("11")).err(), Some(OverCap));
+    assert!(CappedBody::new(10, Some("10")).is_ok());
+    assert!(CappedBody::new(10, None).is_ok());
+    let mut b = CappedBody::new(10, None).expect("body");
+    assert_eq!(b.push(b"123456"), Ok(()));
+    assert_eq!(b.push(b"7890"), Ok(()));
+    assert_eq!(b.push(b"x"), Err(OverCap));
+    assert!(b.len() <= 10, "{}", b.len());
+    let mut b = CappedBody::new(10, None).expect("body");
+    assert_eq!(b.push(&[0u8; 11]), Err(OverCap));
+    assert!(b.len() <= 10, "{}", b.len());
+}
+
+#[test]
+fn download_headers_drop_authorization() {
+    use crate::transport::download_headers;
+    let given = vec![
+        ("User-Agent".to_owned(), "kb".to_owned()),
+        ("Authorization".to_owned(), "Bearer t-5e2".to_owned()),
+        ("AUTHORIZATION".to_owned(), "token t-5e2".to_owned()),
+    ];
+    assert_eq!(
+        download_headers(&given),
+        vec![("User-Agent".to_owned(), "kb".to_owned())]
+    );
+}
+
+/// A tar file with the global header and the top folder, then `rest`
+/// (already blocks), then the end blocks.
+fn raw_tar(top: &str, rest: &[u8], end: bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    let global = sim::pax_record("comment", &"1".repeat(40));
+    out.extend_from_slice(&sim::tar_header(
+        "pax_global_header",
+        "",
+        global.len(),
+        b'g',
+        "",
+    ));
+    sim::tar_body(&mut out, global.as_bytes());
+    out.extend_from_slice(&sim::tar_header(&format!("{top}/"), "", 0, b'5', ""));
+    out.extend_from_slice(rest);
+    if end {
+        out.extend(std::iter::repeat_n(0u8, 1024));
+    }
+    out
+}
+
+/// A file entry whose path comes from a meta entry of `kind` (`x` or `L`).
+fn named_by(kind: u8, full: &str, content: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let meta = if kind == b'x' {
+        sim::pax_record("path", full)
+    } else {
+        format!("{full}\0")
+    };
+    out.extend_from_slice(&sim::tar_header("././@LongLink", "", meta.len(), kind, ""));
+    sim::tar_body(&mut out, meta.as_bytes());
+    out.extend_from_slice(&sim::tar_header("short-name", "", content.len(), b'0', ""));
+    sim::tar_body(&mut out, content);
+    out
+}
+
+#[test]
+fn archive_reads_gnu_long_names() {
+    let long = format!("o-r-1234567/projects/{}/n.md", "g".repeat(120));
+    let tar = raw_tar("o-r-1234567", &named_by(b'L', &long, b"# G\n"), true);
+    let got = answered(gzip(&tar)).expect("archive");
+    assert_eq!(paths(&got), vec![&long["o-r-1234567/".len()..]]);
+    assert_eq!(got[0].content, b"# G\n");
+}
+
+#[test]
+fn archive_refuses_a_path_under_another_top_folder() {
+    for kind in [b'x', b'L'] {
+        let tar = raw_tar("o-r-1234567", &named_by(kind, "other-top/a.md", b"x"), true);
+        let r = answered(gzip(&tar));
+        assert!(
+            matches!(r, Err(StorageError::Adapter { .. })),
+            "{}: {:?}",
+            char::from(kind),
+            r.map(|f| f.into_iter().map(|f| f.path).collect::<Vec<_>>())
+        );
+    }
+    // The same path under the right top folder is read.
+    let tar = raw_tar(
+        "o-r-1234567",
+        &named_by(b'x', "o-r-1234567/a.md", b"x"),
+        true,
+    );
+    assert_eq!(paths(&answered(gzip(&tar)).expect("archive")), vec!["a.md"]);
+}
+
+#[test]
+fn archive_refuses_an_oversized_meta_entry() {
+    for kind in [b'x', b'L'] {
+        let long = format!("o-r-1234567/{}.md", "m".repeat(70 * 1024));
+        let tar = raw_tar("o-r-1234567", &named_by(kind, &long, b"x"), true);
+        let r = answered(gzip(&tar));
+        assert!(
+            matches!(r, Err(StorageError::Adapter { .. })),
+            "{}: {:?}",
+            char::from(kind),
+            r.map(|f| f.len())
+        );
+    }
+}
+
+#[test]
+fn archive_refuses_a_tar_without_end_blocks() {
+    let entries: Vec<TarEntry> = vec![("a.md".to_owned(), b'0', b"# A\n".to_vec(), String::new())];
+    let tar = build_tar("o-r-1234567", &"1".repeat(40), &entries, false);
+    let cut = tar[..tar.len() - 1024].to_vec();
+    assert!(matches!(
+        answered(gzip(&cut)),
+        Err(StorageError::Adapter { .. })
+    ));
+}

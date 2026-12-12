@@ -22,7 +22,8 @@
 
 use crate::base64;
 use crate::transport::{
-    DOWNLOAD_BASE, Download, Downloaded, Method, Request, Response, Transport, TransportError,
+    CappedBody, DOWNLOAD_BASE, Download, Downloaded, Method, Request, Response, Transport,
+    TransportError,
 };
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -176,6 +177,10 @@ pub struct State {
     pub download_answer: Option<(u16, Vec<u8>)>,
     /// Every archive entry gets a pax header naming its path.
     pub pax_all: bool,
+    /// Downloads send a Content-Length header.
+    pub send_length: bool,
+    /// The bytes of download body read, through [`CappedBody`].
+    pub download_read: usize,
     hooks: Vec<Hook>,
     clock: u64,
 }
@@ -701,6 +706,8 @@ impl Sim {
             downloads: Vec::new(),
             download_answer: None,
             pax_all: false,
+            send_length: false,
+            download_read: 0,
             hooks: Vec::new(),
             clock: 0,
         };
@@ -793,7 +800,7 @@ fn put_field(h: &mut [u8; 512], at: usize, bytes: &[u8]) {
     h[at..at + bytes.len()].copy_from_slice(bytes);
 }
 
-fn tar_header(name: &str, prefix: &str, size: usize, kind: u8, link: &str) -> [u8; 512] {
+pub fn tar_header(name: &str, prefix: &str, size: usize, kind: u8, link: &str) -> [u8; 512] {
     let mut h = [0u8; 512];
     put_field(&mut h, 0, &name.as_bytes()[..name.len().min(100)]);
     put_field(&mut h, 100, b"0000644\0");
@@ -812,14 +819,14 @@ fn tar_header(name: &str, prefix: &str, size: usize, kind: u8, link: &str) -> [u
     h
 }
 
-fn tar_body(out: &mut Vec<u8>, data: &[u8]) {
+pub fn tar_body(out: &mut Vec<u8>, data: &[u8]) {
     out.extend_from_slice(data);
     let pad = (512 - data.len() % 512) % 512;
     out.extend(std::iter::repeat_n(0u8, pad));
 }
 
 /// One pax record, its length counting itself.
-fn pax_record(key: &str, value: &str) -> String {
+pub fn pax_record(key: &str, value: &str) -> String {
     let rest = format!(" {key}={value}\n");
     let mut len = rest.len() + 1;
     while format!("{len}{rest}").len() != len {
@@ -919,12 +926,17 @@ impl Transport for Sim {
         let mut s = self.0.borrow_mut();
         s.downloads.push(d.clone());
         if let Some((status, body)) = s.download_answer.take() {
-            return Ok(Downloaded { status, body });
+            return Ok(Downloaded {
+                status,
+                body,
+                over_cap: false,
+            });
         }
         if d.header("authorization").is_some() {
             return Ok(Downloaded {
                 status: 400,
                 body: b"an archive link takes no credential".to_vec(),
+                over_cap: false,
             });
         }
         let start = format!("{DOWNLOAD_HOST}{OWNER}/{REPO}/legacy.tar.gz/");
@@ -937,15 +949,39 @@ impl Transport for Sim {
             return Ok(Downloaded {
                 status: 404,
                 body: Vec::new(),
+                over_cap: false,
             });
         };
         if !s.commits.contains_key(sha) {
             return Ok(Downloaded {
                 status: 404,
                 body: Vec::new(),
+                over_cap: false,
             });
         }
-        let body = s.tarball(sha);
-        Ok(Downloaded { status: 200, body })
+        let full = s.tarball(sha);
+        // Read as a transport does: refused on its length, or chunk by
+        // chunk up to the cap.
+        let length = s.send_length.then(|| full.len().to_string());
+        let Ok(mut body) = CappedBody::new(d.max_bytes, length.as_deref()) else {
+            return Ok(Downloaded {
+                status: 200,
+                body: Vec::new(),
+                over_cap: true,
+            });
+        };
+        let mut over_cap = false;
+        for chunk in full.chunks(1024) {
+            if body.push(chunk).is_err() {
+                over_cap = true;
+                break;
+            }
+        }
+        s.download_read = body.len();
+        Ok(Downloaded {
+            status: 200,
+            body: body.into_bytes(),
+            over_cap,
+        })
     }
 }

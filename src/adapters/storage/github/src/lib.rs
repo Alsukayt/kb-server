@@ -37,8 +37,8 @@ pub mod transport;
 
 pub use store::{API_VERSION, ConfigError, GitHubStore, MAX_FILE_BYTES, USER_AGENT};
 pub use transport::{
-    API_BASE, DOWNLOAD_BASE, Download, Downloaded, Method, Request, Response, Transport,
-    TransportError,
+    API_BASE, CappedBody, DOWNLOAD_BASE, Download, Downloaded, Method, OverCap, Request, Response,
+    Transport, TransportError, download_headers,
 };
 
 #[cfg(test)]

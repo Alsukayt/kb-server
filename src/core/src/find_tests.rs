@@ -391,6 +391,8 @@ struct Counting<'a> {
     lists: Cell<usize>,
     limits: RefCell<Option<ArchiveLimits>>,
     over: bool,
+    /// The archive ignores `keep` and returns every file.
+    ignore_keep: bool,
 }
 
 impl<'a> Counting<'a> {
@@ -402,6 +404,7 @@ impl<'a> Counting<'a> {
             lists: Cell::new(0),
             limits: RefCell::new(None),
             over: false,
+            ignore_keep: false,
         }
     }
 }
@@ -437,8 +440,42 @@ impl Storage for Counting<'_> {
         if self.over {
             return Err(StorageError::OverBudget);
         }
+        if self.ignore_keep {
+            return self.inner.archive(at, &|_| true, limits).await;
+        }
         self.inner.archive(at, keep, limits).await
     }
+}
+
+#[test]
+fn find_paid_plan_filters_the_archive_again() {
+    let s = seeded();
+    for area in ["users", "users/other-user", "projects/alpha"] {
+        let mut c = Counting::new(&s);
+        c.ignore_keep = true;
+        let v = ok(&c, FindPlan::Paid, area);
+        let text = v.to_string();
+        for leak in ["OTHER-PERSONAL-5e2", "DOT-5e2", "ARCHIVED-5e2"] {
+            assert!(!text.contains(leak), "{area}: {leak} in {text}");
+        }
+        for p in paths(&v) {
+            assert!(p.starts_with(area), "{area}: {p}");
+        }
+    }
+}
+
+/// The paid limits leave one call well under half of a 128 MB isolate:
+/// the packed body and the kept files, each counted twice for the copies
+/// a platform may make, stay within 64 MiB.
+#[test]
+fn find_paid_limits_fit_half_an_isolate() {
+    let l = PAID_LIMITS;
+    let mib = 1024 * 1024;
+    assert!(
+        2 * l.max_packed_bytes + 2 * l.max_kept_bytes <= 64 * mib,
+        "{l:?}"
+    );
+    assert!(l.max_kept_bytes <= l.max_unpacked_bytes);
 }
 
 #[test]

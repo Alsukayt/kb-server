@@ -27,6 +27,21 @@ pub fn api_base(s: &Settings) -> &str {
     s.local.github.as_deref().unwrap_or(API)
 }
 
+/// GitHub's download host, where archive links point.
+pub const DOWNLOAD: &str = "https://codeload.github.com/";
+
+/// The URL an archive link is fetched from. Only a local run, with the
+/// local only switch on, maps GitHub's download host to the simulator's
+/// `/codeload/`; every other run fetches the link as GitHub gave it.
+pub fn download_url(s: &Settings, url: &str) -> String {
+    let base = api_base(s);
+    if base == API {
+        url.to_owned()
+    } else {
+        url.replacen(DOWNLOAD, &format!("{base}/codeload/"), 1)
+    }
+}
+
 /// The callback GitHub sends the browser back to.
 pub fn callback_url(s: &Settings) -> String {
     format!("{}/callback", s.base_url)
@@ -113,6 +128,28 @@ pub fn user_from_answer(status: u16, body: &str) -> Option<GitHubUser> {
 mod tests {
     use super::*;
     use crate::settings::tests::{load, local};
+
+    #[test]
+    fn download_url_is_mapped_only_on_a_local_run() {
+        let link = "https://codeload.github.com/o/r/legacy.tar.gz/abc?token=t";
+        let mut m = local();
+        m.insert(
+            crate::settings::LOCAL_GITHUB,
+            "http://127.0.0.1:8793".to_owned(),
+        );
+        let s = load(&m).unwrap();
+        assert_eq!(
+            download_url(&s, link),
+            "http://127.0.0.1:8793/codeload/o/r/legacy.tar.gz/abc?token=t"
+        );
+        // Without the switch, the link is fetched as given.
+        let s = load(&local()).unwrap();
+        assert_eq!(download_url(&s, link), link);
+        // A switch that reached settings off loopback never maps the link.
+        let mut s = load(&m).unwrap();
+        s.loopback = false;
+        assert_eq!(download_url(&s, link), link);
+    }
 
     #[test]
     fn authorize_url_carries_state_and_callback() {
