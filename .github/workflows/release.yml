@@ -41,7 +41,10 @@ jobs:
         run: bash scripts/check.sh
       - name: Show the log when a check fails
         if: failure()
-        run: cat logs/check.log
+        run: |
+          # The full log is long and the page cuts it. Show what failed first.
+          grep -n -E 'FAIL|NOT NOTICED|BASELINE FAILS|BAD LINE|NO GUARDS|^=== ' logs/check.log || true
+          tail -n 200 logs/check.log
       # worker-build 0.8.7 is the release that goes with workers-rs 0.8.7,
       # the version in the Worker's Cargo.lock (crates.io, read 4 December
       # 2026: https://crates.io/api/v1/crates/worker-build/versions). It

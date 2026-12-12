@@ -8,7 +8,8 @@ the owner's rules to every answer, and writes changes back as commits.
 Git is the source of truth. The hosting platform and the storage provider sit
 behind adapters.
 
-Status: version 1 is under construction. This is the scaffold.
+Status: version 0.1.0 is the first release. Version 0.2, for notes bases
+that grow large, is planned. See CHANGELOG.md.
 
 ## Layout
 

@@ -4,12 +4,13 @@ All notable changes are listed here, newest first. The versions follow
 semantic versioning. Before 1.0.0 a minor version may change the structure of
 a notes repository. A release that does so ships a migration and says so here.
 
-## 0.1.0 (not yet released)
+## 0.1.0 (12 December 2026)
 
-The first version. It is numbered 0.1.0 because the server has run only under
-local tools and simulated services, apart from the storage adapter, which ran
-against a private GitHub repository. Nothing here has run on Cloudflare yet.
-The number moves to 1.0.0 after a deploy has been checked end to end.
+The first release. Before it, a full setup was followed end to end on
+Cloudflare's free plan: a deploy from source, a sign in, and a write that
+landed as a commit, with ChatGPT (Codex) as the client. The storage adapter
+also ran against a private GitHub repository. The number moves to 1.0.0
+after wider use.
 
 ### What it contains
 
