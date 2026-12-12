@@ -18,7 +18,7 @@ use std::cell::Cell;
 const ME: &str = "sample-user";
 const CLIENT: &str = "test-client";
 const SESSION: &str = "test-session-0001";
-const BUILD: &str = "kb-template 0.1.0 test build";
+const BUILD: &str = "kb-server 0.1.0 test build";
 const CREDENTIAL: &str = "test-credential-value-4f2a9c";
 
 const ORG: &str = "# Organization rules\n\nOrganization text ORG-FULL-7c1.\n\n## Absolute rules\n\n- Organization absolute ORG-ABS-7c1.\n\n## Background\n\nOrganization background ORG-OTHER-7c1.\n";

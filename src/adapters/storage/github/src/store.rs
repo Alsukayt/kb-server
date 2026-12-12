@@ -71,7 +71,7 @@ use std::rc::Rc;
 pub const API_VERSION: &str = "2026-03-10";
 
 /// The User-Agent sent with every request. A product name, never a person.
-pub const USER_AGENT: &str = "kb-template";
+pub const USER_AGENT: &str = "kb-server";
 
 /// The largest file the adapter reads, in bytes. A larger file is refused.
 pub const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;

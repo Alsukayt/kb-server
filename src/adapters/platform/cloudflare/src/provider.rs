@@ -17,7 +17,7 @@ use oauth_provider::token::Prefixes;
 use oauth_provider::{Config, ConfigError, Documents, Provider, Refusal, Storage, bearer};
 
 /// The server's name on the consent page and in the metadata. Invented.
-pub const SERVICE_NAME: &str = "kb-template";
+pub const SERVICE_NAME: &str = "kb-server";
 
 /// The scope clients ask for.
 pub const CLIENT_SCOPE: &str = "mcp";

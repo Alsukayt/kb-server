@@ -158,9 +158,9 @@ mod tests {
 
     fn view<'a>(name: &'a str, redirect: &'a str) -> ConsentView<'a> {
         ConsentView {
-            service_name: "kb-template",
+            service_name: "kb-server",
             client_name: name,
-            about: "kb-template hasn't reviewed this app.",
+            about: "kb-server hasn't reviewed this app.",
             warning: Some("Approve only if you started connecting this app yourself, just now."),
             redirect_uri: redirect,
             pending_id: PENDING,

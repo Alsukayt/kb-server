@@ -153,7 +153,7 @@ mod tests {
     /// request leaves the machine: the program does not exist.
     #[test]
     fn curl_leaves_no_files_behind() {
-        let curl = Curl::with_program("kb-template-no-such-program-7f3a").expect("a folder");
+        let curl = Curl::with_program("kb-server-no-such-program-7f3a").expect("a folder");
         let dir = curl.dir().to_path_buf();
         let request = Request {
             method: Method::Post,

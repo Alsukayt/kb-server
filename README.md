@@ -1,4 +1,4 @@
-# kb-template
+# kb-server
 
 A template that gives an AI assistant a private and lasting memory. The
 memory is plain markdown notes in a git repository. A small server with a

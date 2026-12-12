@@ -61,7 +61,7 @@ jobs:
         run: |
           set -eu
           version="${TAG#v}"
-          name="kb-template-worker-${version}"
+          name="kb-server-worker-${version}"
           worker=src/adapters/platform/cloudflare/worker
           mkdir -p "dist/${name}"
           cp "$worker/wrangler.toml" "$worker/package.json" "$worker/package-lock.json" "dist/${name}/"
@@ -104,6 +104,6 @@ jobs:
         run: |
           set -eu
           version="${TAG#v}"
-          name="kb-template-worker-${version}"
+          name="kb-server-worker-${version}"
           gh release create "$TAG" "dist/${name}.tar.gz" "dist/${name}.tar.gz.sha256" \
             --title "$TAG" --notes "See CHANGELOG.md for what this version contains." --verify-tag

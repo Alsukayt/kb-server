@@ -3,7 +3,7 @@
 # Build first with scripts/build-worker.ps1 (Windows) or worker-build
 # (Linux); wrangler runs no build itself. docs/SETUP.md says how to fill in
 # the settings and deploy. Nothing in this repository deploys by itself.
-name = "kb-template"
+name = "kb-server"
 main = "build/worker/shim.mjs"
 compatibility_date = "2026-11-01"
 send_metrics = false

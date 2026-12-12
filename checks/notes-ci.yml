@@ -33,7 +33,7 @@ jobs:
         run: rustup toolchain install 1.100.1 --profile minimal
       - name: Install kb-checks
         env:
-          TEMPLATE_REPOSITORY: https://github.com/OWNER/kb-template
+          TEMPLATE_REPOSITORY: https://github.com/OWNER/kb-server
           TEMPLATE_REVISION: 0000000000000000000000000000000000000000
         run: cargo +1.100.1 install --locked --git "$TEMPLATE_REPOSITORY" --rev "$TEMPLATE_REVISION" kb-checks
       # The report is printed in the log by this step, and kept in the file.

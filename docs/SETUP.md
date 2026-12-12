@@ -347,10 +347,10 @@ GitHub confirms who signs in. The server is an OAuth client of GitHub, which
 you register by hand.
 
 You need the server's address first. It has the form
-`https://kb-template.<your-workers-subdomain>.workers.dev`. The subdomain is
+`https://kb-server.<your-workers-subdomain>.workers.dev`. The subdomain is
 shown in the Cloudflare dashboard under Workers and Pages. If your account
 has none yet, Cloudflare asks you to choose one. The Worker name is
-`kb-template`, set in `wrangler.toml`. Write the full address down as
+`kb-server`, set in `wrangler.toml`. Write the full address down as
 `<base-url>`. It has no path and no trailing slash.
 
 1. GitHub, Settings, Developer settings, OAuth apps, New OAuth App.
@@ -386,19 +386,19 @@ B builds the Worker from source. Both end in a folder this guide calls
 ### Path A: from a release
 
 1. Open the Releases page of the template repository and download the file
-   `kb-template-worker-<version>.tar.gz` and its checksum file.
+   `kb-server-worker-<version>.tar.gz` and its checksum file.
 2. Check the checksum. macOS or Linux:
 
    ```
-   sha256sum -c kb-template-worker-<version>.tar.gz.sha256
+   sha256sum -c kb-server-worker-<version>.tar.gz.sha256
    ```
 
-   macOS without `sha256sum`: `shasum -a 256 -c kb-template-worker-<version>.tar.gz.sha256`.
+   macOS without `sha256sum`: `shasum -a 256 -c kb-server-worker-<version>.tar.gz.sha256`.
    PowerShell:
 
    ```
-   (Get-FileHash kb-template-worker-<version>.tar.gz -Algorithm SHA256).Hash.ToLower()
-   Get-Content kb-template-worker-<version>.tar.gz.sha256
+   (Get-FileHash kb-server-worker-<version>.tar.gz -Algorithm SHA256).Hash.ToLower()
+   Get-Content kb-server-worker-<version>.tar.gz.sha256
    ```
 
    The two values must be equal. If not, stop and report it (SECURITY.md).
@@ -407,7 +407,7 @@ B builds the Worker from source. Both end in a folder this guide calls
 
    ```
    mkdir <worker-folder>
-   tar -xzf kb-template-worker-<version>.tar.gz -C <worker-folder>
+   tar -xzf kb-server-worker-<version>.tar.gz -C <worker-folder>
    cd <worker-folder>
    npm ci
    ```

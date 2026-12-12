@@ -171,7 +171,7 @@ fn caller(folder: &str, scope: Scope) -> Caller {
 
 fn server() -> ServerInfo {
     ServerInfo {
-        build: "kb-template example test".to_owned(),
+        build: "kb-server example test".to_owned(),
         credential: Some(Secret::new("test-credential-value-4f2a9c")),
     }
 }

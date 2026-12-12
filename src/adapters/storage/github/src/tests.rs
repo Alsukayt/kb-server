@@ -82,7 +82,7 @@ fn every_request_carries_the_required_headers() {
                 .starts_with("https://api.github.com/repos/test-owner/test-repo/")
         );
     }
-    assert_eq!(USER_AGENT, "kb-template");
+    assert_eq!(USER_AGENT, "kb-server");
     assert_eq!(API_VERSION, "2026-03-10");
 }
 
@@ -574,7 +574,7 @@ fn router_that_is_a_link_is_never_followed() {
     )
     .expect("caller");
     let server = kb_core::ServerInfo {
-        build: "kb-template test build".to_owned(),
+        build: "kb-server test build".to_owned(),
         credential: Some(Secret::new(sim::TOKEN)),
     };
     sim.clear_log();
