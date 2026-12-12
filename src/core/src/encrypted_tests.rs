@@ -719,6 +719,7 @@ fn status_of(s: &Enc) -> serde_json::Value {
     let info = ServerInfo {
         build: "test".to_owned(),
         credential: None,
+        find_plan: Default::default(),
     };
     block_on(dispatch(s, &info, &caller, "kb_status", &json!({}))).expect("status")
 }
@@ -759,6 +760,7 @@ fn kb_read_and_kb_edit_work_on_encrypted_files() {
     let info = ServerInfo {
         build: "test".to_owned(),
         credential: None,
+        find_plan: Default::default(),
     };
     let path = "users/sample-user/personal/diary.md";
     let r = block_on(dispatch(
@@ -1253,6 +1255,7 @@ fn tool_write(s: &Enc, path: &str, content: &str) -> Result<serde_json::Value, S
     let info = ServerInfo {
         build: "test".to_owned(),
         credential: None,
+        find_plan: Default::default(),
     };
     let args = json!({ "path": path, "content": content, "reason": "merge test" });
     block_on(dispatch(s, &info, &caller, "kb_write", &args)).map_err(|f| f.error.to_string())
@@ -1337,4 +1340,53 @@ fn links_below_an_empty_marker_do_not_block_its_first_key() {
         seal::parse_marker(&raw(&s, "secret/.sensitive").unwrap()),
         Marker::Keyed(_)
     ));
+}
+
+// Version 0.2 slice A: kb_outline and kb_read with a section see the
+// plaintext; kb_replace_section stores only ciphertext.
+
+#[test]
+fn outline_section_and_replace_section_work_on_encrypted_files() {
+    let s = wrap(
+        memory(&[
+            ("users/sample-user/personal/.sensitive", ""),
+            ("users/sample-user/README.md", "# Me\n"),
+        ]),
+        confirmed(master(1)),
+    );
+    let w = Caller::new("sample-user", Scope::Write, "c", "s").unwrap();
+    let info = ServerInfo {
+        build: "test".to_owned(),
+        credential: None,
+        find_plan: Default::default(),
+    };
+    let path = "users/sample-user/personal/diary.md";
+    let call = |name: &str, args: serde_json::Value| block_on(dispatch(&s, &info, &w, name, &args));
+    call(
+        "kb_write",
+        json!({"path": path, "content": note(SECRET_TEXT), "reason": "test"}),
+    )
+    .expect("write");
+    let o = call("kb_outline", json!({"path": path})).expect("outline");
+    assert_eq!(
+        o["sections"],
+        json!([
+            {"heading": "# Private", "level": 1, "bytes": note(SECRET_TEXT).len(), "first_line": 1, "last_line": 5},
+            {"heading": "## Log", "level": 2, "bytes": format!("## Log\n\n- {SECRET_TEXT}\n").len(), "first_line": 3, "last_line": 5},
+        ])
+    );
+    let r = call("kb_read", json!({"path": path, "section": "## Log"})).expect("read");
+    assert_eq!(r["content"], json!(format!("## Log\n\n- {SECRET_TEXT}\n")));
+    assert_eq!(r["sha"], o["sha"]);
+    let e = call(
+        "kb_replace_section",
+        json!({"path": path, "heading": "## Log", "text": format!("- {OTHER_TEXT}"), "expect_sha": o["sha"], "reason": "test"}),
+    )
+    .expect("replace");
+    let stored = raw(&s, path).expect("stored");
+    assert!(matches!(seal::parse_file(&stored), FileForm::Sealed(_)));
+    assert!(!stored.contains(OTHER_TEXT) && !stored.contains("Log"));
+    assert_eq!(read(&s, path).unwrap(), Some(note(OTHER_TEXT)));
+    let after = call("kb_read", json!({"path": path})).expect("read");
+    assert_eq!(after["sha"], e["sha"]);
 }

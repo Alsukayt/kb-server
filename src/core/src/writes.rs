@@ -103,6 +103,13 @@ pub enum WriteError {
     },
     /// A carriage return was found.
     CarriageReturn(CrIn),
+    /// kb_append was asked to add to the section named Now, which is
+    /// replaced, never appended to.
+    NowIsReplaced,
+    /// The new section text would change the outline of the file: it holds
+    /// a heading of the same or a higher level than the section, or it
+    /// opens a block that hides a heading after it.
+    OutlineChange,
     /// The move destination exists.
     DestinationExists,
     /// The move source does not exist, is empty or holds only whitespace.
@@ -177,6 +184,12 @@ impl fmt::Display for WriteError {
             WriteError::CarriageReturn(place) => {
                 write!(f, "{place} holds Windows line endings; only LF is accepted")
             }
+            WriteError::NowIsReplaced => f.write_str(
+                "the section Now is replaced, never appended to; use kb_replace_section",
+            ),
+            WriteError::OutlineChange => f.write_str(
+                "the text would change the outline of the file: it holds a heading of the same or a higher level than the section, or an unclosed code fence; use lower level headings only",
+            ),
             WriteError::DestinationExists => f.write_str("the destination exists"),
             WriteError::SourceEmpty => f.write_str("the source is missing or empty"),
             WriteError::MissingContext(field) => write!(f, "the commit {field} is empty"),
@@ -238,6 +251,8 @@ impl fmt::Debug for WriteError {
             WriteError::CarriageReturn(place) => {
                 f.debug_tuple("CarriageReturn").field(place).finish()
             }
+            WriteError::NowIsReplaced => f.write_str("NowIsReplaced"),
+            WriteError::OutlineChange => f.write_str("OutlineChange"),
             WriteError::DestinationExists => f.write_str("DestinationExists"),
             WriteError::SourceEmpty => f.write_str("SourceEmpty"),
             WriteError::MissingContext(field) => {
@@ -319,6 +334,23 @@ pub struct WriteRequest<'a> {
     pub allow_shrink: bool,
 }
 
+/// Replaces the body of one section, keeping its heading line. Its `Debug`
+/// output shows the path, the sha and lengths only.
+#[derive(Clone, Copy)]
+pub struct ReplaceSectionRequest<'a> {
+    /// The file.
+    pub path: &'a str,
+    /// The whole heading line of the section, for example `## Now`.
+    pub heading: &'a str,
+    /// The new body of the section. Leading and trailing blank lines are
+    /// dropped; one blank line goes after the heading.
+    pub text: &'a str,
+    /// The blob sha the caller read. Required.
+    pub expect_sha: &'a str,
+    /// Allows a result under half the old length of the file.
+    pub allow_shrink: bool,
+}
+
 /// Renames a file in one commit.
 #[derive(Clone, Copy, Debug)]
 pub struct MoveRequest<'a> {
@@ -355,6 +387,17 @@ impl fmt::Debug for EditRequest<'_> {
             .field("expect_sha", &self.expect_sha);
         text_field(&mut d, "passage", self.passage);
         text_field(&mut d, "replacement", self.replacement);
+        d.finish()
+    }
+}
+
+impl fmt::Debug for ReplaceSectionRequest<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut d = f.debug_struct("ReplaceSectionRequest");
+        d.field("path", &self.path)
+            .field("expect_sha", &self.expect_sha);
+        text_field(&mut d, "heading", self.heading);
+        text_field(&mut d, "text", self.text);
         d.finish()
     }
 }
@@ -432,6 +475,10 @@ fn occurrences(hay: &str, needle: &str) -> (usize, Option<usize>) {
     (count, first)
 }
 
+/// The title of the section that holds what is true today. kb_append
+/// refuses it; kb_replace_section replaces it.
+pub const NOW: &str = "Now";
+
 /// Adds text at the end of a named section.
 pub async fn append<S: Storage>(
     store: &S,
@@ -459,6 +506,10 @@ pub async fn append<S: Storage>(
     let text = req.text.trim_end();
     if text.trim().is_empty() && !cfg!(feature = "break_append_empty_text") {
         return Err(WriteError::EmptyText);
+    }
+    if markdown::title(req.heading).eq_ignore_ascii_case(NOW) && !cfg!(feature = "break_append_now")
+    {
+        return Err(WriteError::NowIsReplaced);
     }
     let head = store.head().await?;
     let file = match (store.read(&head, path.as_str()).await?, &log) {
@@ -601,6 +652,165 @@ pub async fn edit<S: Storage>(
         content,
     }];
     let commit = commit::commit(store, &head, Action::Edit(path.as_str()), changes, ctx).await?;
+    Ok(WriteOutcome {
+        commit,
+        path: path.as_str().to_owned(),
+        sha,
+    })
+}
+
+/// Replaces the body of one section, keeping its heading line. The
+/// section runs to the next heading of the same or a higher level, so its
+/// lower level headings are part of the body and are replaced too.
+pub async fn replace_section<S: Storage>(
+    store: &S,
+    ctx: &CommitContext,
+    req: ReplaceSectionRequest<'_>,
+) -> Result<WriteOutcome, WriteError> {
+    let path = note_path(req.path, cfg!(feature = "break_replace_path"))?;
+    if path.is_in_archive() && !cfg!(feature = "break_replace_archive") {
+        return Err(WriteError::Archive);
+    }
+    refuse_cr(
+        req.text,
+        CrIn::Text,
+        cfg!(feature = "break_replace_crlf_text"),
+    )?;
+    let head = store.head().await?;
+    let file = store
+        .read(&head, path.as_str())
+        .await?
+        .ok_or(WriteError::NotFound)?;
+    if file.sha.as_str() != req.expect_sha && !cfg!(feature = "break_replace_stale_sha") {
+        return Err(WriteError::StaleSha);
+    }
+    refuse_cr(
+        &file.content,
+        CrIn::File,
+        cfg!(feature = "break_replace_crlf_file"),
+    )?;
+    let lines = markdown::lines_of(&file.content);
+    let headings = markdown::headings(&lines);
+    let target = match markdown::find(&headings, req.heading) {
+        markdown::Found::One(h) => h,
+        markdown::Found::Missing if !cfg!(feature = "break_replace_missing_heading") => {
+            return Err(WriteError::HeadingMissing {
+                existing: headings.iter().map(|h| h.text.clone()).collect(),
+            });
+        }
+        markdown::Found::Missing => {
+            // Only taken when a break_ feature removes the check: the text
+            // lands at the end of the file.
+            let content = format!("{}{}\n", file.content, req.text.trim_end());
+            return commit_put(store, &head, &path, content, ctx).await;
+        }
+        markdown::Found::Repeated(count, _)
+            if !cfg!(feature = "break_replace_repeated_heading") =>
+        {
+            return Err(WriteError::HeadingRepeated { count });
+        }
+        markdown::Found::Repeated(_, first) => first,
+    };
+    let start = target.line;
+    let end = markdown::section_end(&headings, target, lines.len());
+    let body = req.text.trim_end().trim_start_matches(['\n', ' ', '\t']);
+    let body = if body.is_empty() {
+        ""
+    } else {
+        // Keep the indent of the first line; drop only leading blank lines.
+        let lead = req.text.len() - req.text.trim_start_matches(['\n', ' ', '\t']).len();
+        let from = req.text[..lead].rfind('\n').map_or(0, |i| i + 1);
+        req.text[from..].trim_end()
+    };
+    let mut out: Vec<&str> = Vec::with_capacity(lines.len() + 4);
+    out.extend_from_slice(&lines[..=start]);
+    if !body.is_empty() {
+        out.push("");
+        out.extend(body.split('\n'));
+    }
+    if end < lines.len() {
+        out.push("");
+    }
+    let rest_new = out.len();
+    out.extend_from_slice(&lines[end..]);
+    let content = out.join("\n") + "\n";
+
+    if !body.is_empty()
+        && markdown::leaves_fence_open(&body.split('\n').collect::<Vec<_>>())
+        && !cfg!(feature = "break_replace_fence")
+    {
+        return Err(WriteError::OutlineChange);
+    }
+    let new_lines = markdown::lines_of(&content);
+    let new_headings = markdown::headings(&new_lines);
+    let level_ok = inner_levels_ok(&new_headings, target, rest_new)
+        || cfg!(feature = "break_replace_outline_level");
+    let rest_ok = same_outside(&headings, &new_headings, target.line, end, rest_new)
+        || cfg!(feature = "break_replace_outline_compare");
+    if !level_ok || !rest_ok {
+        return Err(WriteError::OutlineChange);
+    }
+    let (new_bytes, old_bytes) = (content.len(), file.content.len());
+    if new_bytes * 2 < old_bytes && !req.allow_shrink && !cfg!(feature = "break_replace_shrink") {
+        return Err(WriteError::Shrink {
+            old_bytes,
+            new_bytes,
+        });
+    }
+    commit_put(store, &head, &path, content, ctx).await
+}
+
+/// True when every heading inside the new body is of a lower level than
+/// the section. `rest_new` is the line where the old text after the section
+/// now starts. The lines between the end of the body and `rest_new` hold
+/// only the one blank line added before the next heading, so no heading can
+/// stand there and the body needs no bound of its own.
+fn inner_levels_ok(new: &[markdown::Heading], target: &markdown::Heading, rest_new: usize) -> bool {
+    new.iter()
+        .filter(|h| h.line > target.line && h.line < rest_new)
+        .all(|h| h.level > target.level)
+}
+
+/// True when the headings before the section and after it are the same
+/// before and after the replacement. `end` is the old first line after the
+/// section, `rest_new` the new one.
+fn same_outside(
+    old: &[markdown::Heading],
+    new: &[markdown::Heading],
+    start: usize,
+    end: usize,
+    rest_new: usize,
+) -> bool {
+    let before = |hs: &[markdown::Heading]| -> Vec<(usize, usize, String)> {
+        hs.iter()
+            .filter(|h| h.line <= start)
+            .map(|h| (h.line, h.level, h.text.clone()))
+            .collect()
+    };
+    let after = |hs: &[markdown::Heading], from: usize| -> Vec<(usize, usize, String)> {
+        hs.iter()
+            .filter(|h| h.line >= from)
+            .map(|h| (h.line - from, h.level, h.text.clone()))
+            .collect()
+    };
+    before(old) == before(new) && after(old, end) == after(new, rest_new)
+}
+
+/// Commits one file through the one commit function.
+async fn commit_put<S: Storage>(
+    store: &S,
+    head: &CommitId,
+    path: &NotePath,
+    content: String,
+    ctx: &CommitContext,
+) -> Result<WriteOutcome, WriteError> {
+    let sha = BlobSha::of(&content);
+    let changes = vec![Change::Put {
+        path: path.as_str().to_owned(),
+        content,
+    }];
+    let action = Action::ReplaceSection(path.as_str());
+    let commit = commit::commit(store, head, action, changes, ctx).await?;
     Ok(WriteOutcome {
         commit,
         path: path.as_str().to_owned(),

@@ -29,7 +29,7 @@ Assistant (any client with remote MCP support)
 Server
     Login check            <---->  GitHub login (confirms who signs in)
     Router and standing rules
-    Seven tools, write guards
+    Eight tools, write guards
     Storage adapter
     |
     |  reads, commits
@@ -114,15 +114,31 @@ Rules for writing a router that keeps working:
 
 Where this stops working: one author writes the router in their own words. Many authors break that. See Extending to organizations.
 
+### Search inside one area: kb_find
+
+Version 0.2 adds one search tool for bases too large to read file by file. It is plain text search: the exact text, letter case included, inside one area (a folder) at one commit. No pattern language, no index, no embeddings. Each hit gives the path, the nearest heading above it, the line number and a short snippet, and the assistant then reads the file with kb_read. An answer holds at most 50 hits and 16 KiB of paths, headings and snippets. When it stops at one of those caps it says so: `complete` is false and `stopped` names the cap. It never presents a part as the whole.
+
+What it never searches: another person's `users/<login>/personal/` (in any letter case; an area inside it is answered exactly like an area that does not exist), dot folders and dot files, `archive/` unless the area itself is in an archive folder, and any folder marked sensitive (it or a folder above it holds `.sensitive`). Notes in a sensitive folder, and notes that are still encrypted, are skipped and counted in `skipped_sensitive`; kb_read opens them one by one with its own rules.
+
+How it reads the area depends on the Cloudflare plan, set with `KB_FIND_PLAN`:
+
+| Plan | Setting | How kb_find reads | Limits | Above the limits |
+| --- | --- | --- | --- | --- |
+| Free (10 ms of CPU, 50 subrequests) | `free`, the default | Trees plus blobs: one listing per folder, one read per note. | At most 22 listings and reads together, so the whole call stays within the request budget of 33; at most 2 MiB of notes. | Refused before any note is read, with a message that points to the router, kb_outline and kb_read by section. |
+| Paid (30 s of CPU by default) | `paid` | One archive of the commit: the tarball endpoint (2 subrequests: the redirect, then the download without the token), gzip (one member only, as GitHub sends it) and tar unpacked in the Worker in pure Rust. | 16 MiB packed (the download stops at the cap), 64 MiB unpacked, 8 MiB and 5,000 notes kept. | Refused whole. |
+
+The budget guard counts bytes and requests, not time: on Workers the clock does not move while code runs. Each limit is checked before the work it bounds or while it runs, so the server refuses before the platform would end the request. The limits are invented and not yet measured on a deployed Worker.
+
 ## Tools and write guards
 
-Seven tools. Three read, four write, and all four writes go through one commit function, so there is exactly one write path to test.
+Eight tools. Four read, four write, and all four writes go through one commit function, so there is exactly one write path to test.
 
 | Tool | What it does | What it refuses |
 | --- | --- | --- |
 | kb_status | Diagnostics only: build marker, whether the repository credential is set and its length (never its value), head commit. | Returns no note content. |
 | kb_router | Returns the standing rules and the router whole, both at one commit, and names that commit. | Nothing. Everything in one answer comes from one version of the repository. |
 | kb_read | Returns one file at a given commit, its blob sha, and the rules. | A path outside the read rule. Another person's users/<login>/personal/ folder, answered as if the file were missing. |
+| kb_find | Searches one area for an exact text at one commit: path, heading, line and snippet per hit, capped, and says when it stopped at a cap. See Retrieval. | Another person's personal folder, answered like a missing area. Dot folders, archive/ unless named, folders marked sensitive. An area too large for the plan. |
 | kb_append | Adds text at the end of a named section. | A heading that does not exist (it lists the ones that do). A heading that appears twice. Only ATX headings are read. |
 | kb_edit | Replaces one exact passage. | A passage found zero times or more than once. A stale expect_sha. A file with Windows line endings, rather than rewriting every line. |
 | kb_write | Creates or replaces a whole file. | Replacing an existing file without its sha. A replacement under half the old length, unless allow_shrink is set. |
@@ -205,7 +221,7 @@ The core holds routing, rules injection, the tools, the write guards and the log
 
 | Interface | What it must provide | Version 1 | Later |
 | --- | --- | --- | --- |
-| Storage | Resolve the head commit. Read a file at a commit with its blob sha. List a folder. Commit several file changes at once, refusing if the branch moved. | GitHub, through the Git Data API | GitLab, a self hosted git server, Cloudflare Artifacts |
+| Storage | Resolve the head commit. Read a file at a commit with its blob sha. List a folder. Commit several file changes at once, refusing if the branch moved. Read the whole commit as one archive within set limits (optional; kb_find on the paid plan). | GitHub, through the Git Data API (the tarball endpoint for the archive) | GitLab, a self hosted git server, Cloudflare Artifacts |
 | Platform | Receive HTTP requests. Read secrets. A store for login grants that applies each change once (a Durable Object on Cloudflare). A deploy step that fails when a required secret is missing. | Cloudflare Workers | Any serverless or container host |
 
 On GitHub, one commit costs seven API requests however many files it carries: read the branch, read the parent commit, read the tree, create a tree, create the commit, read the branch again, move the branch with force off. That is what lets a rename be one commit.

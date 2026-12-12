@@ -1,11 +1,15 @@
 ---
 title: Lantern Weekly overview
-updated: 2026-12-03
+updated: 2026-12-12
 ---
 # Lantern Weekly overview
 
 A one page newsletter for the members of an invented gardening society. It
 goes out every Thursday evening.
+
+## Now
+
+Issue 49 is being written. The corrections line stays.
 
 ## Readers
 

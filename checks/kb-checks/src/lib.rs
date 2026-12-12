@@ -34,6 +34,7 @@ pub fn run(root: &Path) -> io::Result<Report> {
     let mut report = Report::default();
     links::check_router_paths(&notes, &mut report);
     links::check_unnamed_notes(&notes, &mut report);
+    links::check_router_lines(&notes, &mut report);
     meta::check_updated_date(root, &notes, &mut report);
     meta::check_frontmatter(&notes, &mut report);
     links::check_personal_links(&notes, &mut report);

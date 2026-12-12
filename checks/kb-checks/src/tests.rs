@@ -211,6 +211,150 @@ fn unnamed_note_warns() {
 }
 
 #[test]
+fn router_line_with_a_date_warns() {
+    for line in [
+        "- `projects/a/overview.md` alpha, changed 2026-03-04",
+        "- `projects/a/overview.md` alpha, since March 2026",
+        "- `projects/a/overview.md` alpha, 4 Mar 2026",
+        "- `projects/a/overview.md` alpha, Sept. 4, 2026",
+    ] {
+        let fx = Fx::new(&[
+            ("README.md", "- `projects/README.md`\n"),
+            ("projects/README.md", &format!("{line}\n")),
+            ("projects/a/overview.md", "x\n"),
+        ]);
+        assert_eq!(
+            fx.lines(2),
+            vec!["2\twarn\tprojects/README.md\t1\trouter line holds a date"],
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn router_line_over_300_characters_warns() {
+    let long = format!("- `projects/a/overview.md` {}", "word ".repeat(70));
+    let exact = format!("{}{}", "- `projects/a/overview.md` ", "a".repeat(300 - 27));
+    assert_eq!(exact.chars().count(), 300);
+    let fx = Fx::new(&[
+        ("README.md", "- `projects/README.md`\n"),
+        ("projects/README.md", &format!("{exact}\n{long}\n")),
+        ("projects/a/overview.md", "x\n"),
+    ]);
+    assert_eq!(
+        fx.lines(2),
+        vec!["2\twarn\tprojects/README.md\t2\trouter line is longer than 300 characters"]
+    );
+}
+
+#[test]
+fn router_lines_in_code_fences_are_exempt() {
+    let long = "word ".repeat(80);
+    let body = format!("- `projects/a/overview.md` alpha\n```\nexample 2026-03-04 {long}\n```\n");
+    let fx = Fx::new(&[
+        ("README.md", "- `projects/README.md`\n"),
+        ("projects/README.md", &body),
+        ("projects/a/overview.md", "x\n"),
+    ]);
+    assert_eq!(fx.lines(2), Vec::<String>::new());
+}
+
+#[test]
+fn router_frontmatter_date_is_exempt() {
+    let fx = Fx::new(&[
+        ("README.md", "- `projects/README.md`\n"),
+        (
+            "projects/README.md",
+            "---\ntitle: Projects\nupdated: 2026-03-04\n---\n- `projects/a/overview.md` alpha\n",
+        ),
+        ("projects/a/overview.md", "x\n"),
+    ]);
+    assert_eq!(fx.lines(2), Vec::<String>::new());
+    let fx = Fx::new(&[
+        ("README.md", "- `projects/README.md`\n"),
+        (
+            "projects/README.md",
+            "---\ntitle: Projects\nupdated: 2026-03-04\n---\n- `projects/a/overview.md` alpha 2026-03-04\n",
+        ),
+        ("projects/a/overview.md", "x\n"),
+    ]);
+    assert_eq!(
+        fx.lines(2),
+        vec!["2\twarn\tprojects/README.md\t5\trouter line holds a date"]
+    );
+}
+
+#[test]
+fn router_path_with_a_date_does_not_warn() {
+    for line in [
+        "- `projects/2026-03-04-launch/overview.md` launch",
+        "- [launch](projects/2026-03-04-launch/overview.md) launch",
+    ] {
+        let fx = Fx::new(&[
+            ("README.md", "- `projects/README.md`\n"),
+            ("projects/README.md", &format!("{line}\n")),
+            ("projects/2026-03-04-launch/overview.md", "x\n"),
+        ]);
+        assert_eq!(fx.lines(2), Vec::<String>::new(), "{line}");
+    }
+    let fx = Fx::new(&[
+        ("README.md", "- `projects/README.md`\n"),
+        (
+            "projects/README.md",
+            "- `projects/2026-03-04-launch/overview.md` launch, due 2026-05-01\n",
+        ),
+        ("projects/2026-03-04-launch/overview.md", "x\n"),
+    ]);
+    assert_eq!(
+        fx.lines(2),
+        vec!["2\twarn\tprojects/README.md\t1\trouter line holds a date"]
+    );
+}
+
+#[test]
+fn router_line_slash_and_dot_dates_warn() {
+    for line in [
+        "- `projects/a/overview.md` alpha, 2026/03/04",
+        "- `projects/a/overview.md` alpha, 04/03/2026",
+        "- `projects/a/overview.md` alpha, 03.04.2026",
+        "- `projects/a/overview.md` alpha, 3.4.2026",
+    ] {
+        let fx = Fx::new(&[
+            ("README.md", "- `projects/README.md`\n"),
+            ("projects/README.md", &format!("{line}\n")),
+            ("projects/a/overview.md", "x\n"),
+        ]);
+        assert_eq!(
+            fx.lines(2),
+            vec!["2\twarn\tprojects/README.md\t1\trouter line holds a date"],
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn frontmatter_reports_its_closing_line() {
+    let fm = crate::meta::frontmatter("---\ntitle: A\nupdated: 2026-03-04\n---\nbody\n")
+        .expect("a block");
+    assert_eq!(fm.end_line, Some(4));
+    let fm = crate::meta::frontmatter("---\ntitle: A\n").expect("a block");
+    assert_eq!(fm.end_line, None);
+}
+
+#[test]
+fn dates_in_ordinary_notes_do_not_trip_the_router_line_check() {
+    let fx = Fx::new(&[
+        ("README.md", "- `projects/README.md`\n"),
+        ("projects/README.md", "- `projects/a/overview.md` alpha\n"),
+        (
+            "projects/a/overview.md",
+            "Started 2026-03-04, in March 2026.\n",
+        ),
+    ]);
+    assert_eq!(fx.lines(2), Vec::<String>::new());
+}
+
+#[test]
 fn named_notes_and_other_folders_are_quiet_for_check_2() {
     let fx = Fx::new(&[
         ("README.md", "- `glossary.md`\n"),

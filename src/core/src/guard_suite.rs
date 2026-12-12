@@ -35,8 +35,8 @@ use crate::storage::{
     BlobSha, Change, CommitId, Entry, EntryKind, FileAtCommit, Storage, StorageError,
 };
 use crate::writes::{
-    self, AppendRequest, CrIn, EditRequest, MoveRequest, WriteError, WriteOutcome, WriteRequest,
-    append,
+    self, AppendRequest, CrIn, EditRequest, MoveRequest, ReplaceSectionRequest, WriteError,
+    WriteOutcome, WriteRequest, append,
 };
 use std::cell::RefCell;
 use std::future::Future;
@@ -88,6 +88,24 @@ macro_rules! guard_suite {
             edit_checks_path,
             edit_refuses_archive,
             edit_refuses_moved_branch,
+            replace_section_replaces_body,
+            replace_section_last_and_empty,
+            replace_section_refuses_missing_heading,
+            replace_section_refuses_repeated_heading,
+            replace_section_refuses_stale_sha,
+            replace_section_refuses_crlf_file,
+            replace_section_refuses_crlf_text,
+            replace_section_refuses_missing_file,
+            replace_section_checks_path,
+            replace_section_refuses_archive,
+            replace_section_refuses_outline_change,
+            replace_section_refuses_moved_branch,
+            replace_section_refuses_shrink,
+            replace_section_allows_short_now_refresh,
+            replace_section_refuses_unclosed_fence_at_end,
+            replace_section_refuses_hidden_headings,
+            append_refuses_now,
+            append_refuses_now_in_any_case,
             write_creates_file,
             write_replaces_with_sha,
             write_allows_half_and_allow_shrink,
@@ -1131,6 +1149,432 @@ pub async fn edit_refuses_moved_branch<S: Storage>(store: S) {
     assert_eq!(at_head(&s, "notes/a.md").await.as_deref(), Some(other));
 }
 
+// Tests: replace a section, and the Now rule (version 0.2).
+
+const PLAN: &str = "# Plan\n\n## Now\n\nOld state.\nMore old state.\n\n### Detail\n\nold detail\n\n## History\n\n- one\n";
+
+fn replace_req<'a>(
+    path: &'a str,
+    heading: &'a str,
+    text: &'a str,
+    expect_sha: &'a str,
+) -> ReplaceSectionRequest<'a> {
+    ReplaceSectionRequest {
+        path,
+        heading,
+        text,
+        expect_sha,
+        allow_shrink: false,
+    }
+}
+
+/// Replace section keeps the heading line, replaces the whole body, lower
+/// level headings included, and leaves the rest of the file as it was. One
+/// commit, with its own first line.
+pub async fn replace_section_replaces_body<S: Storage>(store: S) {
+    seed(&store, &[("notes/plan.md", PLAN)]).await;
+    let s = Probe::new(store);
+    let sha = sha_at_head(&s, "notes/plan.md").await;
+    let got = writes::replace_section(
+        &s,
+        &context(),
+        replace_req(
+            "notes/plan.md",
+            "## Now",
+            "\n\nNew state.\n\n### Detail\n\nnew detail\n\n",
+            &sha,
+        ),
+    )
+    .await;
+    let want =
+        "# Plan\n\n## Now\n\nNew state.\n\n### Detail\n\nnew detail\n\n## History\n\n- one\n";
+    written(&s, got, "notes/plan.md", want).await;
+    let messages = s.messages();
+    assert_eq!(messages.len(), 1);
+    assert!(
+        messages[0].starts_with("kb replace-section notes/plan.md\n\n"),
+        "{}",
+        messages[0]
+    );
+}
+
+/// The last section runs to the end of the file. An empty text leaves the
+/// heading alone.
+pub async fn replace_section_last_and_empty<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    seed(&s, &[("notes/plan.md", PLAN)]).await;
+    let sha = sha_at_head(&s, "notes/plan.md").await;
+    let got = writes::replace_section(
+        &s,
+        &context(),
+        replace_req("notes/plan.md", "## History", "- two", &sha),
+    )
+    .await;
+    let want = "# Plan\n\n## Now\n\nOld state.\nMore old state.\n\n### Detail\n\nold detail\n\n## History\n\n- two\n";
+    written(&s, got, "notes/plan.md", want).await;
+    let sha = sha_at_head(&s, "notes/plan.md").await;
+    let got = writes::replace_section(
+        &s,
+        &context(),
+        ReplaceSectionRequest {
+            allow_shrink: true,
+            ..replace_req("notes/plan.md", "## Now", " \n", &sha)
+        },
+    )
+    .await;
+    let want = "# Plan\n\n## Now\n\n## History\n\n- two\n";
+    written(&s, got, "notes/plan.md", want).await;
+}
+
+/// A missing heading is refused and the headings are listed.
+pub async fn replace_section_refuses_missing_heading<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    seed(&s, &[("notes/plan.md", PLAN)]).await;
+    let sha = sha_at_head(&s, "notes/plan.md").await;
+    let before = head(&s).await;
+    for heading in ["## Later", "Now", "# Now"] {
+        let got = writes::replace_section(
+            &s,
+            &context(),
+            replace_req("notes/plan.md", heading, "x", &sha),
+        )
+        .await;
+        refused(
+            got,
+            &WriteError::HeadingMissing {
+                existing: vec![
+                    "# Plan".to_owned(),
+                    "## Now".to_owned(),
+                    "### Detail".to_owned(),
+                    "## History".to_owned(),
+                ],
+            },
+        );
+    }
+    assert_eq!(head(&s).await, before);
+}
+
+/// A heading that appears twice is refused with its count.
+pub async fn replace_section_refuses_repeated_heading<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    let file = "# A\n\n## Now\n\none\n\n## Now\n\ntwo\n";
+    seed(&s, &[("notes/a.md", file)]).await;
+    let sha = sha_at_head(&s, "notes/a.md").await;
+    let before = head(&s).await;
+    let got = writes::replace_section(
+        &s,
+        &context(),
+        replace_req("notes/a.md", "## Now", "three", &sha),
+    )
+    .await;
+    refused(got, &WriteError::HeadingRepeated { count: 2 });
+    assert_eq!(head(&s).await, before);
+    assert_eq!(at_head(&s, "notes/a.md").await.as_deref(), Some(file));
+}
+
+/// A stale expected sha is refused.
+pub async fn replace_section_refuses_stale_sha<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    seed(&s, &[("notes/plan.md", PLAN)]).await;
+    let old_sha = sha_at_head(&s, "notes/plan.md").await;
+    let changed = format!("{PLAN}- changed elsewhere\n");
+    seed(&s, &[("notes/plan.md", &changed)]).await;
+    let before = head(&s).await;
+    let got = writes::replace_section(
+        &s,
+        &context(),
+        replace_req("notes/plan.md", "## Now", "New.", &old_sha),
+    )
+    .await;
+    refused(got, &WriteError::StaleSha);
+    assert_eq!(head(&s).await, before);
+}
+
+/// A file with Windows line endings is refused.
+pub async fn replace_section_refuses_crlf_file<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    seed(&s, &[("notes/a.md", "# A\r\n\r\n## Now\r\n\r\nOld.\r\n")]).await;
+    let sha = sha_at_head(&s, "notes/a.md").await;
+    let before = head(&s).await;
+    let got = writes::replace_section(
+        &s,
+        &context(),
+        replace_req("notes/a.md", "## Now", "New.", &sha),
+    )
+    .await;
+    refused(got, &WriteError::CarriageReturn(CrIn::File));
+    assert_eq!(head(&s).await, before);
+}
+
+/// A text with a carriage return is refused.
+pub async fn replace_section_refuses_crlf_text<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    seed(&s, &[("notes/plan.md", PLAN)]).await;
+    let sha = sha_at_head(&s, "notes/plan.md").await;
+    let before = head(&s).await;
+    let got = writes::replace_section(
+        &s,
+        &context(),
+        replace_req("notes/plan.md", "## Now", "New.\r\nMore.", &sha),
+    )
+    .await;
+    refused(got, &WriteError::CarriageReturn(CrIn::Text));
+    assert_eq!(head(&s).await, before);
+}
+
+/// Replace section of a file that does not exist is refused.
+pub async fn replace_section_refuses_missing_file<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    seed(&s, &[("notes/plan.md", PLAN)]).await;
+    let sha = BlobSha::of(PLAN);
+    let got = writes::replace_section(
+        &s,
+        &context(),
+        replace_req("notes/other.md", "## Now", "New.", sha.as_str()),
+    )
+    .await;
+    refused(got, &WriteError::NotFound);
+}
+
+/// Replace section checks the path rule, even for a file that exists.
+pub async fn replace_section_checks_path<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    seed(&s, &[("Notes/A.md", PLAN)]).await;
+    let sha = sha_at_head(&s, "Notes/A.md").await;
+    let before = head(&s).await;
+    for (p, want) in bad_paths(true) {
+        let got =
+            writes::replace_section(&s, &context(), replace_req(p, "## Now", "New.", &sha)).await;
+        refused_for(p, got, &want);
+    }
+    assert_eq!(head(&s).await, before);
+}
+
+/// Replace section refuses any file inside an archive folder.
+pub async fn replace_section_refuses_archive<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    let paths = ["archive/plan.md", "projects/alpha/archive/plan.md"];
+    seed(&s, &[(paths[0], PLAN), (paths[1], PLAN)]).await;
+    let before = head(&s).await;
+    for p in paths {
+        let sha = sha_at_head(&s, p).await;
+        let got =
+            writes::replace_section(&s, &context(), replace_req(p, "## Now", "New.", &sha)).await;
+        refused(got, &WriteError::Archive);
+    }
+    assert_eq!(head(&s).await, before);
+}
+
+/// A text that would change the outline is refused: a heading of the same
+/// or a higher level, or an unclosed fence that hides the headings after
+/// it. A lower level heading and a closed fence are accepted.
+pub async fn replace_section_refuses_outline_change<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    seed(&s, &[("notes/plan.md", PLAN)]).await;
+    let sha = sha_at_head(&s, "notes/plan.md").await;
+    let before = head(&s).await;
+    for text in [
+        "New.\n\n## Other",
+        "## Now\n\nNew.",
+        "New.\n\n# Top",
+        "  ## Indented",
+        "New.\n\n```\ncode",
+        "New.\n\n~~~~\n",
+    ] {
+        let got = writes::replace_section(
+            &s,
+            &context(),
+            replace_req("notes/plan.md", "## Now", text, &sha),
+        )
+        .await;
+        match got {
+            Ok(o) => panic!("{text:?}: expected OutlineChange, the write succeeded: {o:?}"),
+            Err(e) => assert_eq!(e, WriteError::OutlineChange, "{text:?}"),
+        }
+    }
+    assert_eq!(head(&s).await, before);
+    let got = writes::replace_section(
+        &s,
+        &context(),
+        replace_req(
+            "notes/plan.md",
+            "## Now",
+            "New.\n\n#### Deep\n\n```\n## not a heading\n```",
+            &sha,
+        ),
+    )
+    .await;
+    let want = "# Plan\n\n## Now\n\nNew.\n\n#### Deep\n\n```\n## not a heading\n```\n\n## History\n\n- one\n";
+    written(&s, got, "notes/plan.md", want).await;
+}
+
+/// Replace section is refused when another commit lands between its read
+/// and its commit, and the other change is kept.
+pub async fn replace_section_refuses_moved_branch<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    seed(&s, &[("notes/plan.md", PLAN)]).await;
+    let sha = sha_at_head(&s, "notes/plan.md").await;
+    let other = format!("{PLAN}- added by another session\n");
+    s.interfere_once(vec![put("notes/plan.md", &other)]);
+    let got = writes::replace_section(
+        &s,
+        &context(),
+        ReplaceSectionRequest {
+            allow_shrink: true,
+            ..replace_req("notes/plan.md", "## Now", "New.", &sha)
+        },
+    )
+    .await;
+    refused(got, &WriteError::BranchMoved);
+    assert_eq!(
+        at_head(&s, "notes/plan.md").await.as_deref(),
+        Some(other.as_str())
+    );
+}
+
+const SHRINK_FILE: &str = "# Plan\n\nIntro line.\n\n## Now\n\nToday.\n\n## History\n\n- first entry of the long history list\n- second entry of the long history list\n- third entry of the long history list\n- fourth entry of the long history list\n";
+
+/// Replace section applies kb_write's shrink rule to the whole file: a
+/// result under half the old length is refused unless allow_shrink is set.
+/// Replacing the title section with nothing would leave only its heading.
+pub async fn replace_section_refuses_shrink<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    seed(&s, &[("notes/plan.md", SHRINK_FILE)]).await;
+    let sha = sha_at_head(&s, "notes/plan.md").await;
+    let before = head(&s).await;
+    let old_bytes = SHRINK_FILE.len();
+    let got = writes::replace_section(
+        &s,
+        &context(),
+        replace_req("notes/plan.md", "# Plan", "", &sha),
+    )
+    .await;
+    refused(
+        got,
+        &WriteError::Shrink {
+            old_bytes,
+            new_bytes: "# Plan\n".len(),
+        },
+    );
+    let want = "# Plan\n\nIntro line.\n\n## Now\n\nToday.\n\n## History\n\nx\n";
+    let got = writes::replace_section(
+        &s,
+        &context(),
+        replace_req("notes/plan.md", "## History", "x", &sha),
+    )
+    .await;
+    refused(
+        got,
+        &WriteError::Shrink {
+            old_bytes,
+            new_bytes: want.len(),
+        },
+    );
+    assert_eq!(head(&s).await, before);
+    let got = writes::replace_section(
+        &s,
+        &context(),
+        ReplaceSectionRequest {
+            allow_shrink: true,
+            ..replace_req("notes/plan.md", "## History", "x", &sha)
+        },
+    )
+    .await;
+    written(&s, got, "notes/plan.md", want).await;
+}
+
+/// A shorter Now that keeps the file over half its length needs no flag.
+pub async fn replace_section_allows_short_now_refresh<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    seed(&s, &[("notes/plan.md", SHRINK_FILE)]).await;
+    let sha = sha_at_head(&s, "notes/plan.md").await;
+    let got = writes::replace_section(
+        &s,
+        &context(),
+        replace_req("notes/plan.md", "## Now", "Done.", &sha),
+    )
+    .await;
+    let want = SHRINK_FILE.replace("Today.", "Done.");
+    written(&s, got, "notes/plan.md", &want).await;
+}
+
+/// A text that leaves a code fence open is refused even in the last
+/// section, where no heading follows that it could hide.
+pub async fn replace_section_refuses_unclosed_fence_at_end<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    seed(&s, &[("notes/plan.md", PLAN)]).await;
+    let sha = sha_at_head(&s, "notes/plan.md").await;
+    let before = head(&s).await;
+    for text in ["- two\n\n```\ncode", "- two\n\n~~~~\n", "````\n```"] {
+        let got = writes::replace_section(
+            &s,
+            &context(),
+            replace_req("notes/plan.md", "## History", text, &sha),
+        )
+        .await;
+        match got {
+            Ok(o) => panic!("{text:?}: expected OutlineChange, the write succeeded: {o:?}"),
+            Err(e) => assert_eq!(e, WriteError::OutlineChange, "{text:?}"),
+        }
+    }
+    assert_eq!(head(&s).await, before);
+}
+
+/// A text that changes how the lines before it are read is refused: in a
+/// file that opens with an unclosed frontmatter line, a body line of three
+/// hyphens would close it and hide every heading above.
+pub async fn replace_section_refuses_hidden_headings<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    let file = "---\n# Plan\n\n## Now\n\nOld.\n";
+    seed(&s, &[("notes/a.md", file)]).await;
+    let sha = sha_at_head(&s, "notes/a.md").await;
+    let before = head(&s).await;
+    let got = writes::replace_section(
+        &s,
+        &context(),
+        replace_req("notes/a.md", "## Now", "---", &sha),
+    )
+    .await;
+    refused(got, &WriteError::OutlineChange);
+    assert_eq!(head(&s).await, before);
+}
+
+/// Append refuses Now in any case and with a closing run of hashes.
+pub async fn append_refuses_now_in_any_case<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    let file = "# A\n\n## now\n\nOld.\n\n## NOW\n\nx\n\n## Now ##\n\ny\n";
+    seed(&s, &[("notes/a.md", file)]).await;
+    let before = head(&s).await;
+    for heading in ["## now", "## NOW", "## Now ##", "### nOw #"] {
+        let got = append(&s, &context(), append_req("notes/a.md", heading, "- more")).await;
+        refused(got, &WriteError::NowIsReplaced);
+    }
+    assert_eq!(head(&s).await, before);
+}
+
+/// Append refuses the section named Now, at any level and with any spaces,
+/// before it reads anything. A heading that only starts with Now is a
+/// section like any other.
+pub async fn append_refuses_now<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    let file = "# A\n\n## Now\n\nOld.\n\n### Now\n\nx\n\n## Nowhere\n\n- one\n";
+    seed(&s, &[("notes/a.md", file)]).await;
+    let before = head(&s).await;
+    for heading in ["## Now", "### Now", "##   Now  ", "# Now", "Now"] {
+        let got = append(&s, &context(), append_req("notes/a.md", heading, "- more")).await;
+        refused(got, &WriteError::NowIsReplaced);
+    }
+    assert_eq!(head(&s).await, before);
+    let got = append(
+        &s,
+        &context(),
+        append_req("notes/a.md", "## Nowhere", "- two"),
+    )
+    .await;
+    let want = "# A\n\n## Now\n\nOld.\n\n### Now\n\nx\n\n## Nowhere\n\n- one\n- two\n";
+    written(&s, got, "notes/a.md", want).await;
+}
+
 // Tests: write.
 
 /// Write creates a new file without an expected sha.
@@ -1492,13 +1936,14 @@ pub async fn move_refuses_destination_over_a_folder<S: Storage>(store: S) {
 
 // Tests: commit.
 
-const OPS_FILES: [(&str, &str); 3] = [
+const OPS_FILES: [(&str, &str); 4] = [
     ("ops/log.md", "# Log\n\n## Items\n\n- one\n"),
+    ("ops/plan.md", "# Plan\n\n## Now\n\nDraft.\n"),
     ("ops/status.md", "Status: draft.\n"),
     ("ops/old.md", "# Old\n"),
 ];
 
-/// Runs each of the four writes once, with `ctx`, on the files of
+/// Runs each of the five writes once, with `ctx`, on the files of
 /// `OPS_FILES`. Each would succeed with the suite's context.
 async fn every_write<S: Storage>(
     s: &S,
@@ -1510,6 +1955,10 @@ async fn every_write<S: Storage>(
     let sha = sha_at_head(s, "ops/status.md").await;
     let r = writes::edit(s, ctx, edit_req("ops/status.md", &sha, "draft", "final")).await;
     out.push(("edit", r));
+    let sha = sha_at_head(s, "ops/plan.md").await;
+    let r =
+        writes::replace_section(s, ctx, replace_req("ops/plan.md", "## Now", "Final.", &sha)).await;
+    out.push(("replace section", r));
     let r = writes::write(s, ctx, write_req("ops/new.md", "# New\n", None)).await;
     out.push(("write", r));
     let r = writes::move_note(s, ctx, move_req("ops/old.md", "archive/old.md")).await;
@@ -1559,6 +2008,7 @@ pub async fn commit_message_holds_client_session_reason<S: Storage>(store: S) {
     let want: Vec<String> = [
         "kb append ops/log.md",
         "kb edit ops/status.md",
+        "kb replace-section ops/plan.md",
         "kb write ops/new.md",
         "kb move ops/old.md to archive/old.md",
     ]
@@ -1582,7 +2032,7 @@ pub async fn commit_message_accepts_200_bytes<S: Storage>(store: S) {
     }
     let tail = format!("\n\nReason: {reason}\nClient: {client}\nSession: {session}\n");
     let messages = s.messages();
-    assert_eq!(messages.len(), 4);
+    assert_eq!(messages.len(), 5);
     for m in messages {
         assert!(m.ends_with(&tail), "{m}");
     }

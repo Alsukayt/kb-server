@@ -31,7 +31,7 @@ or message are replaced by `?`.
 | Check | Level | Rule |
 | --- | --- | --- |
 | 1 | fail for a missing path, warn for archive/ | Every path named in a router exists. A path that exists but sits under archive/ warns. |
-| 2 | warn | Every note under projects/ and users/ is named in a router. |
+| 2 | warn | Every note under projects/ and users/ is named in a router. A router line that holds a date or is longer than 300 characters warns. Code fences and frontmatter are skipped. |
 | 3 | warn | The `updated` field is a date `YYYY-MM-DD` and is not older than the day of the file's last commit. |
 | 4 | warn | Frontmatter holds only `title` and `updated`, and is closed. |
 | 5 | warn | No note outside a person's own folder points into `users/<login>/personal/`. |

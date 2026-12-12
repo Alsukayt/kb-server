@@ -562,6 +562,7 @@ name = "kb-storage-github"
 version = "0.1.0"
 dependencies = [
  "kb-core",
+ "miniz_oxide",
  "serde_json",
  "sha1_smol",
 ]

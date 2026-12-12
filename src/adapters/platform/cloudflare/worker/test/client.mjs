@@ -8,7 +8,7 @@
 //   REMOTE (8789): BASE_URL is not a loopback address but a local only
 //   switch is on;
 //   NOBACKUP (8794): complete local settings, no master key backup
-//   confirmed;
+//   confirmed, and KB_FIND_PLAN=paid (kb_find reads the archive);
 //   SELFTEST (8795): complete local settings, the cipher self test made to
 //   fail with the local only switch LOCAL_BREAK_SELF_TEST.
 // MAIN, NOBACKUP and SELFTEST list the encrypted folders of LISTED in
@@ -579,7 +579,7 @@ item(7, "Tokens, tools per scope, a tool call, a write landing as a commit", asy
     const sid = await session(ctx.read.access_token);
     const l = await mcp(ctx.read.access_token, "tools/list", {}, { session: sid });
     const names = (l.body?.result?.tools ?? []).map((t) => t.name).sort();
-    check(JSON.stringify(names) === JSON.stringify(["kb_read", "kb_router", "kb_status"]), names.join(","));
+    check(JSON.stringify(names) === JSON.stringify(["kb_find", "kb_outline", "kb_read", "kb_router", "kb_status"]), names.join(","));
     return names.join(",");
   });
   await sub("7.write_grant_tools", async () => {
@@ -587,7 +587,7 @@ item(7, "Tokens, tools per scope, a tool call, a write landing as a commit", asy
     const l = await mcp(ctx.write.access_token, "tools/list", {}, { session: sid });
     const tools = l.body?.result?.tools ?? [];
     const names = tools.map((t) => t.name).sort();
-    check(names.length === 7, names.join(","));
+    check(names.length === 10, names.join(","));
     const w = tools.find((t) => t.name === "kb_write");
     check(w?.inputSchema?.additionalProperties === false && w.inputSchema.required?.includes("reason"), JSON.stringify(w?.inputSchema));
     return `${names.join(",")}, schemas from the core`;
@@ -706,7 +706,7 @@ item(9, "Refresh rotation and reuse revocation", async (sub) => {
     const sid = await session(n.body.access_token);
     const l = await mcp(n.body.access_token, "tools/list", {}, { session: sid });
     const names = (l.body?.result?.tools ?? []).map((t) => t.name).sort();
-    check(JSON.stringify(names) === JSON.stringify(["kb_read", "kb_router", "kb_status"]), names.join(","));
+    check(JSON.stringify(names) === JSON.stringify(["kb_find", "kb_outline", "kb_read", "kb_router", "kb_status"]), names.join(","));
     return "scope=write on a read grant's refresh: still read, read tools only";
   });
   await sub("9.refresh_foreign_resource_refused", async () => {
@@ -759,10 +759,15 @@ item(12, "Outbound requests per tool, cold, within two thirds of the free plan l
     const sid = await session(t.access_token);
     const read = await call(t.access_token, sid, "kb_read", { path: "users/sample-user/to-edit.md" });
     const sha = read.value?.sha;
+    const notes = await call(t.access_token, sid, "kb_read", { path: "users/sample-user/notes.md" });
+    const notesSha = notes.value?.sha;
     const calls = [
       ["kb_status", {}],
       ["kb_router", {}],
       ["kb_read", { path: "projects/alpha/overview.md" }],
+      ["kb_find", { text: "invented", area: "projects" }],
+      ["kb_outline", { path: "projects/alpha/overview.md" }],
+      ["kb_replace_section", { path: "users/sample-user/notes.md", heading: "## Log", text: "- replaced entry", expect_sha: notesSha, reason: "count requests" }],
       ["kb_append", { path: "users/sample-user/notes.md", heading: "## Log", text: "- counted", reason: "count requests" }],
       ["kb_edit", { path: "users/sample-user/to-edit.md", expect_sha: sha, passage: "The old line.", replacement: "The new line.", reason: "count requests" }],
       ["kb_write", { path: "users/sample-user/counted.md", content: "# Counted\n", reason: "count requests" }],
@@ -977,6 +982,51 @@ item(16, "Encrypted folders: Web Crypto, the format, the backup refusal", async 
   });
 });
 
+item(17, "kb_find on both plans, within the subrequest budget", async (sub) => {
+  const hitsOf = (r) => (r.value?.hits ?? []).map((h) => h.path);
+  await sub("17.find_free_plan", async () => {
+    const t = await grant("read");
+    const sid = await session(t.access_token);
+    const before = sim.downloads.length;
+    const r = await call(t.access_token, sid, "kb_find", { text: "invented", area: "projects" });
+    check(!r.isError && r.value?.plan === "free", r.text.slice(0, 200));
+    check(hitsOf(r).includes("projects/alpha/overview.md"), JSON.stringify(hitsOf(r)));
+    check(r.value?.complete === true, "not complete");
+    check(sim.downloads.length === before, "the free plan downloaded an archive");
+    check(r.subrequests <= BUDGET, `${r.subrequests} over ${BUDGET}`);
+    const mine = await call(t.access_token, sid, "kb_find", { text: "entry", area: "users/sample-user" });
+    check(!mine.isError, mine.text.slice(0, 200));
+    check(!hitsOf(mine).some((p) => p.includes("/personal/") || p.includes("/vault/") || p.includes("/locked/")), JSON.stringify(hitsOf(mine)));
+    ctx.findCounts = { free: r.subrequests, free_own_area: mine.subrequests };
+    return `free plan: ${r.subrequests} and ${mine.subrequests} outbound requests`;
+  });
+  await sub("17.find_paid_plan", async () => {
+    const t = await grant("read", NOBACKUP);
+    const sid = await session(t.access_token, CLIENT_NAME, NOBACKUP);
+    const before = sim.downloads.length;
+    const r = await call(t.access_token, sid, "kb_find", { text: "invented", area: "projects" }, NOBACKUP);
+    check(!r.isError && r.value?.plan === "paid", r.text.slice(0, 200));
+    check(hitsOf(r).includes("projects/alpha/overview.md"), JSON.stringify(hitsOf(r)));
+    check(sim.downloads.length === before + 1, `downloads ${sim.downloads.length - before}`);
+    check(sim.downloads.at(-1)?.authorization === null, "the archive download carried a credential");
+    check(r.subrequests <= BUDGET, `${r.subrequests} over ${BUDGET}`);
+    const mine = await call(t.access_token, sid, "kb_find", { text: "entry", area: "users/sample-user" }, NOBACKUP);
+    check(!mine.isError, mine.text.slice(0, 200));
+    check(!hitsOf(mine).some((p) => p.includes("/personal/") || p.includes("/vault/") || p.includes("/locked/")), JSON.stringify(hitsOf(mine)));
+    ctx.findCounts = { ...(ctx.findCounts ?? {}), paid: r.subrequests, paid_own_area: mine.subrequests };
+    return `paid plan: ${r.subrequests} and ${mine.subrequests} outbound requests, one archive download without a credential`;
+  });
+  await sub("17.find_private_area_like_missing", async () => {
+    const t = await grant("read");
+    const sid = await session(t.access_token);
+    const a = await call(t.access_token, sid, "kb_find", { text: "x", area: "users/other-user/personal" });
+    const b = await call(t.access_token, sid, "kb_find", { text: "x", area: "users/nobody-here/notes" });
+    const bare = (r) => r.text.replace(/"id":\d+/, "");
+    check(a.isError && b.isError && bare(a) === bare(b), `${a.text.slice(0, 120)} / ${b.text.slice(0, 120)}`);
+    return "another person's personal area answers like a missing area";
+  });
+});
+
 // ---------------------------------------------------------------- run
 
 const stop = await startSims(SEED);
@@ -1005,6 +1055,7 @@ const subTotal = results.reduce((n, r) => n + r.checks.length, 0);
 const subPassed = results.reduce((n, r) => n + r.checks.filter((c) => c.pass).length, 0);
 console.log(`TOTAL ${passed}/${results.length} items, sub checks ${subPassed}/${subTotal}`);
 if (ctx.counts) console.log(`COUNTS ${JSON.stringify(ctx.counts)}`);
+if (ctx.findCounts) console.log(`COUNTS kb_find ${JSON.stringify(ctx.findCounts)}`);
 fs.mkdirSync(path.dirname(RESULTS), { recursive: true });
 fs.writeFileSync(RESULTS, JSON.stringify({ at: new Date().toISOString(), passed, total: results.length, subPassed, subTotal, counts: ctx.counts ?? null, results }, null, 2));
 process.exit(passed === results.length ? 0 : 1);

@@ -150,7 +150,7 @@ try {
     $started += $missing
     $remote = Start-Wrangler 8789 9233 'remote' $remoteEnv $common
     $started += $remote
-    $nobackup = Start-Wrangler 8794 9234 'nobackup' $nobackupEnv ($common + $encrypted)
+    $nobackup = Start-Wrangler 8794 9234 'nobackup' $nobackupEnv ($common + $encrypted + @('KB_FIND_PLAN:paid'))
     $started += $nobackup
     $selftest = Start-Wrangler 8795 9235 'selftest' $selftestEnv ($common + $encrypted + @("KB_MASTER_KEY_BACKUP_SHA256:$masterDigest", 'LOCAL_BREAK_SELF_TEST:on'))
     $started += $selftest

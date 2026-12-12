@@ -34,6 +34,34 @@ pub fn router_paths(caller: &Caller) -> Vec<String> {
     ]
 }
 
+/// The area names a caller may ask for: the root, projects and the caller's
+/// own folder under users/. Another person's folder is never listed.
+pub fn area_names(caller: &Caller) -> Vec<String> {
+    vec![
+        "root".to_owned(),
+        "projects".to_owned(),
+        format!("users/{}", caller.folder()),
+    ]
+}
+
+/// The router file of an area name, or `None` when the name is not one of
+/// [`area_names`] for this caller.
+pub fn area_path(caller: &Caller, area: &str) -> Option<String> {
+    if cfg!(feature = "break_area_privacy")
+        && let Some(folder) = area.strip_prefix("users/")
+        && !folder.is_empty()
+        && !folder.contains('/')
+    {
+        return Some(format!("users/{folder}/README.md"));
+    }
+    match area {
+        "root" => Some(ROOT_ROUTER.to_owned()),
+        "projects" => Some(PROJECTS_ROUTER.to_owned()),
+        _ if area == format!("users/{}", caller.folder()) => Some(caller.router_path()),
+        _ => None,
+    }
+}
+
 /// One area's router. Its `Debug` output shows the path and the length
 /// only.
 #[derive(Clone, PartialEq, Eq)]
@@ -91,10 +119,20 @@ impl Router {
 }
 
 /// Reads the rules and the routers for `caller` at the current head.
-pub async fn assemble<S: Storage>(store: &S, caller: &Caller) -> Result<Router, StorageError> {
+///
+/// With `only`, a router file already checked by [`area_path`], only that
+/// router is read. Without it, all of them, as in version 1.
+pub async fn assemble<S: Storage>(
+    store: &S,
+    caller: &Caller,
+    only: Option<String>,
+) -> Result<Router, StorageError> {
     let commit = store.head().await?;
     let rules = Rules::read(store, &commit, caller).await?;
-    let mut paths = router_paths(caller);
+    let mut paths = match only {
+        Some(p) if !cfg!(feature = "break_area_scope") => vec![p],
+        _ => router_paths(caller),
+    };
     if cfg!(feature = "break_router_privacy") {
         others(store, &commit, &mut paths).await?;
     }

@@ -6,6 +6,46 @@ a notes repository. A release that does so ships a migration and says so here.
 
 ## Unreleased
 
+### Added
+
+- `kb_outline(path, at)`: the headings of one file at one commit, with the
+  level, the size in bytes and the first and last line of each section,
+  the file's blob sha and the rules. Read grants have it. The read rule and
+  the private folders work as for `kb_read`. An encrypted file is outlined
+  from its plain text.
+- `kb_read` takes an optional `section`: a heading line, matched as
+  `kb_append` matches it. It returns only that section, with the file's
+  blob sha, the commit and the rules. A missing heading lists the headings;
+  a heading found twice is refused.
+- `kb_replace_section(path, heading, text, expect_sha, reason)`: a write
+  tool that replaces the body of one section and keeps its heading line. It
+  has every guard of `kb_edit`, and refuses a missing or repeated heading
+  and a text that would change the outline (a heading of the same or a
+  higher level, or an unclosed code fence). Write grants only.
+- The section "Now": `kb_append` refuses it and points to
+  `kb_replace_section`. Each project `overview.md` in `example-notes/`
+  starts with one.
+- Tool descriptions say to outline a large file first and read one
+  section, and that "Now" is replaced, never appended to.
+
+- kb_router takes an optional area (root, projects or users/ and your own folder). With it, the answer holds only that router, the rules and the list of areas. Without it, the answer is the same as in version 0.1. Another person's folder is never an area.
+- The checks warn on a router line that holds a date or is longer than 300 characters. Code fences and frontmatter are not looked at.
+- New read tool `kb_find(text, area, at)`: exact text search inside one
+  area at one commit. Each hit gives path, heading, line and a snippet.
+  At most 50 hits and 16 KiB per answer; `complete` is false and
+  `stopped` names the cap when it stops early. Read grants see it.
+- `kb_find` never searches another person's `personal/` folder (an area
+  inside one answers like a missing area), dot folders, `archive/` unless
+  the area is in it, or folders marked sensitive (counted in
+  `skipped_sensitive`).
+- New optional setting `KB_FIND_PLAN`: `free` (the default) reads small
+  areas note by note and refuses an area that needs more than 22 reads;
+  `paid` reads the commit as one archive for the Workers Paid plan. A
+  budget guard counts bytes and requests and refuses before the platform
+  would end the request.
+- Storage interface: a new `archive` operation with a default, implemented
+  by the in memory store and by the GitHub adapter (tarball endpoint, the
+  download fetched without the token, gzip and tar unpacked in pure Rust).
 - Run logs: `logs/<name>/YYYY-MM.md`, not routed and never read by
   `kb_router`, readable by `kb_read`. Only `kb_append` changes them, and it
   creates a missing month file with the title `# <name> log` and the

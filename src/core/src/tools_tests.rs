@@ -53,13 +53,16 @@ const MARKERS: &[&str] = &[
     "OLD-7c1",
 ];
 
-const READ_TOOLS: [&str; 3] = ["kb_status", "kb_router", "kb_read"];
-const ALL_TOOLS: [&str; 7] = [
+const READ_TOOLS: [&str; 5] = ["kb_status", "kb_router", "kb_read", "kb_find", "kb_outline"];
+const ALL_TOOLS: [&str; 10] = [
     "kb_status",
     "kb_router",
     "kb_read",
+    "kb_find",
+    "kb_outline",
     "kb_append",
     "kb_edit",
+    "kb_replace_section",
     "kb_write",
     "kb_move",
 ];
@@ -80,6 +83,7 @@ fn server() -> ServerInfo {
     ServerInfo {
         build: BUILD.to_owned(),
         credential: Some(Secret::new(CREDENTIAL)),
+        find_plan: Default::default(),
     }
 }
 
@@ -180,7 +184,8 @@ fn ok(r: Result<Value, ToolFailure>) -> Value {
 /// Valid arguments for every tool on the standard seed, reason included.
 fn valid_args(tool: &str, sha: &str) -> Value {
     match tool {
-        "kb_read" => json!({ "path": "projects/alpha/overview.md" }),
+        "kb_read" | "kb_outline" => json!({ "path": "projects/alpha/overview.md" }),
+        "kb_find" => json!({ "text": "Alpha", "area": "projects" }),
         "kb_append" => json!({
             "path": "projects/alpha/overview.md",
             "heading": "## Decisions",
@@ -193,6 +198,13 @@ fn valid_args(tool: &str, sha: &str) -> Value {
             "passage": "First decision.",
             "replacement": "First decision, confirmed.",
             "reason": "confirm a decision",
+        }),
+        "kb_replace_section" => json!({
+            "path": "projects/alpha/overview.md",
+            "heading": "## Decisions",
+            "text": "- Replaced decision.",
+            "expect_sha": sha,
+            "reason": "restate the decisions",
         }),
         "kb_write" => json!({
             "path": "projects/beta/overview.md",
@@ -302,7 +314,7 @@ fn read_grant_lists_only_read_tools() {
 }
 
 #[test]
-fn write_grant_lists_all_seven_tools() {
+fn write_grant_lists_all_tools() {
     assert_eq!(names(&tool_definitions(Scope::Write)), ALL_TOOLS.to_vec());
 }
 
@@ -312,7 +324,13 @@ fn read_grant_calling_write_tool_is_unknown_tool() {
     let unknown = failed(call(&s, &reader(), "kb_no_such_tool", json!({})));
     assert_eq!(unknown.error, ToolError::UnknownTool);
     let before = s.commit_count();
-    for tool in ["kb_append", "kb_edit", "kb_write", "kb_move"] {
+    for tool in [
+        "kb_append",
+        "kb_edit",
+        "kb_replace_section",
+        "kb_write",
+        "kb_move",
+    ] {
         for args in [
             valid_args(tool, &overview_sha()),
             json!({ "garbage": 1 }),
@@ -368,11 +386,11 @@ fn unknown_argument_is_refused() {
     let s = seeded();
     let before = s.commit_count();
     let cases = [
-        ("kb_router", json!({ "secret-name-77": 1 }), vec![]),
+        ("kb_router", json!({ "secret-name-77": 1 }), vec!["area"]),
         (
             "kb_read",
             json!({ "path": "README.md", "secret-name-77": "x" }),
-            vec!["path", "at"],
+            vec!["path", "at", "section"],
         ),
         (
             "kb_write",
@@ -482,7 +500,13 @@ fn wrong_argument_type_is_refused() {
 fn write_tools_require_reason() {
     let s = seeded();
     let before = s.commit_count();
-    for tool in ["kb_append", "kb_edit", "kb_write", "kb_move"] {
+    for tool in [
+        "kb_append",
+        "kb_edit",
+        "kb_replace_section",
+        "kb_write",
+        "kb_move",
+    ] {
         let spec = TOOLS.iter().find(|t| t.name == tool).expect("tool");
         let schema = spec.input_schema();
         let required: Vec<&str> = schema["required"]
@@ -518,10 +542,12 @@ fn empty_reason_is_refused() {
 
 #[test]
 fn input_schemas_are_strict() {
-    let want: [(&str, &[&str], &[&str]); 7] = [
+    let want: [(&str, &[&str], &[&str]); 10] = [
         ("kb_status", &[], &[]),
-        ("kb_router", &[], &[]),
-        ("kb_read", &["path", "at"], &["path"]),
+        ("kb_router", &["area"], &[]),
+        ("kb_read", &["path", "at", "section"], &["path"]),
+        ("kb_find", &["text", "area", "at"], &["text", "area"]),
+        ("kb_outline", &["path", "at"], &["path"]),
         (
             "kb_append",
             &["path", "heading", "text", "reason"],
@@ -531,6 +557,18 @@ fn input_schemas_are_strict() {
             "kb_edit",
             &["path", "expect_sha", "passage", "replacement", "reason"],
             &["path", "expect_sha", "passage", "replacement", "reason"],
+        ),
+        (
+            "kb_replace_section",
+            &[
+                "path",
+                "heading",
+                "text",
+                "expect_sha",
+                "allow_shrink",
+                "reason",
+            ],
+            &["path", "heading", "text", "expect_sha", "reason"],
         ),
         (
             "kb_write",
@@ -544,6 +582,7 @@ fn input_schemas_are_strict() {
         ),
     ];
     let defs = tool_definitions(Scope::Write);
+    assert_eq!(defs.len(), want.len());
     for (def, (name, props, required)) in defs.iter().zip(want) {
         assert_eq!(def.name, name);
         let s = &def.input_schema;
@@ -566,7 +605,7 @@ fn input_schemas_are_strict() {
         }
         assert!(!def.description.is_empty());
     }
-    let write = &defs[5].input_schema["properties"];
+    let write = &defs[8].input_schema["properties"];
     assert_eq!(write["allow_shrink"]["type"], json!("boolean"));
     assert_eq!(write["content"]["type"], json!("string"));
 }
@@ -738,7 +777,13 @@ fn success_carries_full_rules() {
     assert_eq!(v["rules"], standard_rules());
     let v = ok(call(&s, &writer(), "kb_read", valid_args("kb_read", "")));
     assert_eq!(v["rules"], standard_rules());
-    for tool in ["kb_append", "kb_edit", "kb_write", "kb_move"] {
+    for tool in [
+        "kb_append",
+        "kb_edit",
+        "kb_replace_section",
+        "kb_write",
+        "kb_move",
+    ] {
         let s = seeded();
         let v = ok(call(&s, &writer(), tool, valid_args(tool, &overview_sha())));
         assert_eq!(v["rules"], standard_rules(), "{tool}");
@@ -836,6 +881,91 @@ fn router_shows_only_callers_own_area() {
     let text = v.to_string();
     assert!(!text.contains("OTHER-ROUTER-7c1"));
     assert!(!text.contains("users/other-user"));
+}
+
+#[test]
+fn router_without_area_keeps_the_version_one_shape() {
+    let s = seeded();
+    let v = ok(call(&s, &writer(), "kb_router", json!({})));
+    assert!(v.get("areas").is_none());
+    assert_eq!(v["routers"].as_array().expect("routers").len(), 3);
+}
+
+#[test]
+fn router_with_area_returns_only_that_router_the_rules_and_the_list() {
+    let s = seeded();
+    let h = head(&s);
+    for (area, path, content) in [
+        ("root", "README.md", ROOT),
+        ("projects", "projects/README.md", PROJECTS),
+        ("users/sample-user", "users/sample-user/README.md", MINE),
+    ] {
+        let v = ok(call(&s, &reader(), "kb_router", json!({ "area": area })));
+        assert_eq!(
+            v,
+            json!({
+                "commit": h.as_str(),
+                "routers": [{ "path": path, "content": content }],
+                "areas": ["root", "projects", "users/sample-user"],
+                "rules": standard_rules(),
+            }),
+            "{area}"
+        );
+    }
+}
+
+#[test]
+fn router_area_never_reaches_another_persons_folder() {
+    let s = seeded_private();
+    for area in [
+        "users/other-user",
+        "users/other-user/personal",
+        "users/other-user/README.md",
+        "users/",
+        "users",
+        "Root",
+        "",
+        "../users/other-user",
+    ] {
+        let f = failed(call(&s, &writer(), "kb_router", json!({ "area": area })));
+        assert_eq!(f.error, ToolError::Arguments(ArgProblem::BadArea), "{area}");
+        let text = f.to_json().to_string();
+        assert!(!text.contains("OTHER-ROUTER-7c1"), "{area}");
+        assert!(!text.contains("other-user"), "{area}");
+    }
+    let v = ok(call(
+        &s,
+        &writer(),
+        "kb_router",
+        json!({ "area": "projects" }),
+    ));
+    assert!(!v.to_string().contains("other-user"));
+}
+
+#[test]
+fn router_area_must_be_text() {
+    let s = seeded();
+    let f = failed(call(&s, &writer(), "kb_router", json!({ "area": 3 })));
+    assert!(matches!(
+        f.error,
+        ToolError::Arguments(ArgProblem::WrongType { field: "area", .. })
+    ));
+}
+
+#[test]
+fn router_area_reports_a_missing_router() {
+    let s = MemoryStore::new();
+    seed_files(&s, &[("README.md", ROOT)]);
+    let v = ok(call(
+        &s,
+        &writer(),
+        "kb_router",
+        json!({ "area": "projects" }),
+    ));
+    assert_eq!(
+        v["routers"],
+        json!([{ "path": "projects/README.md", "missing": true }])
+    );
 }
 
 // kb_read.
@@ -1051,6 +1181,7 @@ fn status_without_credential() {
         let info = ServerInfo {
             build: BUILD.to_owned(),
             credential,
+            find_plan: Default::default(),
         };
         let v = block_on(dispatch(&s, &info, &reader(), "kb_status", &json!({}))).expect("status");
         assert_eq!(v["credential_set"], json!(false));
@@ -1834,7 +1965,13 @@ fn tool_layer_enforces_commit_limits() {
             WriteError::ContextControlChar(ContextField::Reason),
         ),
     ];
-    for tool in ["kb_append", "kb_edit", "kb_write", "kb_move"] {
+    for tool in [
+        "kb_append",
+        "kb_edit",
+        "kb_replace_section",
+        "kb_write",
+        "kb_move",
+    ] {
         for (reason, want) in &cases {
             let s = seeded();
             let before = s.commit_count();
@@ -2506,7 +2643,13 @@ fn rule_file_that_is_a_link_does_not_fail_an_error_response() {
 /// The fixed refusal of a write while rules/org.md cannot be read.
 const ORG_UNREADABLE: &str = "the organization rules cannot be read, so writes are refused";
 
-const WRITE_TOOLS: [&str; 4] = ["kb_append", "kb_edit", "kb_write", "kb_move"];
+const WRITE_TOOLS: [&str; 5] = [
+    "kb_append",
+    "kb_edit",
+    "kb_replace_section",
+    "kb_write",
+    "kb_move",
+];
 
 #[test]
 fn writes_refuse_when_org_rules_are_a_link() {
@@ -2761,4 +2904,427 @@ fn logs_refuse_every_write_tool_but_append() {
         );
     }
     assert_eq!(head(&s), before);
+}
+
+// Version 0.2 slice A: kb_outline, kb_read with a section, kb_replace_section
+// and the Now rule, through the tools.
+
+const LONG: &str = "# Beta\n\n## Now\n\nBeta is in its trial month.\n\n## Decisions\n\n### First\n\n- Keep notes small.\n\n### Second\n\n- Split big notes.\n\n## Decisions\n";
+const LONG_PATH: &str = "projects/beta/overview.md";
+
+fn seeded_long() -> MemoryStore {
+    let s = seeded();
+    seed_files(&s, &[(LONG_PATH, LONG)]);
+    s
+}
+
+#[test]
+fn outline_lists_sections_with_sizes_and_lines() {
+    let s = seeded();
+    let h = head(&s);
+    for c in [reader(), writer()] {
+        let v = ok(call(
+            &s,
+            &c,
+            "kb_outline",
+            json!({ "path": "projects/alpha/overview.md" }),
+        ));
+        assert_eq!(
+            v,
+            json!({
+                "path": "projects/alpha/overview.md",
+                "commit": h.as_str(),
+                "rules_commit": h.as_str(),
+                "sha": overview_sha(),
+                "bytes": 67,
+                "lines": 7,
+                "sections": [
+                    { "heading": "# Alpha", "level": 1, "bytes": 67, "first_line": 1, "last_line": 7 },
+                    { "heading": "## Decisions", "level": 2, "bytes": 32, "first_line": 5, "last_line": 7 },
+                ],
+                "rules": standard_rules(),
+            })
+        );
+        assert!(!v.to_string().contains("OVERVIEW-7c1"));
+    }
+}
+
+#[test]
+fn outline_nests_lower_levels_and_skips_code() {
+    let s = seeded();
+    let file = "# T\n\n```\n# not a heading\n```\n\n## A\n\n### A1\n\nx\n\n## B\n";
+    seed_files(&s, &[("notes/t.md", file)]);
+    let v = ok(call(
+        &s,
+        &reader(),
+        "kb_outline",
+        json!({ "path": "notes/t.md" }),
+    ));
+    let got: Vec<(String, u64, u64, u64)> = v["sections"]
+        .as_array()
+        .expect("sections")
+        .iter()
+        .map(|x| {
+            (
+                x["heading"].as_str().expect("heading").to_owned(),
+                x["bytes"].as_u64().expect("bytes"),
+                x["first_line"].as_u64().expect("first"),
+                x["last_line"].as_u64().expect("last"),
+            )
+        })
+        .collect();
+    let want: Vec<(String, u64, u64, u64)> = vec![
+        ("# T".to_owned(), file.len() as u64, 1, 13),
+        ("## A".to_owned(), 17, 7, 12),
+        ("### A1".to_owned(), 11, 9, 12),
+        ("## B".to_owned(), 5, 13, 13),
+    ];
+    assert_eq!(got, want);
+}
+
+#[test]
+fn outline_at_an_old_commit() {
+    let s = seeded();
+    let old = head(&s);
+    seed_files(&s, &[("projects/alpha/overview.md", "# Alpha\n")]);
+    let now = head(&s);
+    let v = ok(call(
+        &s,
+        &reader(),
+        "kb_outline",
+        json!({ "path": "projects/alpha/overview.md", "at": old.as_str() }),
+    ));
+    assert_eq!(v["commit"], json!(old.as_str()));
+    assert_eq!(v["rules_commit"], json!(now.as_str()));
+    assert_eq!(v["sha"], json!(overview_sha()));
+    assert_eq!(v["sections"].as_array().map(Vec::len), Some(2));
+}
+
+#[test]
+fn outline_checks_read_rule() {
+    let s = seeded();
+    let f = failed(call(
+        &s,
+        &reader(),
+        "kb_outline",
+        json!({ "path": "../x.md" }),
+    ));
+    assert!(
+        matches!(f.error, ToolError::InvalidPath(_)),
+        "{:?}",
+        f.error
+    );
+    let f = failed(call(
+        &s,
+        &reader(),
+        "kb_outline",
+        json!({ "path": "notes/nothing.md" }),
+    ));
+    assert_eq!(f.error, ToolError::FileNotFound);
+}
+
+#[test]
+fn outline_of_other_personal_answers_like_missing() {
+    let s = seeded_private();
+    for c in [reader(), writer()] {
+        let missing = failed(call(
+            &s,
+            &c,
+            "kb_outline",
+            json!({ "path": READABLE_MISSING }),
+        ));
+        for path in [
+            "users/other-user/personal/diary.md",
+            "Users/other-user/Personal/a.md",
+        ] {
+            let got = failed(call(&s, &c, "kb_outline", json!({ "path": path })));
+            assert_eq!(got, missing, "{path}");
+            assert_eq!(got.to_json(), missing.to_json(), "{path}");
+            assert!(!got.to_json().to_string().contains("OTHER-PRIVATE"));
+        }
+    }
+    let own = ok(call(
+        &s,
+        &reader(),
+        "kb_outline",
+        json!({ "path": "users/sample-user/personal/own.md" }),
+    ));
+    assert_eq!(own["path"], json!("users/sample-user/personal/own.md"));
+}
+
+#[test]
+fn read_section_returns_only_that_section() {
+    let s = seeded_long();
+    let h = head(&s);
+    let sha = BlobSha::of(LONG);
+    let v = ok(call(
+        &s,
+        &reader(),
+        "kb_read",
+        json!({ "path": LONG_PATH, "section": "## Now" }),
+    ));
+    assert_eq!(
+        v,
+        json!({
+            "path": LONG_PATH,
+            "commit": h.as_str(),
+            "rules_commit": h.as_str(),
+            "sha": sha.as_str(),
+            "section": "## Now",
+            "content": "## Now\n\nBeta is in its trial month.\n\n",
+            "rules": standard_rules(),
+        })
+    );
+    let v = ok(call(
+        &s,
+        &reader(),
+        "kb_read",
+        json!({ "path": LONG_PATH, "section": " ### First " }),
+    ));
+    assert_eq!(v["content"], json!("### First\n\n- Keep notes small.\n\n"));
+    assert_eq!(v["section"], json!("### First"));
+    let v = ok(call(
+        &s,
+        &reader(),
+        "kb_read",
+        json!({ "path": "projects/alpha/overview.md", "section": "## Decisions" }),
+    ));
+    assert_eq!(v["content"], json!("## Decisions\n\n- First decision.\n"));
+    assert_eq!(v["sha"], json!(overview_sha()));
+}
+
+#[test]
+fn read_section_refuses_missing_heading() {
+    let s = seeded();
+    let f = failed(call(
+        &s,
+        &reader(),
+        "kb_read",
+        json!({ "path": "projects/alpha/overview.md", "section": "## Later" }),
+    ));
+    assert_eq!(
+        f.error,
+        ToolError::Write(WriteError::HeadingMissing {
+            existing: vec!["# Alpha".to_owned(), "## Decisions".to_owned()],
+        })
+    );
+    assert_eq!(
+        f.to_json(),
+        json!({
+            "error": "heading not found; the file has: # Alpha | ## Decisions",
+            "absolute_rules": standard_absolute(),
+        })
+    );
+}
+
+#[test]
+fn read_section_refuses_repeated_heading() {
+    let s = seeded_long();
+    let f = failed(call(
+        &s,
+        &reader(),
+        "kb_read",
+        json!({ "path": LONG_PATH, "section": "## Decisions" }),
+    ));
+    assert_eq!(
+        f.error,
+        ToolError::Write(WriteError::HeadingRepeated { count: 2 })
+    );
+    assert_eq!(
+        f.to_json(),
+        json!({
+            "error": "the heading appears 2 times; it must appear once",
+            "absolute_rules": standard_absolute(),
+        })
+    );
+}
+
+#[test]
+fn read_section_of_other_personal_answers_like_missing() {
+    let s = seeded_private();
+    let missing = failed(call(
+        &s,
+        &reader(),
+        "kb_read",
+        json!({ "path": READABLE_MISSING, "section": "# X" }),
+    ));
+    let got = failed(call(
+        &s,
+        &reader(),
+        "kb_read",
+        json!({ "path": "users/other-user/personal/diary.md", "section": "# X" }),
+    ));
+    assert_eq!(got, missing);
+    assert_eq!(got.to_json(), missing.to_json());
+}
+
+#[test]
+fn replace_section_through_the_tool() {
+    let s = seeded_long();
+    let v = ok(call(
+        &s,
+        &writer(),
+        "kb_replace_section",
+        json!({
+            "path": LONG_PATH,
+            "heading": "## Now",
+            "text": "Beta left its trial month.",
+            "expect_sha": BlobSha::of(LONG).as_str(),
+            "reason": "state the present",
+        }),
+    ));
+    let want = LONG.replace("Beta is in its trial month.", "Beta left its trial month.");
+    let h = head(&s);
+    assert_eq!(
+        v,
+        json!({
+            "commit": h.as_str(),
+            "path": LONG_PATH,
+            "sha": BlobSha::of(&want).as_str(),
+            "rules": standard_rules(),
+        })
+    );
+    assert_eq!(at_head(&s, LONG_PATH).as_deref(), Some(want.as_str()));
+}
+
+#[test]
+fn replace_section_refusals_through_the_tool() {
+    let s = seeded_long();
+    let before = s.commit_count();
+    let sha = BlobSha::of(LONG);
+    let cases = [
+        (
+            json!({ "heading": "## Later", "text": "x", "expect_sha": sha.as_str() }),
+            "heading not found; the file has: # Beta | ## Now | ## Decisions | ### First | ### Second | ## Decisions",
+        ),
+        (
+            json!({ "heading": "## Decisions", "text": "x", "expect_sha": sha.as_str() }),
+            "the heading appears 2 times; it must appear once",
+        ),
+        (
+            json!({ "heading": "## Now", "text": "x", "expect_sha": BlobSha::of("old").as_str() }),
+            "the file changed since it was read; read it again",
+        ),
+        (
+            json!({ "heading": "## Now", "text": "x\r\ny", "expect_sha": sha.as_str() }),
+            "the text holds Windows line endings; only LF is accepted",
+        ),
+        (
+            json!({ "heading": "## Now", "text": "x\n\n## Next", "expect_sha": sha.as_str() }),
+            "the text would change the outline of the file: it holds a heading of the same or a higher level than the section, or an unclosed code fence; use lower level headings only",
+        ),
+    ];
+    for (mut args, want) in cases {
+        args["path"] = json!(LONG_PATH);
+        args["reason"] = json!("try");
+        let f = failed(call(&s, &writer(), "kb_replace_section", args));
+        assert_eq!(
+            f.to_json(),
+            json!({ "error": want, "absolute_rules": standard_absolute() })
+        );
+    }
+    assert_eq!(s.commit_count(), before);
+}
+
+#[test]
+fn replace_section_shrink_through_the_tool() {
+    let s = seeded_long();
+    let before = s.commit_count();
+    let sha = BlobSha::of(LONG);
+    let args = json!({
+        "path": LONG_PATH,
+        "heading": "# Beta",
+        "text": "",
+        "expect_sha": sha.as_str(),
+        "reason": "try",
+    });
+    let f = failed(call(&s, &writer(), "kb_replace_section", args.clone()));
+    assert!(
+        f.error.to_string().contains("set allow_shrink"),
+        "{}",
+        f.error
+    );
+    assert_eq!(s.commit_count(), before);
+    let mut args = args;
+    args["allow_shrink"] = json!(true);
+    ok(call(&s, &writer(), "kb_replace_section", args));
+    assert_eq!(s.commit_count(), before + 1);
+    let spec = TOOLS
+        .iter()
+        .find(|t| t.name == "kb_replace_section")
+        .expect("tool");
+    assert!(
+        spec.description.contains("archive/"),
+        "{}",
+        spec.description
+    );
+    assert!(
+        spec.description.contains("allow_shrink"),
+        "{}",
+        spec.description
+    );
+    let schema = spec.input_schema();
+    assert_eq!(
+        schema["properties"]["allow_shrink"]["type"],
+        json!("boolean")
+    );
+}
+
+#[test]
+fn replace_section_refuses_protected_paths() {
+    let s = seeded();
+    let before = s.commit_count();
+    for path in [
+        ORG_PATH,
+        "rules/x.md",
+        "users/other-user/preferences.md",
+        "Users/Other-User/a.md",
+    ] {
+        let f = failed(call(
+            &s,
+            &writer(),
+            "kb_replace_section",
+            json!({
+                "path": path,
+                "heading": "## Absolute rules",
+                "text": "- nothing",
+                "expect_sha": BlobSha::of(ORG).as_str(),
+                "reason": "try",
+            }),
+        ));
+        assert_eq!(f.error, ToolError::Protected, "{path}");
+    }
+    assert_eq!(s.commit_count(), before);
+    assert_eq!(at_head(&s, ORG_PATH).as_deref(), Some(ORG));
+}
+
+#[test]
+fn append_to_now_points_to_replace_section() {
+    let s = seeded_long();
+    let before = s.commit_count();
+    let f = failed(call(
+        &s,
+        &writer(),
+        "kb_append",
+        json!({ "path": LONG_PATH, "heading": "## Now", "text": "- later", "reason": "try" }),
+    ));
+    assert_eq!(f.error, ToolError::Write(WriteError::NowIsReplaced));
+    assert_eq!(
+        f.to_json(),
+        json!({
+            "error": "the section Now is replaced, never appended to; use kb_replace_section",
+            "absolute_rules": standard_absolute(),
+        })
+    );
+    assert_eq!(s.commit_count(), before);
+}
+
+#[test]
+fn descriptions_teach_outline_first_and_now_replaced() {
+    let d = |n: &str| TOOLS.iter().find(|t| t.name == n).expect(n).description;
+    assert!(d("kb_outline").contains("Call it first for a large file"));
+    assert!(d("kb_read").contains("call kb_outline first"));
+    assert!(d("kb_append").contains("Refuses the section Now"));
+    assert!(d("kb_append").contains("kb_replace_section"));
+    assert!(d("kb_replace_section").contains("replace it, never append to it"));
 }
