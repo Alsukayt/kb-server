@@ -54,13 +54,16 @@
 use crate::caller::Caller;
 use crate::commit::CommitContext;
 use crate::find::{self, FindError, FindRefusal};
+use crate::markdown;
 use crate::path::{ReadPath, ReadRule};
 use crate::router;
 use crate::rules::{AbsoluteRules, ORG_RULES, Rules};
 use crate::server::ServerInfo;
+use crate::storage::FileAtCommit;
 use crate::storage::{CommitId, Storage, StorageError};
 use crate::writes::{
-    self, AppendRequest, EditRequest, MoveRequest, WriteError, WriteOutcome, WriteRequest,
+    self, AppendRequest, EditRequest, MoveRequest, ReplaceSectionRequest, WriteError, WriteOutcome,
+    WriteRequest,
 };
 use serde_json::{Map, Value, json};
 use std::fmt;
@@ -135,7 +138,14 @@ const PATH: Field = Field {
     description: "The file, relative to the repository root, for example projects/alpha/overview.md.",
 };
 
-const EXPECT_SHA: &str = "The blob sha of the file as you last read it with kb_read.";
+const EXPECT_SHA: &str = "The blob sha of the file as you last read it with kb_read or kb_outline.";
+
+const AT: Field = Field {
+    name: "at",
+    kind: Kind::Text,
+    required: false,
+    description: "A full commit id to read at. Default: the head. Read at the head before you write.",
+};
 
 /// The tools, in the order they are listed.
 pub const TOOLS: &[ToolSpec] = &[
@@ -147,21 +157,27 @@ pub const TOOLS: &[ToolSpec] = &[
     },
     ToolSpec {
         name: "kb_router",
-        description: "Returns the standing rules and the routers of the knowledge base (the root, projects and your own area), all read at one commit, which it names. Call it first, match the request against the router lines, then read the file a line names with kb_read. Follow the rules in every answer.",
+        description: "Returns the standing rules and the routers of the knowledge base (the root, projects and your own area), all read at one commit, which it names. Call it first, match the request against the router lines, then read the file a line names with kb_read. Optional area (root, projects or users/ and your own folder) returns only that router, the rules and the list of areas, which is lighter: read the root first, then the one area you need. Follow the rules in every answer.",
         writes: false,
-        fields: &[],
+        fields: &[Field {
+            name: "area",
+            kind: Kind::Text,
+            required: false,
+            description: "One area: root, projects or users/<your folder>. Default: all routers, as in version 1.",
+        }],
     },
     ToolSpec {
         name: "kb_read",
-        description: "Returns one file at one commit, its blob sha and that commit, with the standing rules read at the head and the commit they were read at (rules_commit). Files under archive/ are opened only when the user names them.",
+        description: "Returns one file at one commit, its blob sha and that commit, with the standing rules read at the head and the commit they were read at (rules_commit). For a large file, call kb_outline first, then read only the section you need with section. Files under archive/ are opened only when the user names them.",
         writes: false,
         fields: &[
             PATH,
+            AT,
             Field {
-                name: "at",
+                name: "section",
                 kind: Kind::Text,
                 required: false,
-                description: "A full commit id to read at. Default: the head. Read at the head before you write.",
+                description: "The whole heading line of one section, for example ## Now, as kb_outline lists it. Returns only that section, up to the next heading of the same or a higher level. Refuses a heading that is missing (it lists the headings) or that appears more than once.",
             },
         ],
     },
@@ -191,11 +207,17 @@ pub const TOOLS: &[ToolSpec] = &[
         ],
     },
     ToolSpec {
+        name: "kb_outline",
+        description: "Returns the headings of one file at one commit: for each section its heading line, level, size in bytes and first and last line, with the file's blob sha and the standing rules. Call it first for a large file, then read only the section you need with kb_read and section.",
+        writes: false,
+        fields: &[PATH, AT],
+    },
+    ToolSpec {
         name: "kb_append",
         description: if cfg!(feature = "break_append_atx_description") {
             "Adds text at the end of one section of a file. Refuses a heading that is missing (it lists the headings) or that appears more than once."
         } else {
-            "Adds text at the end of one section of a file. Only ATX headings count as section headings: lines that start with #, such as ## Decisions. A heading underlined with = or - is not one. Refuses a heading that is missing (it lists the headings) or that appears more than once."
+            "Adds text at the end of one section of a file. Only ATX headings count as section headings: lines that start with #, such as ## Decisions. A heading underlined with = or - is not one. Refuses a heading that is missing (it lists the headings) or that appears more than once. Refuses the section Now: it holds what is true today and is replaced with kb_replace_section, never appended to."
         },
         writes: true,
         fields: &[
@@ -238,6 +260,39 @@ pub const TOOLS: &[ToolSpec] = &[
                 kind: Kind::Text,
                 required: true,
                 description: "The text that takes its place.",
+            },
+            REASON,
+        ],
+    },
+    ToolSpec {
+        name: "kb_replace_section",
+        description: "Replaces the body of one section of a file and keeps its heading line. Use it for the section Now, which holds what is true today: replace it, never append to it. The section runs to the next heading of the same or a higher level. Refuses a heading that is missing (it lists the headings) or that appears more than once, a stale expect_sha, Windows line endings, a text that holds a heading of the same or a higher level than the section or leaves a code fence open, and any file under archive/. A result under half the old length of the file needs allow_shrink.",
+        writes: true,
+        fields: &[
+            PATH,
+            Field {
+                name: "heading",
+                kind: Kind::Text,
+                required: true,
+                description: "The whole heading line of the section, for example ## Now.",
+            },
+            Field {
+                name: "text",
+                kind: Kind::Text,
+                required: true,
+                description: "The new body of the section, without its heading line, with LF line endings. Headings inside it must be of a lower level than the section.",
+            },
+            Field {
+                name: "expect_sha",
+                kind: Kind::Text,
+                required: true,
+                description: EXPECT_SHA,
+            },
+            Field {
+                name: "allow_shrink",
+                kind: Kind::Flag,
+                required: false,
+                description: "Set to true to allow a result under half the old length of the file.",
             },
             REASON,
         ],
@@ -368,6 +423,8 @@ pub enum ArgProblem {
     },
     /// `at` is not a full commit id.
     BadCommit,
+    /// `area` is not one the caller may ask for.
+    BadArea,
     /// A text argument is longer than [`MAX_TEXT_ARG_BYTES`].
     TooLong {
         /// The argument.
@@ -394,6 +451,9 @@ impl fmt::Display for ArgProblem {
             ArgProblem::BadCommit => {
                 f.write_str("argument at must be a full commit id: 40 or 64 lowercase hex digits")
             }
+            ArgProblem::BadArea => f.write_str(
+                "argument area must be root, projects or users/ followed by your own folder name",
+            ),
             ArgProblem::TooLong { field } => write!(
                 f,
                 "argument {field} is longer than {MAX_TEXT_ARG_BYTES} bytes"
@@ -638,13 +698,25 @@ async fn run<S: Storage>(
     match spec.name {
         "kb_status" => status(store, server, caller).await,
         "kb_router" => {
-            let r = router::assemble(store, caller).await?;
+            let only = match args.opt("area") {
+                Some(a) => Some(
+                    router::area_path(caller, a)
+                        .ok_or(ToolError::Arguments(ArgProblem::BadArea))?,
+                ),
+                None => None,
+            };
+            let light = only.is_some();
+            let r = router::assemble(store, caller, only).await?;
             let mut v = json!({ "commit": r.commit.as_str(), "routers": r.areas_json() });
+            if light {
+                v["areas"] = json!(router::area_names(caller));
+            }
             with_rules(&mut v, &r.rules);
             Ok(v)
         }
         "kb_read" => read(store, caller, args).await,
         "kb_find" => find_tool(store, server, caller, args).await,
+        "kb_outline" => outline(store, caller, args).await,
         "kb_append" => {
             refuse_protected(caller, args.text("path"))?;
             refuse_unreadable_org(store, caller).await?;
@@ -666,6 +738,19 @@ async fn run<S: Storage>(
                 replacement: args.text("replacement"),
             };
             let out = writes::edit(store, &context(caller, args), req).await;
+            written(store, caller, out).await
+        }
+        "kb_replace_section" => {
+            refuse_protected(caller, args.text("path"))?;
+            refuse_unreadable_org(store, caller).await?;
+            let req = ReplaceSectionRequest {
+                path: args.text("path"),
+                heading: args.text("heading"),
+                text: args.text("text"),
+                expect_sha: args.text("expect_sha"),
+                allow_shrink: args.flag("allow_shrink"),
+            };
+            let out = writes::replace_section(store, &context(caller, args), req).await;
             written(store, caller, out).await
         }
         "kb_write" => {
@@ -815,15 +900,29 @@ fn commit_arg(s: &str) -> Result<CommitId, ArgProblem> {
     }
 }
 
-/// kb_read: the file at `at` (default: the head) and the rules at the head.
-/// The head is resolved once, so without `at` the file and the rules come
-/// from the same commit.
+/// A file as kb_read and kb_outline see it: the path, the commit it was
+/// read at, the commit the rules were read at, the file and the rules.
+struct Loaded {
+    path: String,
+    at: CommitId,
+    rules_at: CommitId,
+    file: FileAtCommit,
+    rules: Rules,
+}
+
+/// Reads the file at `at` (default: the head) and the rules at the head,
+/// for kb_read and kb_outline. The head is resolved once, so without `at`
+/// the file and the rules come from the same commit.
 ///
 /// The path follows the read rule ([`ReadPath`]), wider than the write rule.
 /// A path in another person's `users/<folder>/personal/` gets exactly the
 /// answer of a missing file: the commit is checked the same way, the file
 /// itself is never opened, so no error it could raise tells that it exists.
-async fn read<S: Storage>(store: &S, caller: &Caller, args: &Args<'_>) -> Result<Value, ToolError> {
+async fn load<S: Storage>(
+    store: &S,
+    caller: &Caller,
+    args: &Args<'_>,
+) -> Result<Loaded, ToolError> {
     let raw = args.text("path");
     let path = match ReadPath::parse(raw) {
         Ok(p) => p,
@@ -860,14 +959,105 @@ async fn read<S: Storage>(store: &S, caller: &Caller, args: &Args<'_>) -> Result
         head
     };
     let rules = Rules::read(store, &rules_at, caller).await?;
+    Ok(Loaded {
+        path: path.as_str().to_owned(),
+        at,
+        rules_at,
+        file,
+        rules,
+    })
+}
+
+/// kb_read: the whole file, or with `section` only that section, with the
+/// file's blob sha (the expect_sha the writes take), the commit and the
+/// rules.
+async fn read<S: Storage>(store: &S, caller: &Caller, args: &Args<'_>) -> Result<Value, ToolError> {
+    let l = load(store, caller, args).await?;
+    let section = args.opt("section");
+    let content = match section {
+        None => l.file.content.as_str(),
+        Some(heading) => section_text(&l.file.content, heading)?,
+    };
     let mut v = json!({
-        "path": path.as_str(),
-        "commit": at.as_str(),
-        "rules_commit": rules_at.as_str(),
-        "sha": file.sha.as_str(),
-        "content": file.content,
+        "path": l.path,
+        "commit": l.at.as_str(),
+        "rules_commit": l.rules_at.as_str(),
+        "sha": l.file.sha.as_str(),
+        "content": content,
     });
-    with_rules(&mut v, &rules);
+    if let (Some(heading), Some(m)) = (section, v.as_object_mut()) {
+        m.insert("section".to_owned(), json!(heading.trim()));
+    }
+    with_rules(&mut v, &l.rules);
+    Ok(v)
+}
+
+/// The text of the section `heading` opens, its heading line included, up
+/// to the next heading of the same or a higher level. A missing heading
+/// lists the headings; a heading found more than once is refused.
+fn section_text<'c>(content: &'c str, heading: &str) -> Result<&'c str, ToolError> {
+    let lines = markdown::lines_of(content);
+    let headings = markdown::headings(&lines);
+    let target = match markdown::find(&headings, heading) {
+        markdown::Found::One(h) => h,
+        markdown::Found::Missing if cfg!(feature = "break_read_section_missing") => {
+            return Ok(content);
+        }
+        markdown::Found::Missing => {
+            return Err(ToolError::Write(WriteError::HeadingMissing {
+                existing: headings.iter().map(|h| h.text.clone()).collect(),
+            }));
+        }
+        markdown::Found::Repeated(_, first) if cfg!(feature = "break_read_section_repeated") => {
+            first
+        }
+        markdown::Found::Repeated(count, _) => {
+            return Err(ToolError::Write(WriteError::HeadingRepeated { count }));
+        }
+    };
+    let end = markdown::section_end(&headings, target, lines.len());
+    let starts = markdown::line_starts(content, &lines);
+    Ok(&content[starts[target.line]..starts[end]])
+}
+
+/// kb_outline: every heading of the file with the level, the byte size and
+/// the line range (from 1, both ends included) of its section, with the
+/// file's blob sha, the commit and the rules. No note text but the heading
+/// lines.
+async fn outline<S: Storage>(
+    store: &S,
+    caller: &Caller,
+    args: &Args<'_>,
+) -> Result<Value, ToolError> {
+    let l = load(store, caller, args).await?;
+    let content = &l.file.content;
+    let lines = markdown::lines_of(content);
+    let headings = markdown::headings(&lines);
+    let starts = markdown::line_starts(content, &lines);
+    let sections: Vec<Value> = headings
+        .iter()
+        .map(|h| {
+            let end = markdown::section_end(&headings, h, lines.len());
+            json!({
+                "heading": h.text,
+                "level": h.level,
+                "bytes": starts[end] - starts[h.line],
+                "first_line": h.line + 1,
+                "last_line": end,
+            })
+        })
+        .collect();
+    let line_count = if content.is_empty() { 0 } else { lines.len() };
+    let mut v = json!({
+        "path": l.path,
+        "commit": l.at.as_str(),
+        "rules_commit": l.rules_at.as_str(),
+        "sha": l.file.sha.as_str(),
+        "bytes": content.len(),
+        "lines": line_count,
+        "sections": sections,
+    });
+    with_rules(&mut v, &l.rules);
     Ok(v)
 }
 

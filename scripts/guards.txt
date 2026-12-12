@@ -535,3 +535,43 @@ kb-storage-github break_github_download_cap capped_body_refuses_past_its_cap
 kb-storage-github break_github_download_auth download_headers_drop_authorization
 kb-platform-cloudflare break_settings_find_plan find_plan_is_free_unless_set_to_paid
 kb-platform-cloudflare break_github_download_local download_url_is_mapped_only_on_a_local_run
+# Version 0.2 slice A: sections, outline, kb_replace_section and the Now rule.
+kb-core break_append_now append_refuses_now
+kb-core break_append_now append_to_now_points_to_replace_section
+kb-core break_replace_path replace_section_checks_path
+kb-core break_replace_archive replace_section_refuses_archive
+kb-core break_replace_crlf_text replace_section_refuses_crlf_text
+kb-core break_replace_crlf_file replace_section_refuses_crlf_file
+kb-core break_replace_stale_sha replace_section_refuses_stale_sha
+kb-core break_replace_missing_heading replace_section_refuses_missing_heading
+kb-core break_replace_repeated_heading replace_section_refuses_repeated_heading
+kb-core break_replace_outline_level replace_section_refuses_outline_change
+kb-core break_replace_outline_level replace_section_refusals_through_the_tool
+kb-core break_replace_outline_compare replace_section_refuses_hidden_headings
+kb-core break_replace_fence replace_section_refuses_unclosed_fence_at_end
+kb-core break_replace_shrink replace_section_refuses_shrink
+kb-core break_replace_shrink replace_section_shrink_through_the_tool
+kb-core break_append_now append_refuses_now_in_any_case
+kb-core break_read_section_missing read_section_refuses_missing_heading
+kb-core break_read_section_repeated read_section_refuses_repeated_heading
+# Existing guards that now also hold for the new tools.
+kb-core break_read_personal outline_of_other_personal_answers_like_missing
+kb-core break_read_personal read_section_of_other_personal_answers_like_missing
+kb-core break_read_path outline_checks_read_rule
+kb-core break_read_rules_at_head outline_at_an_old_commit
+kb-core break_protect_rules replace_section_refuses_protected_paths
+kb-core break_protect_other_users replace_section_refuses_protected_paths
+kb-core break_seal_plaintext outline_section_and_replace_section_work_on_encrypted_files
+# v0.2 slice D
+# kb_router(area): another person's folder is never an area.
+kb-core break_area_privacy router_area_never_reaches_another_persons_folder
+# kb_router(area): an area returns only its own router.
+kb-core break_area_scope router_with_area_returns_only_that_router_the_rules_and_the_list
+# A router line with a date warns.
+kb-checks break_check_router_date router_line_with_a_date_warns
+# A router line over 300 characters warns.
+kb-checks break_check_router_long router_line_over_300_characters_warns
+# A router line inside a code fence is exempt.
+kb-checks break_router_line_fence router_lines_in_code_fences_are_exempt
+# A router line in the frontmatter is not a line.
+kb-checks break_router_line_frontmatter router_frontmatter_date_is_exempt
