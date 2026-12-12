@@ -1386,3 +1386,36 @@ fn outline_section_and_replace_section_work_on_encrypted_files() {
     let after = call("kb_read", json!({"path": path})).expect("read");
     assert_eq!(after["sha"], e["sha"]);
 }
+
+// Version 0.2 slice B: the size limit measures plaintext, not ciphertext.
+
+/// A note of exactly `bytes` bytes of plaintext.
+fn plain_of(bytes: usize) -> String {
+    let head = "# Private\n\n";
+    let mut s = String::from(head);
+    s.push_str(&"x".repeat(bytes - head.len() - 1));
+    s.push('\n');
+    assert_eq!(s.len(), bytes);
+    s
+}
+
+#[test]
+fn size_limit_measures_plaintext_through_the_encrypting_store() {
+    let max = crate::limits::DEFAULT.note_max_bytes;
+    let s = base();
+    write(&s, "secret/at.md", &plain_of(max)).expect("a note at the limit is written");
+    let stored = raw(&s, "secret/at.md").expect("stored");
+    assert!(
+        stored.len() > max,
+        "ciphertext is larger than the plaintext"
+    );
+    assert_eq!(read(&s, "secret/at.md").unwrap(), Some(plain_of(max)));
+    let got = write(&s, "secret/over.md", &plain_of(max + 1));
+    assert_eq!(
+        got.expect_err("one byte above the limit is refused"),
+        WriteError::TooLarge {
+            new_bytes: max + 1,
+            limit: max,
+        }
+    );
+}

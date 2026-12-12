@@ -130,6 +130,8 @@ macro_rules! guard_suite {
             size_limits_file_sets_the_limits,
             size_routers_hold_to_their_limits,
             size_malformed_limits_refuse_every_write,
+            size_move_refuses_router_above_limit,
+            size_move_allows_note_at_limit,
             move_renames_in_one_commit,
             move_out_of_archive,
             move_refuses_existing_destination,
@@ -2489,4 +2491,40 @@ pub async fn size_malformed_limits_refuse_every_write<S: Storage>(store: S) {
     .await;
     refused_as(got, want);
     assert_eq!(head(&s).await, before);
+}
+
+/// kb_move holds the destination to its limit: a note under the note limit
+/// may not become a router above the router limit.
+pub async fn size_move_refuses_router_above_limit<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    let area = crate::limits::DEFAULT.area_router_max_bytes;
+    let size = area + 1000;
+    assert!(size <= NOTE_MAX);
+    seed(&s, &[("notes/big.md", &note_of(size))]).await;
+    let before = head(&s).await;
+    for to in ["projects/README.md", "users/sample-user/README.md"] {
+        let got = writes::move_note(&s, &context(), move_req("notes/big.md", to)).await;
+        refused(
+            got,
+            &WriteError::TooLarge {
+                new_bytes: size,
+                limit: area,
+            },
+        );
+    }
+    assert_eq!(head(&s).await, before);
+}
+
+/// A move never changes the size: a note at the note limit moves.
+pub async fn size_move_allows_note_at_limit<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    let at = note_of(NOTE_MAX);
+    seed(&s, &[("notes/at.md", &at)]).await;
+    writes::move_note(&s, &context(), move_req("notes/at.md", "notes/moved.md"))
+        .await
+        .expect("a note at the limit moves");
+    assert_eq!(
+        at_head(&s, "notes/moved.md").await.as_deref(),
+        Some(at.as_str())
+    );
 }

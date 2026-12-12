@@ -1630,3 +1630,115 @@ fn limits_file_with_crlf_is_read() {
     assert_eq!(l.len(), 1, "{l:?}");
     assert!(l[0].contains("\twarn\tprojects/a/n.md"), "{l:?}");
 }
+
+// Version 0.2 slice B review: the limits file is read fail closed.
+
+/// The one check 9 line on the limits file, which must be a fail.
+fn limits_fail_line(fx: &Fx) {
+    let l = fx.lines(9);
+    assert_eq!(l.len(), 1, "{l:?}");
+    assert!(l[0].starts_with("9\tfail\t.kb/limits.toml\t-\t"), "{l:?}");
+    assert!(fx.report().has_failures());
+}
+
+/// The default settings with lower note limits.
+fn low_limits() -> String {
+    kb_core::limits::default_text()
+        .replace("note_warn_bytes = 16384", "note_warn_bytes = 100")
+        .replace("note_max_bytes = 32768", "note_max_bytes = 200")
+}
+
+#[test]
+fn limits_file_that_is_a_folder_fails() {
+    let fx = Fx::new(&[("README.md", "# Router\n")]);
+    fs::create_dir_all(fx.dir.join(LIMITS)).unwrap();
+    limits_fail_line(&fx);
+}
+
+#[test]
+fn limits_file_that_is_a_link_fails() {
+    let fx = Fx::new(&[("README.md", "# Router\n"), ("elsewhere/x.md", "# X\n")]);
+    fs::create_dir_all(fx.dir.join(".kb")).unwrap();
+    // Joined part by part: cmd reads a forward slash as a switch.
+    let link = fx.dir.join(".kb").join("limits.toml");
+    let linked = link_folder(&fx.dir.join("elsewhere"), &link);
+    assert!(
+        linked || cfg!(not(windows)),
+        "a junction needs no special right"
+    );
+    if linked {
+        limits_fail_line(&fx);
+    }
+    // A link to a file, followed, would set the limits silently.
+    let fx = Fx::new(&[
+        ("README.md", "# Router\n"),
+        ("kept/limits.toml", &low_limits()),
+    ]);
+    fs::create_dir_all(fx.dir.join(".kb")).unwrap();
+    #[cfg(windows)]
+    let made =
+        std::os::windows::fs::symlink_file(fx.dir.join("kept/limits.toml"), fx.dir.join(LIMITS))
+            .is_ok();
+    #[cfg(unix)]
+    let made =
+        std::os::unix::fs::symlink(fx.dir.join("kept/limits.toml"), fx.dir.join(LIMITS)).is_ok();
+    if made {
+        limits_fail_line(&fx);
+    }
+}
+
+#[test]
+fn limits_file_that_cannot_be_read_fails() {
+    let fx = Fx::new(&[(LIMITS, &kb_core::limits::default_text())]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // No sharing: every other open fails while this handle is held.
+        let _held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(fx.dir.join(LIMITS))
+            .unwrap();
+        limits_fail_line(&fx);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let p = fx.dir.join(LIMITS);
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read(&p).is_err() {
+            limits_fail_line(&fx);
+        }
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o644)).unwrap();
+    }
+}
+
+#[test]
+fn limits_file_that_is_not_utf8_fails() {
+    let fx = Fx::new(&[("README.md", "# Router\n")]);
+    let mut bytes = b"# caf\xe9\n".to_vec();
+    bytes.extend_from_slice(kb_core::limits::default_text().as_bytes());
+    fx.raw(LIMITS, &bytes);
+    limits_fail_line(&fx);
+}
+
+#[test]
+fn limits_file_with_mixed_line_endings_fails() {
+    let text = low_limits();
+    // CRLF on the first line only: not a checkout translation.
+    let mixed = text.replacen('\n', "\r\n", 1);
+    let fx = Fx::new(&[(LIMITS, &mixed)]);
+    limits_fail_line(&fx);
+    // A lone CR.
+    let lone = text.replacen('\n', "\r", 1);
+    let fx = Fx::new(&[(LIMITS, &lone)]);
+    limits_fail_line(&fx);
+    // CRLF on every line is a checkout translation and is read.
+    let fx = Fx::new(&[
+        (LIMITS, &text.replace('\n', "\r\n")),
+        ("projects/a/n.md", &sized(101)),
+    ]);
+    let l = fx.lines(9);
+    assert_eq!(l.len(), 1, "{l:?}");
+    assert!(l[0].contains("\twarn\tprojects/a/n.md"), "{l:?}");
+}
