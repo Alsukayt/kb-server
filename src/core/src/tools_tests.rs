@@ -383,7 +383,7 @@ fn unknown_argument_is_refused() {
     let s = seeded();
     let before = s.commit_count();
     let cases = [
-        ("kb_router", json!({ "secret-name-77": 1 }), vec![]),
+        ("kb_router", json!({ "secret-name-77": 1 }), vec!["area"]),
         (
             "kb_read",
             json!({ "path": "README.md", "secret-name-77": "x" }),
@@ -541,7 +541,7 @@ fn empty_reason_is_refused() {
 fn input_schemas_are_strict() {
     let want: [(&str, &[&str], &[&str]); 9] = [
         ("kb_status", &[], &[]),
-        ("kb_router", &[], &[]),
+        ("kb_router", &["area"], &[]),
         ("kb_read", &["path", "at", "section"], &["path"]),
         ("kb_outline", &["path", "at"], &["path"]),
         (
@@ -877,6 +877,91 @@ fn router_shows_only_callers_own_area() {
     let text = v.to_string();
     assert!(!text.contains("OTHER-ROUTER-7c1"));
     assert!(!text.contains("users/other-user"));
+}
+
+#[test]
+fn router_without_area_keeps_the_version_one_shape() {
+    let s = seeded();
+    let v = ok(call(&s, &writer(), "kb_router", json!({})));
+    assert!(v.get("areas").is_none());
+    assert_eq!(v["routers"].as_array().expect("routers").len(), 3);
+}
+
+#[test]
+fn router_with_area_returns_only_that_router_the_rules_and_the_list() {
+    let s = seeded();
+    let h = head(&s);
+    for (area, path, content) in [
+        ("root", "README.md", ROOT),
+        ("projects", "projects/README.md", PROJECTS),
+        ("users/sample-user", "users/sample-user/README.md", MINE),
+    ] {
+        let v = ok(call(&s, &reader(), "kb_router", json!({ "area": area })));
+        assert_eq!(
+            v,
+            json!({
+                "commit": h.as_str(),
+                "routers": [{ "path": path, "content": content }],
+                "areas": ["root", "projects", "users/sample-user"],
+                "rules": standard_rules(),
+            }),
+            "{area}"
+        );
+    }
+}
+
+#[test]
+fn router_area_never_reaches_another_persons_folder() {
+    let s = seeded_private();
+    for area in [
+        "users/other-user",
+        "users/other-user/personal",
+        "users/other-user/README.md",
+        "users/",
+        "users",
+        "Root",
+        "",
+        "../users/other-user",
+    ] {
+        let f = failed(call(&s, &writer(), "kb_router", json!({ "area": area })));
+        assert_eq!(f.error, ToolError::Arguments(ArgProblem::BadArea), "{area}");
+        let text = f.to_json().to_string();
+        assert!(!text.contains("OTHER-ROUTER-7c1"), "{area}");
+        assert!(!text.contains("other-user"), "{area}");
+    }
+    let v = ok(call(
+        &s,
+        &writer(),
+        "kb_router",
+        json!({ "area": "projects" }),
+    ));
+    assert!(!v.to_string().contains("other-user"));
+}
+
+#[test]
+fn router_area_must_be_text() {
+    let s = seeded();
+    let f = failed(call(&s, &writer(), "kb_router", json!({ "area": 3 })));
+    assert!(matches!(
+        f.error,
+        ToolError::Arguments(ArgProblem::WrongType { field: "area", .. })
+    ));
+}
+
+#[test]
+fn router_area_reports_a_missing_router() {
+    let s = MemoryStore::new();
+    seed_files(&s, &[("README.md", ROOT)]);
+    let v = ok(call(
+        &s,
+        &writer(),
+        "kb_router",
+        json!({ "area": "projects" }),
+    ));
+    assert_eq!(
+        v["routers"],
+        json!([{ "path": "projects/README.md", "missing": true }])
+    );
 }
 
 // kb_read.

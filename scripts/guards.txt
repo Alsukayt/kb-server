@@ -521,3 +521,16 @@ kb-core break_read_rules_at_head outline_at_an_old_commit
 kb-core break_protect_rules replace_section_refuses_protected_paths
 kb-core break_protect_other_users replace_section_refuses_protected_paths
 kb-core break_seal_plaintext outline_section_and_replace_section_work_on_encrypted_files
+# v0.2 slice D
+# kb_router(area): another person's folder is never an area.
+kb-core break_area_privacy router_area_never_reaches_another_persons_folder
+# kb_router(area): an area returns only its own router.
+kb-core break_area_scope router_with_area_returns_only_that_router_the_rules_and_the_list
+# A router line with a date warns.
+kb-checks break_check_router_date router_line_with_a_date_warns
+# A router line over 300 characters warns.
+kb-checks break_check_router_long router_line_over_300_characters_warns
+# A router line inside a code fence is exempt.
+kb-checks break_router_line_fence router_lines_in_code_fences_are_exempt
+# A router line in the frontmatter is not a line.
+kb-checks break_router_line_frontmatter router_frontmatter_date_is_exempt
