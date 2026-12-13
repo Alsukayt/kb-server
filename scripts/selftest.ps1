@@ -173,6 +173,26 @@ mod tests {
     Invoke-Guards "kb-core g real_guard`r`n"
     Test-Case 'guards: a CRLF line is read' (Test-OkWith 'noticed')
 
+    # A fake cargo prints a canned run: parallel tests can split the line
+    # "test x ... FAILED" with other output, so only the summary is reliable.
+    $fc = Join-Path $work 'fakecargo'
+    New-Item -ItemType Directory -Force $fc | Out-Null
+    Write-Text "$fc\cargo.ps1" @'
+if ($args -contains '--features') { Get-Content -LiteralPath $env:FAKE_CARGO_OUT; exit 101 }
+exit 0
+'@
+    function Invoke-FakeGuards([string]$line, [string]$canned) {
+        Write-Text "$g\scripts\guards.txt" "$line`n"
+        Write-Text "$fc\out.txt" $canned
+        $env:KB_GUARDS_CARGO = "$fc\cargo.ps1"; $env:FAKE_CARGO_OUT = "$fc\out.txt"
+        try { Invoke-Script $g 'remove-guards.ps1' } finally { Remove-Item Env:KB_GUARDS_CARGO, Env:FAKE_CARGO_OUT }
+    }
+    $splitHead = "running 3 tests`ntest tests::split_guard ... test tests::noop ... ok`nthread 'tests::split_guard' panicked at src/lib.rs:9:9:`n`0noise`nFAILED`n"
+    Invoke-FakeGuards 'kb-core g split_guard' ($splitHead + "`nfailures:`n`n---- tests::split_guard stdout ----`nnoise`n`nfailures:`n    tests::split_guard`n`ntest result: FAILED. 1 passed; 1 failed`n")
+    Test-Case 'guards: a split FAILED line is noticed from the summary' (Test-OkWith 'noticed: kb-core g (split_guard)')
+    Invoke-FakeGuards 'kb-core g split_guard' "running 2 tests`ntest other::my_split_guard ... FAILED`n`nfailures:`n    other::my_split_guard`n`ntest result: FAILED. 0 passed; 1 failed`n"
+    Test-Case 'guards: a summary naming only other::my_split_guard is not noticed' (Test-FailedWith 'NOT NOTICED')
+
     # Docs style scenarios.
     $d = New-Copy 'style-rs'
     Add-Text "$d\src\core\src\lib.rs" "// a $em b`n"

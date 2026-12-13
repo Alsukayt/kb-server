@@ -154,6 +154,27 @@ check "guards: a module prefixed test is noticed" ok_with "noticed"
 guards 'kb-core g real_guard\r\n'
 check "guards: a CRLF line is read" ok_with "noticed"
 
+# A fake cargo prints a canned run: parallel tests can split the line
+# "test x ... FAILED" with other output, so only the summary is reliable.
+mkdir -p "$work/fakecargo"
+cat > "$work/fakecargo/cargo" <<'EOF2'
+#!/usr/bin/env bash
+case " $* " in *" --features "*) cat "$FAKE_CARGO_OUT"; exit 101 ;; esac
+exit 0
+EOF2
+chmod +x "$work/fakecargo/cargo"
+fake_guards() { # guards line, canned output
+  printf '%s\n' "$1" > "$work/guards/scripts/guards.txt"
+  printf "$2" > "$work/fakecargo/out.txt"
+  run "$work/guards" env PATH="$work/fakecargo:$PATH" FAKE_CARGO_OUT="$work/fakecargo/out.txt" bash scripts/remove-guards.sh
+}
+split_head='running 3 tests\ntest tests::split_guard ... test tests::noop ... ok\n'
+split_head+="thread 'tests::split_guard' panicked at src/lib.rs:9:9:\n\0noise\nFAILED\n"
+fake_guards 'kb-core g split_guard' "${split_head}"'\nfailures:\n\n---- tests::split_guard stdout ----\nnoise\n\nfailures:\n    tests::split_guard\n\ntest result: FAILED. 1 passed; 1 failed\n'
+check "guards: a split FAILED line is noticed from the summary" ok_with "noticed: kb-core g (split_guard)"
+fake_guards 'kb-core g split_guard' 'running 2 tests\ntest other::my_split_guard ... FAILED\n\nfailures:\n    other::my_split_guard\n\ntest result: FAILED. 0 passed; 1 failed\n'
+check "guards: a summary naming only other::my_split_guard is not noticed" failed_with "NOT NOTICED"
+
 # Docs style scenarios.
 fresh style-rs
 printf '// a %s b\n' "$em" >> "$work/style-rs/src/core/src/lib.rs"
