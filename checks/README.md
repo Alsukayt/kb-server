@@ -39,7 +39,7 @@ or message are replaced by `?`.
 | 7 | warn | No personal data outside folders marked sensitive. Markers and encrypted files agree. |
 | 8 | warn | No text aimed at instructing the assistant. |
 | 9 | warn | Names and logs, see below. |
-| 10 | fail for a router or the settings file, warn for a note | Sizes, with the limits in `.kb/limits.toml` (defaults when it is missing). A note above the warn limit warns. The root router above its limit, or an area router (`projects/README.md`, `users/<login>/README.md`) above its limit, fails. A settings file the server would refuse fails: malformed, not UTF-8, mixed line endings, a folder, a link, or a file that cannot be read. CRLF on every line is read as LF. Sizes count CRLF as LF. archive/ and encrypted files are skipped. |
+| 10 | fail for a router or the settings file, warn for a note | Sizes, with the limits in `.kb/limits.toml` (defaults when it is missing). A note above the warn limit warns. Logs are measured by check 9. The root router above its limit, or an area router (`projects/README.md`, `users/<login>/README.md`) above its limit, fails. A settings file the server would refuse fails: malformed, not UTF-8, mixed line endings, a folder, a link, or a file that cannot be read. CRLF on every line is read as LF. Sizes count CRLF as LF. archive/ and encrypted files are skipped. |
 
 ### Routers and how a path is recognised (checks 1 and 2)
 
@@ -112,8 +112,15 @@ Version 0.2 adds check 9. Every finding warns.
   the rule the server applies: only `kb_append` changes a log, and it creates
   a missing month file with the title `# <name> log` and the heading
   `## Entries`.
-- A log file is at most 64 KB (65536 bytes). A later version reads this
-  limit from a settings file. An encrypted log has no size check.
+- A log file is at most `log_warn_bytes` from `.kb/limits.toml` (65536
+  bytes by default), read with the same parser as check 10. Check 10 does
+  not measure logs against the note limits. An encrypted log has no size
+  check.
+- In `projects/<slug>/decisions.md`, a decision entry (a `##` heading and
+  the lines up to the next heading of level 1 or 2) holds at most 15 lines
+  under its heading, leading and trailing blank lines not counted. The
+  warning points at the heading line. Code fences are not read for
+  headings.
 - A heading names a topic, not a session or a date. It warns when the
   heading holds a date (`2026-12-01`, `2026-12`, `3/12/2026`,
   `December 2026`, `4 Dec`) or starts with one of the words session,

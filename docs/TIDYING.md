@@ -29,7 +29,7 @@ Look for these lines:
 - Check 10 fail: a router above its limit. Fix this first, because the
   push fails.
 - Check 9 warn: a heading that names a session or a date, a log above
-  64 KB, a project folder missing one of its three files.
+  the log warn limit (64 KiB by default), a decision entry over 15 lines, a project folder missing one of its three files.
 - Check 2 warn: a note that no router names.
 - Check 2 warn: a router line with a date or longer than 300 characters.
 

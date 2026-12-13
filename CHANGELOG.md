@@ -58,6 +58,8 @@ has to be set up: no new secret and no new required setting.
   area at one commit. Each hit gives path, heading, line and a snippet.
   At most 50 hits and 16 KiB per answer; `complete` is false and
   `stopped` names the cap when it stops early. Read grants see it.
+- `kb_find` skips the top level `logs/` unless the area is `logs` or a
+  folder inside it.
 - `kb_find` never searches another person's `personal/` folder (an area
   inside one answers like a missing area), dot folders, `archive/` unless
   the area is in it, or folders marked sensitive (counted in
@@ -75,8 +77,14 @@ has to be set up: no new secret and no new required setting.
   creates a missing month file with the title `# <name> log` and the
   heading `## Entries`. `kb_edit`, `kb_write` and `kb_move` refuse any path
   in `logs/`, as source or destination.
+- Logs get their own limits in `.kb/limits.toml`: `log_warn_bytes`
+  (65536) and `log_max_bytes` (131072). Both may be left out and then take
+  their defaults; given, they are read as strictly as the other keys.
+  `kb_append` refuses a log above `log_max_bytes`; notes keep the note
+  limits. `kb-migrate` writes the two keys.
 - Check 9, names and logs (warns): a log path outside the layout, a log
-  file over 64 KB, a heading that names a session or a date, and a project
+  file above `log_warn_bytes`, a decision entry in a project's
+  `decisions.md` with more than 15 lines under its heading, a heading that names a session or a date, and a project
   folder missing `overview.md`, `decisions.md` or `open-threads.md`.
   Headings in logs, `archive/`, `skills/` and a project's `log/` folder are
   not looked at, and a date in a heading of a project's `decisions.md` is
@@ -117,10 +125,7 @@ has to be set up: no new secret and no new required setting.
 
 ### Known limits of version 0.2
 
-- No check warns on a decisions entry longer than about 15 lines. It is a
-  convention.
-- A log is held to the note limit by `kb_append`, while check 9 warns only
-  above 64 KB. A month file that fills up must be split by hand.
+- A month log that reaches the log hard limit must be split by hand.
 - Check 10 cannot see the size of an encrypted note. The server still holds
   every write to the limit.
 - The size limits and the `kb_find` budgets are chosen, not measured on a

@@ -1065,7 +1065,7 @@ quoted one.
 ### Size limits of notes and routers
 
 Version 0.2 keeps notes small. The file `.kb/limits.toml` in the notes
-repository sets four limits, in bytes of plain text:
+repository sets six limits, in bytes of plain text:
 
 | Key | Default | What it does |
 | --- | --- | --- |
@@ -1073,10 +1073,13 @@ repository sets four limits, in bytes of plain text:
 | `note_max_bytes` | 32768 | The write tools refuse a note above this, unless the write makes it smaller. |
 | `root_router_max_bytes` | 8192 | The root `README.md`. Above it check 10 fails and the write tools refuse. |
 | `area_router_max_bytes` | 16384 | `projects/README.md` and `users/<login>/README.md`. The same. |
+| `log_warn_bytes` | 65536 | Check 9 warns on a log (a file under `logs/`) above this. |
+| `log_max_bytes` | 131072 | `kb_append` refuses a log above this. Logs are not held to the note limits. |
 
-The file starts with `version = 1`. Each of the five keys appears once, in
-digits only, each value from 1 to 16777216, and the warn limit is not above
-the max. When the file is missing, the defaults hold. When it is there and
+The file starts with `version = 1`. Each of the first five keys appears
+once, in digits only, each value from 1 to 16777216, and each warn limit is
+not above its max. The two log keys may be left out; then they take their
+defaults, so a file written by version 0.2 before them still works. When the file is missing, the defaults hold. When it is there and
 wrong, the server refuses every write that changes a size, and check 10
 fails: it never falls back to the defaults. Edit it in git, with an editor set
 to LF, then run the checks (step 14). The server reads it at every write, so

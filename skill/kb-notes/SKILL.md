@@ -27,7 +27,8 @@ them. Every file path is relative to the root of the notes.
    Then read that section. If it says it stopped at a cap or refuses a large
    area, narrow the area or go back to the router.
 6. Never open archive/ unless the user names the file. kb_find and
-   kb_router never read it.
+   kb_router never read it. kb_find also skips logs/ unless the area you
+   give is logs/ or a folder in it.
 
 Every note starts with a section Now. It says what is true today. Read it
 first. The history under it is for questions about the past.
@@ -47,10 +48,12 @@ Read the file at the head first, and keep its sha for the write.
   is found.
 - A decision: one entry in decisions.md with a heading that names the topic,
   then the date, the decision, the reason and the source. About fifteen
-  lines at most.
+  lines at most; check 9 warns on a longer entry.
 - Run logs of an agent: kb_append to logs/<name>/YYYY-MM.md. A missing month
   file is created for you. These files are never routed and never edited
-  any other way.
+  any other way. A log has its own size limit (128 KiB by default); when
+  an append is refused for size, tell the user the month file needs to be
+  split by hand.
 - A small correction inside a paragraph: kb_edit with the exact passage.
 - A new file: kb_write. Give it a topic name for each heading, never a
   session name or a date. Add its router line the same day: trigger phrases

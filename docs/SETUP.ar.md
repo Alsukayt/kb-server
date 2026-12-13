@@ -48,7 +48,7 @@ https://rustup.rs
 - إذا لم تجد الطرفية أمر البناء بعد التثبيت، أضف مساره للجلسة الحالية. على ويندوز:
 
 ```
-$env:Path = "$env:USERPROFILE.cargoin;$env:Path"
+$env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 ```
 
 - على الماك ولينكس:
@@ -468,7 +468,11 @@ note_warn_bytes = 16384
 note_max_bytes = 32768
 root_router_max_bytes = 8192
 area_router_max_bytes = 16384
+log_warn_bytes = 65536
+log_max_bytes = 131072
 ```
+
+- للسجلات حدان خاصان بها، ويمكن ترك سطريهما فتسري القيم الافتراضية.
 
 - الخادم يعمل على قاعدة قديمة، فالملف الناقص يعني القيم الافتراضية.
 - إذا كان الملف موجودا وفيه خطأ، يرفض الخادم كل كتابة تغيّر الحجم.

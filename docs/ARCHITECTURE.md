@@ -90,9 +90,9 @@ Conventions:
 - **Two frontmatter fields only:** title and updated. Every extra field is one more thing to keep true by hand, and it decays into false data.
 - **Three files per project:** overview.md, decisions.md and open-threads.md, and a log/ folder once there is history. Extra files such as architecture.md are optional.
 - **Now, then history.** Every note starts with a section `## Now`: a few lines on what is true today. It is replaced as a whole with kb_replace_section and never appended to; kb_append refuses it, in any letter case, and points to kb_replace_section. History does not wait under it. It goes to the month log of the project, `projects/<slug>/log/YYYY-MM.md`, added to with kb_append. A correction replaces the false text. Git keeps the old text.
-- **One entry for each decision.** In decisions.md, one heading that names the topic, then the date, the decision, the reason and the source, in about fifteen lines. No check enforces the length yet. Closed threads stay in open-threads.md, marked closed, so a question answered is not asked again.
+- **One entry for each decision.** In decisions.md, one heading that names the topic, then the date, the decision, the reason and the source, in about fifteen lines. Check 9 warns on an entry with more than 15 lines under its heading. Closed threads stay in open-threads.md, marked closed, so a question answered is not asked again.
 - **Headings name topics.** A heading that names a session or a date ("Session of 3 December") is a warning of check 9. A log is ordered by date on purpose, so logs, archive/, skills/ and a project's log/ folder are not checked for this.
-- **Run logs apart from notes.** `logs/<name>/YYYY-MM.md` (name: lowercase letters, month 01 to 12) holds the output of agents and similar writers. It is in no router and kb_router never reads it. kb_read opens it. Only kb_append changes it: it adds under the heading `## Entries`, and creates a missing month file with the title `# <name> log` and that heading. kb_edit, kb_replace_section, kb_write and kb_move refuse every path under logs/, as source and as destination. Check 9 warns above 64 KB, and an append above the note limit is refused (see Size limits).
+- **Run logs apart from notes.** `logs/<name>/YYYY-MM.md` (name: lowercase letters, month 01 to 12) holds the output of agents and similar writers. It is in no router and kb_router never reads it. kb_read opens it. Only kb_append changes it: it adds under the heading `## Entries`, and creates a missing month file with the title `# <name> log` and that heading. kb_edit, kb_replace_section, kb_write and kb_move refuse every path under logs/, as source and as destination. Logs have their own limits (see Size limits): check 9 warns above `log_warn_bytes` (64 KiB by default) and kb_append refuses a result above `log_max_bytes` (128 KiB by default). kb_find skips logs/ unless the area is logs/ or a folder inside it.
 - **Archive quarantine.** Raw documents go into archive/ and the router says never to open them unless the user names them. The write tools refuse archive/, except for renames.
 - **Plain path names.** Lowercase ASCII with hyphens between words. Names in other scripts go inside notes, never in a path.
 - **Two dates, kept apart.** A note records the date a fact was stated. It records the date it happened only if someone gave that date.
@@ -132,7 +132,7 @@ A note that grows past a few kilobytes costs a whole read for one line. Version 
 
 Version 0.2 adds one search tool for bases too large to read file by file. It is plain text search: the exact text, letter case included, inside one area (a folder) at one commit. No pattern language, no index, no embeddings. Each hit gives the path, the nearest heading above it, the line number and a short snippet, and the assistant then reads the file with kb_read. An answer holds at most 50 hits and 16 KiB of paths, headings and snippets. When it stops at one of those caps it says so: `complete` is false and `stopped` names the cap. It never presents a part as the whole.
 
-What it never searches: another person's `users/<login>/personal/` (in any letter case; an area inside it is answered exactly like an area that does not exist), dot folders and dot files, `archive/` unless the area itself is in an archive folder, and any folder marked sensitive (it or a folder above it holds `.sensitive`). Notes in a sensitive folder, and notes that are still encrypted, are skipped and counted in `skipped_sensitive`; kb_read opens them one by one with its own rules.
+What it never searches: another person's `users/<login>/personal/` (in any letter case; an area inside it is answered exactly like an area that does not exist), dot folders and dot files, `archive/` unless the area itself is in an archive folder, the top level `logs/` unless the area is `logs` or inside it (logs are noise for a question about notes), and any folder marked sensitive (it or a folder above it holds `.sensitive`). Notes in a sensitive folder, and notes that are still encrypted, are skipped and counted in `skipped_sensitive`; kb_read opens them one by one with its own rules.
 
 How it reads the area depends on the Cloudflare plan, set with `KB_FIND_PLAN`:
 
@@ -223,12 +223,14 @@ Every write that changes a file is held to a size limit, so a note cannot grow w
 | `note_max_bytes` | 32768 | The write tools refuse a note above this. |
 | `root_router_max_bytes` | 8192 | The root README.md. Check 10 fails the push above it, and the write tools refuse it. |
 | `area_router_max_bytes` | 16384 | projects/README.md and users/<login>/README.md. Same as above. |
+| `log_warn_bytes` | 65536 | Check 9 warns on a log (a file under logs/) above this. |
+| `log_max_bytes` | 131072 | kb_append refuses a log above this. A log is held to this limit, not to the note limits. |
 
 Rules:
 
 - A write that would leave a file above its limit is refused, unless the new file is smaller than the old one. A file already above the limit can therefore still be cut down. The refusal says to split the note: put a section in a new note, shorten this one, route the new note.
 - A router is held to its own limit by kb_append, kb_edit, kb_replace_section, kb_write and, for a router destination, kb_move. A write through the server never leaves a router that check 10 fails.
-- The file is optional. When it is missing, the defaults hold. When it is present it is read strictly: comments and blank lines, then each of the five keys once, digits only, each value from 1 byte to 16 MiB, `version = 1`, the warn limit not above the max, no CR except CRLF on every line, no byte order mark or control character. A file that breaks any of these **fails closed**: every write that changes a size is refused with the kind of the problem, and check 10 fails. The server never falls back to the defaults on a broken file.
+- The file is optional. When it is missing, the defaults hold. When it is present it is read strictly: comments and blank lines, then each of the five keys once, digits only (the two log keys may be left out and then take their defaults, so a file from before them still parses; given, they follow the same rules), each value from 1 byte to 16 MiB, `version = 1`, each warn limit not above its max (a missing log key counted at its default), no CR except CRLF on every line, no byte order mark or control character. A file that breaks any of these **fails closed**: every write that changes a size is refused with the kind of the problem, and check 10 fails. The server never falls back to the defaults on a broken file.
 - The write tools never touch `.kb/`. The owner changes limits in git.
 - Each size changing write costs one more storage read, for this file.
 
@@ -248,7 +250,7 @@ Ten mechanical checks run in CI on every push to the notes repository, and on de
 | No secrets in notes (tokens, keys, passwords) | Yes | A credential pasted into a note |
 | No personal data in folders not marked sensitive (phone numbers, identity numbers, bank account numbers) | No, warns | Private data in the wrong place |
 | No text aimed at instructing the assistant inside notes | No, warns | A prompt injection planted in a note |
-| Names and logs: logs follow logs/<name>/YYYY-MM.md and stay under 64 KB; no heading names a session or a date; every project folder has overview.md, decisions.md and open-threads.md | No, warns | Notes named after a session, a stray log, a project missing a file |
+| Names and logs: logs follow logs/<name>/YYYY-MM.md and stay under the log warn limit; decision entries stay within 15 lines; no heading names a session or a date; every project folder has overview.md, decisions.md and open-threads.md | No, warns | Notes named after a session, a stray log, a project missing a file |
 | Sizes, with the limits of `.kb/limits.toml`: a note above the warn limit; the root router or an area router above its limit; a settings file the server would refuse | Yes for a router or the settings file, warns for a note | A note that grew too large, a router every question pays for |
 
 The last three follow the first tier of NVIDIA SkillEvaluator, an open source framework whose static checks look for schema problems, secrets, personal data and prompt injection before any agent runs ([documentation](https://docs.nvidia.com/skills/skillevaluator/)). Every skill in skills/, and the skill that ships with the template, is run through SkillEvaluator in CI before it is released.
@@ -383,8 +385,7 @@ One standard to note for later: Claude's memory tool on the API is client side, 
 
 - **Answer shape cannot be enforced.** In a chat client nothing sits between the model and the screen, so the server never sees the final answer. Rules can be delivered and influence it; they cannot be guaranteed.
 - **Limits are bytes, not meaning.** A size limit stops growth. It does not say what to cut. The monthly tidy (docs/TIDYING.md) is a person's decision, with the assistant's proposal.
-- **The decision length is not checked.** A decisions entry of about fifteen lines is a convention. No check warns on a longer one yet.
-- **A log is held to the note limit.** kb_append refuses a result above the note limit, in a log too, while check 9 warns only above 64 KB. A month file that fills up needs the owner to split it by hand.
+- **A full log is split by hand.** kb_append refuses a log above the log hard limit (128 KiB by default). A month file that fills up needs the owner to split it by hand.
 - **The router default is open.** kb_router without an area still returns every router. Whether the default becomes the root only waits for a measurement on a large base.
 - **One call changes one file.** A change across several files is several commits, with inconsistent states in between. Renames are the exception.
 - **The router does not scale on its own.** It is written by hand in one author's vocabulary.
