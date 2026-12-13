@@ -23,8 +23,12 @@ while IFS= read -r line || [ -n "$line" ]; do
     echo "BAD LINE (unexpected characters): $line"; bad=1; continue
   fi
   count=$((count + 1))
-  out=$(cargo test -p "$crate" --lib --features "$feature" 2>&1 < /dev/null); code=$?
-  if [ "$code" -ne 0 ] && printf '%s\n' "$out" | grep -Eq "^test (.*::)?${test} \.\.\. FAILED"; then
+  # Parallel tests can split the line "test x ... FAILED" with other output,
+  # so the named test is matched in the failure summary after the last
+  # "failures:" line, which cargo prints whole. NUL bytes are dropped first.
+  out=$(cargo test -p "$crate" --lib --features "$feature" 2>&1 < /dev/null | tr -d '\000'); code=$?
+  failed=$(printf '%s\n' "$out" | tr -d '\r' | awk '/^failures:$/ { n = NR; s = "" } n && NR > n { s = s $0 "\n" } END { printf "%s", s }')
+  if [ "$code" -ne 0 ] && printf '%s\n' "$failed" | grep -Eq "^    (.*::)?${test}\$"; then
     echo "noticed: $crate $feature ($test)"
   else
     echo "NOT NOTICED: $crate $feature ($test) exit=$code"; bad=1
