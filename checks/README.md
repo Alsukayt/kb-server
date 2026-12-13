@@ -17,7 +17,7 @@ One line per finding. Five fields, separated by one tab:
 
 | Field | Value |
 | --- | --- |
-| check | 1 to 9 |
+| check | 1 to 10 |
 | level | `fail` or `warn` |
 | path | the note, relative to the root of the notes. `.` for the folder itself |
 | line | the line number, or `-` when the finding has no line |

@@ -9,7 +9,7 @@ Git is the source of truth. The hosting platform and the storage provider sit
 behind adapters.
 
 Status: version 0.1.0 is the first release. Version 0.2, for notes bases
-that grow large, is planned. See CHANGELOG.md.
+that grow large, is in progress. See CHANGELOG.md.
 
 ## Layout
 
@@ -19,7 +19,8 @@ src/adapters/storage/github/    GitHub storage adapter (crate kb-storage-github)
 src/adapters/platform/cloudflare/  Cloudflare Workers adapter (crate kb-platform-cloudflare)
 checks/                         the ten checks for a notes repository
 example-notes/                  invented notes that show the conventions
-docs/                           architecture and setup guides
+docs/                           architecture, setup guides and the tidying procedure
+skill/kb-notes/                 the skill that teaches an assistant to use the tools
 scripts/                        local checks and the guard removal harness
 .github/workflows/              CI for this repository
 ```

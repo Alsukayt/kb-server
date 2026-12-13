@@ -260,7 +260,9 @@ account keeps its folder.
    folder = "<your-folder>"
    ```
 
-The file `.kb/schema.toml` holds `version = 1`. Leave it as it is.
+The file `.kb/schema.toml` holds `version = 2`. Leave it as it is. The file
+`.kb/limits.toml` holds the size limits of notes and routers (step 13). Leave
+it as it is too.
 
 Write the file with an editor set to LF, or with this command. PowerShell:
 
@@ -753,6 +755,15 @@ preferences?". The assistant should call `kb_router` first, and answer from
 the notes. If it does not call `kb_router` first, tell it to start with
 `kb_router`.
 
+The folder `<template-folder>/skill/kb-notes` holds a skill for the
+assistant. It teaches the order that keeps answers small: the root router,
+then one area, then the outline of a file and one section of it; exact text
+with `kb_find`; the section Now replaced and not appended to; history added
+to the month log; a refusal for size answered by splitting the note. It also
+carries the monthly tidy (docs/TIDYING.md). A skill is a folder with a
+`SKILL.md` file. How to add one depends on your assistant, and this guide has
+not checked the steps for any of them. Read your assistant's own page.
+
 ## 11. Revoke a grant
 
 The allowed list is checked when a grant is issued, not on every request, so
@@ -1051,12 +1062,36 @@ not state what happens at the limit
 3 December 2026), so the failure text above is the expected case, not a
 quoted one.
 
+### Size limits of notes and routers
+
+Version 0.2 keeps notes small. The file `.kb/limits.toml` in the notes
+repository sets four limits, in bytes of plain text:
+
+| Key | Default | What it does |
+| --- | --- | --- |
+| `note_warn_bytes` | 16384 | Check 10 warns on a note above this. |
+| `note_max_bytes` | 32768 | The write tools refuse a note above this, unless the write makes it smaller. |
+| `root_router_max_bytes` | 8192 | The root `README.md`. Above it check 10 fails and the write tools refuse. |
+| `area_router_max_bytes` | 16384 | `projects/README.md` and `users/<login>/README.md`. The same. |
+
+The file starts with `version = 1`. Each of the five keys appears once, in
+digits only, each value from 1 to 16777216, and the warn limit is not above
+the max. When the file is missing, the defaults hold. When it is there and
+wrong, the server refuses every write that changes a size, and check 10
+fails: it never falls back to the defaults. Edit it in git, with an editor set
+to LF, then run the checks (step 14). The server reads it at every write, so
+a change needs no deploy.
+
+When a write is refused for size, the message says to split the note.
+docs/TIDYING.md says how, and the monthly pass that stops it from happening.
+
 ### Request budget
 
 The free plan allows 50 outbound requests per invocation (limits page above).
 The server keeps each tool call under two thirds of that, 33. Measured cold,
 with GitHub simulated: `kb_status` 2, `kb_router` 13, `kb_read` 12,
-`kb_append` 23, `kb_edit` 23, `kb_write` 22, `kb_move` 23, `kb_find` 13 on a
+`kb_outline` 12, `kb_append` 23, `kb_edit` 23, `kb_replace_section` 23,
+`kb_write` 22, `kb_move` 23, `kb_find` 13 on a
 small area (22 on an own area of a few folders; on the paid plan 11 to 12,
 the archive being 2 of them). The sign in
 callback adds 2 requests to GitHub and 5 for the identity map. A deep folder
@@ -1123,7 +1158,9 @@ commit and push. It refuses, and says why, when the folder is not clean, the
 target already exists, or a file to move is a link. It does not lowercase
 names: a note or person folder with capital letters must be renamed by hand.
 Notes you bring in by hand must follow the conventions: lowercase ASCII path
-names, two frontmatter fields (`title`, `updated`), three files per project.
+names, two frontmatter fields (`title`, `updated`), three files per project,
+and a section `## Now` at the top of each note, with history in the month
+log of the project (`projects/<slug>/log/YYYY-MM.md`).
 
 ## 16. Troubleshooting
 
@@ -1180,6 +1217,46 @@ If a tool call is refused with only a short list of rules and an error, the
 error is the answer. Fix the cause and try again.
 
 ## 17. Update the server
+
+### From version 0.1 to 0.2
+
+Nothing new has to be set up: no new secret, no new required setting. The
+optional `KB_FIND_PLAN` is in step 8. What changed:
+
+- The notes base gets schema version 2 and a file `.kb/limits.toml` (step
+  13). The migration below adds both.
+- New tools: `kb_outline`, `kb_replace_section`, `kb_find`. `kb_read` takes
+  a `section`, and `kb_router` takes an `area`. Without an area it answers as
+  before.
+- `kb_append` refuses the section `## Now` and points to
+  `kb_replace_section`.
+- The write tools refuse a result above the size limit.
+- Run logs live under `logs/<name>/YYYY-MM.md`.
+- Checks 9 and 10 are new, and check 2 also warns on a dated or long router
+  line.
+
+A server at 0.2 works on a base at schema version 1, because a missing
+`.kb/limits.toml` means the defaults. Migrate when you want the file and the
+checks to match. On a clean clone of the notes, from `<template-folder>`:
+
+```
+cargo run -p kb-migrate -- <notes-folder> --dry-run
+```
+
+It prints what it would do: create `.kb/limits.toml` with the defaults and
+set `.kb/schema.toml` to `version = 2`. Nothing else changes. Then run it
+again without `--dry-run`. It never commits. Review with `git status`, run
+the checks (step 14), then commit and push. It refuses, and says why, when
+the folder is not clean, when `.kb/limits.toml` already exists, when the
+schema is not version 1, or when `.kb` is a link. A base at version 0 (flat)
+needs step 15 first: that run takes it to version 1, and then this one to
+version 2.
+
+Existing notes need no change. Notes written before 0.2 may have no section
+`## Now`. Add one to each large note at the first monthly tidy
+(docs/TIDYING.md).
+
+### The Worker
 
 Never extract a release over `<worker-folder>`: that would overwrite your
 edited `wrangler.toml`.

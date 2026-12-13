@@ -6,6 +6,11 @@ a notes repository. A release that does so ships a migration and says so here.
 
 ## Unreleased
 
+Version 0.2, for notes bases that grow large. A server at 0.2 works on a base
+at schema version 1. To get `.kb/limits.toml` and schema version 2, run
+`kb-migrate <folder>` on a clean clone (docs/SETUP.md, step 17). Nothing new
+has to be set up: no new secret and no new required setting.
+
 ### Added
 
 - `kb_outline(path, at)`: the headings of one file at one commit, with the
@@ -42,9 +47,13 @@ a notes repository. A release that does so ships a migration and says so here.
 - Schema version 2: `kb-migrate <folder> [--dry-run]` on a base at version
   1 adds `.kb/limits.toml` with the defaults and sets the schema version to
   2. Nothing else changes. `example-notes/` is at version 2.
-
-- kb_router takes an optional area (root, projects or users/ and your own folder). With it, the answer holds only that router, the rules and the list of areas. Without it, the answer is the same as in version 0.1. Another person's folder is never an area.
-- The checks warn on a router line that holds a date or is longer than 300 characters. Code fences and frontmatter are not looked at.
+- `kb_router` takes an optional `area` (`root`, `projects`, or `users/` and
+  your own folder). With it, the answer holds only that router, the rules
+  and the list of areas. Without it, the answer is the same as in version
+  0.1. Another person's folder is never an area. The default is not
+  changed: it waits for a measurement on a large base.
+- Check 2 also warns on a router line that holds a date or is longer than
+  300 characters. Code fences and frontmatter are not looked at.
 - New read tool `kb_find(text, area, at)`: exact text search inside one
   area at one commit. Each hit gives path, heading, line and a snippet.
   At most 50 hits and 16 KiB per answer; `complete` is false and
@@ -69,6 +78,53 @@ a notes repository. A release that does so ships a migration and says so here.
 - Check 9, names and logs (warns): a log path outside the layout, a log
   file over 64 KB, a heading that names a session or a date, and a project
   folder missing `overview.md`, `decisions.md` or `open-threads.md`.
+  Headings in logs, `archive/`, `skills/` and a project's `log/` folder are
+  not looked at, and a date in a heading of a project's `decisions.md` is
+  allowed.
+- The skill `skill/kb-notes/SKILL.md`: how an assistant reads (the root
+  router, then one area, `kb_outline` before `kb_read` with a section,
+  `kb_find` for exact text), how it writes (`kb_replace_section` for Now,
+  history to the month log, a size refusal answered by splitting) and the
+  monthly tidy.
+- `docs/TIDYING.md`: the monthly tidying procedure. For each large note the
+  assistant proposes a new Now, moves old entries to the month logs or to
+  `archive/`, and splits what is too big. The owner approves before
+  anything is written. It is a procedure, not server code.
+
+### Changed
+
+- The server now has ten tools: five read (`kb_status`, `kb_router`,
+  `kb_read`, `kb_find`, `kb_outline`) and five write (`kb_append`,
+  `kb_edit`, `kb_replace_section`, `kb_write`, `kb_move`). A read grant sees
+  only the first five.
+- Every write that changes a size reads `.kb/limits.toml` first: one more
+  storage request. The scripted test counts a write at 23 to 24 requests.
+- `kb_move` holds a router destination to its router limit. A move of a
+  note is not held to the note limit.
+- The tool descriptions of `kb_append`, `kb_read`, `kb_router` and
+  `kb_outline` say how to read one section and that Now is replaced.
+- `example-notes/` shows the 0.2 conventions: a section Now in each project
+  overview, a month log under `projects/<slug>/log/`, router lines for the
+  logs, and `.kb/limits.toml`. It still reports 0 fail and 0 warn.
+- `docs/ARCHITECTURE.md`, `docs/SETUP.md` and `docs/SETUP.ar.md` describe
+  version 0.2: the note structure, the new tools, the size limits and how
+  they fail closed, the ten checks, and the update from 0.1.
+- `wrangler.toml` carries a comment on the fetch redirect default that
+  changes for compatibility dates from 2026-12-22. The project sets the
+  redirect mode of every request, so it does not depend on the default. The
+  compatibility date is unchanged.
+- The report format of the checks and `checks/README.md` count ten checks.
+
+### Known limits of version 0.2
+
+- No check warns on a decisions entry longer than about 15 lines. It is a
+  convention.
+- A log is held to the note limit by `kb_append`, while check 9 warns only
+  above 64 KB. A month file that fills up must be split by hand.
+- Check 10 cannot see the size of an encrypted note. The server still holds
+  every write to the limit.
+- The size limits and the `kb_find` budgets are chosen, not measured on a
+  large base or on a deployed Worker.
 
 ## 0.1.0 (12 December 2026)
 

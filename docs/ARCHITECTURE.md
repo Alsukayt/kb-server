@@ -8,6 +8,8 @@ The template gives an AI assistant one private, lasting memory of a person or a 
 
 The problem it solves: every new chat starts by explaining the same context again, and separate assistant projects cannot see each other. One repository, read from any device and any client that supports remote MCP connectors, removes that.
 
+Version 0.2 is for a base that has grown. A large note costs a whole read for one line, and a note that is only ever appended to keeps its current truth under its history. Version 0.2 adds a section Now that is replaced, month logs for history, tools that read one section or one area, size limits that the write tools enforce, and a monthly tidying procedure (docs/TIDYING.md). The sections Note structure, Size limits and Tools and write guards describe it.
+
 Version 1 is built for one person. Every interface is designed so it can carry a team or an organization later (see Extending to organizations).
 
 Design principles:
@@ -29,7 +31,7 @@ Assistant (any client with remote MCP support)
 Server
     Login check            <---->  GitHub login (confirms who signs in)
     Router and standing rules
-    Eight tools, write guards
+    Ten tools, write guards
     Storage adapter
     |
     |  reads, commits
@@ -69,6 +71,7 @@ glossary.md             shared terms a new assistant would need explained
 rules/                  organization rules, empty for one person
 skills/                 skills for everyone, one folder per skill, reviewed before release
 projects/<slug>/        overview.md, decisions.md, open-threads.md
+    log/YYYY-MM.md      the history of the project, one file for each month
 users/<login>/          one folder per person, even when there is only one
     README.md           the person's router
     profile.md          name, role, team: readable by everyone in the base
@@ -76,22 +79,29 @@ users/<login>/          one folder per person, even when there is only one
     about-me.md         who the person is, beyond the profile
     stack.md            the person's tools, machines, versions
     personal/           private notes
+logs/<name>/YYYY-MM.md  run logs of agents and the like, one file for each month
 archive/                raw source documents, opened only when named
 docs/                   how the system itself works
+.kb/                    identities.toml, schema.toml, limits.toml (settings, not notes)
 ```
 
 Conventions:
 
 - **Two frontmatter fields only:** title and updated. Every extra field is one more thing to keep true by hand, and it decays into false data.
-- **Three files per project:** overview.md, decisions.md and open-threads.md. Extra files such as architecture.md are optional.
-- **Decisions keep their reason and their date.** Closed threads stay in the file, marked closed, so a question answered is not asked again.
+- **Three files per project:** overview.md, decisions.md and open-threads.md, and a log/ folder once there is history. Extra files such as architecture.md are optional.
+- **Now, then history.** Every note starts with a section `## Now`: a few lines on what is true today. It is replaced as a whole with kb_replace_section and never appended to; kb_append refuses it, in any letter case, and points to kb_replace_section. History does not wait under it. It goes to the month log of the project, `projects/<slug>/log/YYYY-MM.md`, added to with kb_append. A correction replaces the false text. Git keeps the old text.
+- **One entry for each decision.** In decisions.md, one heading that names the topic, then the date, the decision, the reason and the source, in about fifteen lines. No check enforces the length yet. Closed threads stay in open-threads.md, marked closed, so a question answered is not asked again.
+- **Headings name topics.** A heading that names a session or a date ("Session of 3 December") is a warning of check 9. A log is ordered by date on purpose, so logs, archive/, skills/ and a project's log/ folder are not checked for this.
+- **Run logs apart from notes.** `logs/<name>/YYYY-MM.md` (name: lowercase letters, month 01 to 12) holds the output of agents and similar writers. It is in no router and kb_router never reads it. kb_read opens it. Only kb_append changes it: it adds under the heading `## Entries`, and creates a missing month file with the title `# <name> log` and that heading. kb_edit, kb_replace_section, kb_write and kb_move refuse every path under logs/, as source and as destination. Check 9 warns above 64 KB, and an append above the note limit is refused (see Size limits).
 - **Archive quarantine.** Raw documents go into archive/ and the router says never to open them unless the user names them. The write tools refuse archive/, except for renames.
 - **Plain path names.** Lowercase ASCII with hyphens between words. Names in other scripts go inside notes, never in a path.
 - **Two dates, kept apart.** A note records the date a fact was stated. It records the date it happened only if someone gave that date.
 
 **Retiring a note.** A note that is no longer true is moved into archive/ and its router line is removed. Its history stays in git. The first check warns when a router line still points into archive/.
 
-**One router per area.** Each area, such as projects/ and each person's folder under users/, keeps its own router file, README.md inside that folder. The root README.md covers the root notes and lists the areas. kb_router assembles all of them into one response, so the assistant still reads one router in one call, as it did in every measurement. When an area is moved to another knowledge base, its router goes with it and nothing has to be picked out line by line.
+**One router per area.** Each area, such as projects/ and each person's folder under users/, keeps its own router file, README.md inside that folder. The root README.md covers the root notes and lists the areas. Without an argument kb_router assembles all of them into one response, as in version 0.1. With `area` (`root`, `projects`, or `users/` and the caller's own folder) it returns that one router, the rules and the list of areas. The skill tells the assistant to read the root, then the one area it needs. Another person's folder is never an area. Which of the two is the default is not decided: it waits for a measurement on a large base. When an area is moved to another knowledge base, its router goes with it and nothing has to be picked out line by line.
+
+**A light router.** A router line holds trigger phrases and a path, nothing else. The story of a line, when and why it was added, belongs in its commit message. Check 2 warns on a router line with a date or longer than 300 characters, outside code fences and frontmatter.
 
 **Two layers of rules.** users/<login>/preferences.md holds the person's own rules. In an organization a second file, rules/org.md, holds the organization's rules. The server attaches both, the organization's first, and a personal rule never overrides an organization rule. Version 1 ships only the personal file, but the server already reads a list of rule files.
 
@@ -114,6 +124,10 @@ Rules for writing a router that keeps working:
 
 Where this stops working: one author writes the router in their own words. Many authors break that. See Extending to organizations.
 
+### Reading part of a file: kb_outline and the section of kb_read
+
+A note that grows past a few kilobytes costs a whole read for one line. Version 0.2 adds two ways to read less. kb_outline(path, at) returns the headings of one file at one commit: for each section the heading line, its level, its size in bytes and its first and last line, with the file's blob sha, its size, and the rules. kb_read takes an optional `section`, a whole heading line as the outline lists it, and returns only that section (from its heading to the next heading of the same or a higher level), with the file's blob sha, the commit and the rules. A heading that is missing is refused with the list of headings, and so is one that appears twice. Both follow the read rule of kb_read: another person's personal folder answers as if the file were missing, and an encrypted file is outlined and cut from its plain text. A read grant has both. The usual order is the root router, one area router, kb_outline, then kb_read with a section.
+
 ### Search inside one area: kb_find
 
 Version 0.2 adds one search tool for bases too large to read file by file. It is plain text search: the exact text, letter case included, inside one area (a folder) at one commit. No pattern language, no index, no embeddings. Each hit gives the path, the nearest heading above it, the line number and a short snippet, and the assistant then reads the file with kb_read. An answer holds at most 50 hits and 16 KiB of paths, headings and snippets. When it stops at one of those caps it says so: `complete` is false and `stopped` names the cap. It never presents a part as the whole.
@@ -131,18 +145,20 @@ The budget guard counts bytes and requests, not time: on Workers the clock does 
 
 ## Tools and write guards
 
-Eight tools. Four read, four write, and all four writes go through one commit function, so there is exactly one write path to test.
+Ten tools. Five read (kb_status, kb_router, kb_read, kb_find, kb_outline) and five write (kb_append, kb_edit, kb_replace_section, kb_write, kb_move). All five writes go through one commit function, so there is exactly one write path to test. A read grant is never shown the write tools.
 
 | Tool | What it does | What it refuses |
 | --- | --- | --- |
 | kb_status | Diagnostics only: build marker, whether the repository credential is set and its length (never its value), head commit. | Returns no note content. |
-| kb_router | Returns the standing rules and the router whole, both at one commit, and names that commit. | Nothing. Everything in one answer comes from one version of the repository. |
-| kb_read | Returns one file at a given commit, its blob sha, and the rules. | A path outside the read rule. Another person's users/<login>/personal/ folder, answered as if the file were missing. |
+| kb_router | Returns the standing rules and the routers, all read at one commit that it names. With `area`, only that router, the rules and the list of areas. | A name that is not root, projects or the caller's own users/ folder. Another person's folder is never an area. Everything in one answer comes from one version of the repository. |
+| kb_read | Returns one file at a given commit, its blob sha, and the rules. With `section`, only that section. | A path outside the read rule. Another person's users/<login>/personal/ folder, answered as if the file were missing. A section heading that is missing (it lists them) or that appears twice. |
+| kb_outline | Returns the headings of one file at one commit with level, bytes and line range, the blob sha, and the rules. | The same paths as kb_read. |
 | kb_find | Searches one area for an exact text at one commit: path, heading, line and snippet per hit, capped, and says when it stopped at a cap. See Retrieval. | Another person's personal folder, answered like a missing area. Dot folders, archive/ unless named, folders marked sensitive. An area too large for the plan. |
-| kb_append | Adds text at the end of a named section. | A heading that does not exist (it lists the ones that do). A heading that appears twice. Only ATX headings are read. |
-| kb_edit | Replaces one exact passage. | A passage found zero times or more than once. A stale expect_sha. A file with Windows line endings, rather than rewriting every line. |
-| kb_write | Creates or replaces a whole file. | Replacing an existing file without its sha. A replacement under half the old length, unless allow_shrink is set. |
-| kb_move | Renames a file in one commit. | A destination that exists. A source that reads back empty. |
+| kb_append | Adds text at the end of a named section. | A heading that does not exist (it lists the ones that do). A heading that appears twice. Only ATX headings are read. The section Now (it points to kb_replace_section). archive/. A result above the size limit, unless the file gets smaller. In logs/, a path outside logs/<name>/YYYY-MM.md, a text that holds a heading, and any heading but `## Entries`. |
+| kb_edit | Replaces one exact passage. | A passage found zero times or more than once. A stale expect_sha. A file with Windows line endings, rather than rewriting every line. A result above the size limit, unless the file gets smaller. archive/. Anything under logs/. |
+| kb_replace_section | Replaces the body of one section by its heading and keeps the heading line. Made for Now. | A heading that is missing (it lists them) or appears twice. A stale expect_sha. Windows line endings. A text that holds a heading of the same or a higher level, or leaves a code fence open. A result under half the old length of the file, unless allow_shrink is set. A result above the size limit, unless the file gets smaller. archive/. Anything under logs/. |
+| kb_write | Creates or replaces a whole file. | Replacing an existing file without its sha. A replacement under half the old length, unless allow_shrink is set. A result above the size limit, unless the file gets smaller. archive/. Anything under logs/. |
+| kb_move | Renames a file in one commit. | A destination that exists. A source that reads back empty. A router destination above its router limit. Anything under logs/, as source or destination. |
 
 Every write commits with a check that the branch has not moved, so a change made elsewhere at the same moment makes the write fail rather than overwrite it. The write tools also refuse rules/ and every folder under users/ except the caller's own, so a planted note can never change the organization rules. Rules are edited in git. When rules/org.md exists but cannot be read, every write is refused.
 
@@ -196,20 +212,44 @@ Guidance in the template: encrypt little, and do not store what the assistant ne
 
 The server uses the platform's Web Crypto and runs published test vectors through it before its first use; when one fails, the MCP endpoint answers 503. The key tool kb-keys runs on the owner's computer and uses a pure Rust implementation (the RustCrypto aes-gcm and sha2 crates). It makes a master key, computes the backup digest, and rotates: in a clean, up to date clone of the notes it rewraps every marker from the old master key to the new one in one commit, and the files are not re-encrypted. A lost master key loses the encrypted notes for good.
 
-## Checks in version 1
+## Size limits
 
-Eight mechanical checks run in CI on every push to the notes repository, and on demand. Each writes one line per finding into a report for that run.
+Every write that changes a file is held to a size limit, so a note cannot grow without end. The limits are read from `.kb/limits.toml` at the head of the branch. Sizes are bytes of plain text, before any encryption, and CRLF counts as LF.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `version` | 1 | The format of the file. |
+| `note_warn_bytes` | 16384 | Check 10 warns on a note above this. |
+| `note_max_bytes` | 32768 | The write tools refuse a note above this. |
+| `root_router_max_bytes` | 8192 | The root README.md. Check 10 fails the push above it, and the write tools refuse it. |
+| `area_router_max_bytes` | 16384 | projects/README.md and users/<login>/README.md. Same as above. |
+
+Rules:
+
+- A write that would leave a file above its limit is refused, unless the new file is smaller than the old one. A file already above the limit can therefore still be cut down. The refusal says to split the note: put a section in a new note, shorten this one, route the new note.
+- A router is held to its own limit by kb_append, kb_edit, kb_replace_section, kb_write and, for a router destination, kb_move. A write through the server never leaves a router that check 10 fails.
+- The file is optional. When it is missing, the defaults hold. When it is present it is read strictly: comments and blank lines, then each of the five keys once, digits only, each value from 1 byte to 16 MiB, `version = 1`, the warn limit not above the max, no CR except CRLF on every line, no byte order mark or control character. A file that breaks any of these **fails closed**: every write that changes a size is refused with the kind of the problem, and check 10 fails. The server never falls back to the defaults on a broken file.
+- The write tools never touch `.kb/`. The owner changes limits in git.
+- Each size changing write costs one more storage read, for this file.
+
+The defaults are chosen, not measured on a real base.
+
+## Checks
+
+Ten mechanical checks run in CI on every push to the notes repository, and on demand. Each writes one line per finding into a report for that run. The table is in the order of the check numbers in the report, 1 to 10.
 
 | Check | Fails the push? | Catches |
 | --- | --- | --- |
 | Every path named in a router exists, and none points into archive/ | Yes for a missing path, warns for archive/ | A broken route, or a route to a retired note |
-| Every note under projects/ and users/ is named in a router | No, warns | A note nobody can find |
+| Every note under projects/ and users/ is named in a router, and no router line holds a date or runs over 300 characters | No, warns | A note nobody can find, a router that tells stories |
 | The updated field is not older than the file's last commit | No, warns | A stale date |
 | Frontmatter holds only title and updated | No, warns | Schema creep |
 | No shared note links into a person's private notes under users/<login>/personal/ | No, warns | A shared note that would break, or leak private context, when the base is split or shared |
 | No secrets in notes (tokens, keys, passwords) | Yes | A credential pasted into a note |
 | No personal data in folders not marked sensitive (phone numbers, identity numbers, bank account numbers) | No, warns | Private data in the wrong place |
 | No text aimed at instructing the assistant inside notes | No, warns | A prompt injection planted in a note |
+| Names and logs: logs follow logs/<name>/YYYY-MM.md and stay under 64 KB; no heading names a session or a date; every project folder has overview.md, decisions.md and open-threads.md | No, warns | Notes named after a session, a stray log, a project missing a file |
+| Sizes, with the limits of `.kb/limits.toml`: a note above the warn limit; the root router or an area router above its limit; a settings file the server would refuse | Yes for a router or the settings file, warns for a note | A note that grew too large, a router every question pays for |
 
 The last three follow the first tier of NVIDIA SkillEvaluator, an open source framework whose static checks look for schema problems, secrets, personal data and prompt injection before any agent runs ([documentation](https://docs.nvidia.com/skills/skillevaluator/)). Every skill in skills/, and the skill that ships with the template, is run through SkillEvaluator in CI before it is released.
 
@@ -342,6 +382,10 @@ One standard to note for later: Claude's memory tool on the API is client side, 
 ## Known limits
 
 - **Answer shape cannot be enforced.** In a chat client nothing sits between the model and the screen, so the server never sees the final answer. Rules can be delivered and influence it; they cannot be guaranteed.
+- **Limits are bytes, not meaning.** A size limit stops growth. It does not say what to cut. The monthly tidy (docs/TIDYING.md) is a person's decision, with the assistant's proposal.
+- **The decision length is not checked.** A decisions entry of about fifteen lines is a convention. No check warns on a longer one yet.
+- **A log is held to the note limit.** kb_append refuses a result above the note limit, in a log too, while check 9 warns only above 64 KB. A month file that fills up needs the owner to split it by hand.
+- **The router default is open.** kb_router without an area still returns every router. Whether the default becomes the root only waits for a measurement on a large base.
 - **One call changes one file.** A change across several files is several commits, with inconsistent states in between. Renames are the exception.
 - **The router does not scale on its own.** It is written by hand in one author's vocabulary.
 - **The rules arrive twice.** Calling the router and then reading a file returns the rules both times. A server that keeps no state cannot know the first call happened.
