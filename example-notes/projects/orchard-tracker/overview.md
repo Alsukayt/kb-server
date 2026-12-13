@@ -1,6 +1,6 @@
 ---
 title: Orchard Tracker overview
-updated: 2026-12-12
+updated: 2026-12-13
 ---
 # Orchard Tracker overview
 
@@ -10,16 +10,13 @@ harvest note and to see the totals by row. It replaces a paper log.
 ## Now
 
 The record page and the weekly totals work. The photo upload is next.
+Fourteen rows are loaded, blocks A to C. History is in the month logs under
+log/.
 
 ## Who uses it
 
 Eight volunteers record picks on a phone. One coordinator reads the totals
 on Sundays and sends the summary to the members.
-
-## Status
-
-Stated 2026-11-20: the record page and the weekly totals work. The photo
-upload is not built. Fourteen rows are loaded, blocks A to C.
 
 ## Parts
 

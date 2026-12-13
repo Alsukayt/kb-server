@@ -1,6 +1,6 @@
 ---
 title: Lantern Weekly overview
-updated: 2026-12-12
+updated: 2026-12-13
 ---
 # Lantern Weekly overview
 
@@ -9,7 +9,8 @@ goes out every Thursday evening.
 
 ## Now
 
-Issue 49 is being written. The corrections line stays.
+Issue 49 is being written. The corrections line stays. Issue 48 went out
+on time. History is in the month logs under log/.
 
 ## Readers
 
@@ -20,8 +21,3 @@ to the issue desk.
 
 One lead story, three short notes, the Friday walk dates and a corrections
 line. It fits one screen.
-
-## Status
-
-Stated 2026-11-27: issue 48 went out on time. The corrections line is new
-this month.

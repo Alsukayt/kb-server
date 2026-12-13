@@ -1,6 +1,6 @@
 ---
 title: Projects router
-updated: 2026-12-03
+updated: 2026-12-13
 ---
 # Projects router
 
@@ -18,12 +18,14 @@ project name: ask which one.
 - What it is, who uses it, where it stands: [overview](projects/orchard-tracker/overview.md)
 - Why a choice was made, what was rejected, "why did we", "what did we decide about" the tracker: [decisions](projects/orchard-tracker/decisions.md)
 - What is still open, next steps, "what is left", "who is waiting" on the tracker: [open threads](projects/orchard-tracker/open-threads.md)
+- What happened in a month, how it got here, history of the tracker: [November log](projects/orchard-tracker/log/2026-11.md)
 
 ## Lantern Weekly
 
 - What it is, the schedule, the readers: [overview](projects/lantern-weekly/overview.md)
 - Why a choice was made, "why did we", "what did we decide about" the newsletter: [decisions](projects/lantern-weekly/decisions.md)
 - What is still open, next issue, "what is left" on the newsletter: [open threads](projects/lantern-weekly/open-threads.md)
+- What happened in a month, history of the newsletter: [November log](projects/lantern-weekly/log/2026-11.md)
 
 ## New terms
 

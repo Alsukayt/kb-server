@@ -1,6 +1,6 @@
 ---
 title: How this base works
-updated: 2026-12-03
+updated: 2026-12-13
 ---
 # How this base works
 
@@ -13,19 +13,31 @@ what it is, so no tags are needed.
 - glossary.md holds shared terms.
 - rules/ holds organization rules. It is empty for one person.
 - skills/ holds skills for everyone.
-- projects/<slug>/ holds overview.md, decisions.md and open-threads.md.
+- projects/<slug>/ holds overview.md, decisions.md and open-threads.md, and
+  a log/ folder with one file for each month, YYYY-MM.md.
 - users/<login>/ is one folder per person, with their own router, profile,
   preferences, about me, stack and a private folder.
 - archive/ holds raw documents and retired notes. Open it only by name.
 - docs/ holds notes about the system itself, like this one.
-- .kb/ holds the identity map and the schema version. The tools cannot read
-  or change it.
+- logs/<name>/YYYY-MM.md would hold run logs of agents and similar, one file
+  for each month. They are not routed. Only kb_append changes them. This
+  example has none.
+- .kb/ holds the identity map, the schema version and the size limits. The
+  tools cannot read or change it.
 
 ## Conventions
 
 - Two frontmatter fields only: title and updated.
 - Lowercase ASCII path names, with hyphens between words.
-- Decisions keep their reason and the date they were stated.
+- Every note starts with a section Now: what is true today, in a few lines.
+  It is replaced with kb_replace_section, never appended to.
+- History goes to the month log beside the note, with kb_append. The
+  current state does not wait under its own history.
+- Decisions keep their reason and the date they were stated: one entry for
+  each decision, with the decision, the reason and the source, short.
+- A note stays under the size limits in .kb/limits.toml. A note that grows
+  past the warn limit is split or tidied. See docs/TIDYING.md in the
+  template.
 - A router points and never holds facts. Each area has its own router. The
   server puts them together into one answer.
 - A note that is no longer true is moved into archive/ and its router line
