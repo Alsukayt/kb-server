@@ -50,8 +50,8 @@ check that follows the command passes.
 - Rust, for the checks by hand (step 3 and step 14), path B in step 8,
   encryption (step 12) and `kb-migrate` (step 15). You can skip it if you
   use path A and never run those. Install it from https://rustup.rs. On
-  Windows the build of the Worker takes about three minutes, and `npm ci`
-  under a minute.
+  Windows the build of the Worker takes 3 to 10 minutes and is quiet until
+  done, and `npm ci` under a minute.
 
 Check: `node --version` and `git --version` print a version. If you
 installed Rust, `cargo --version` too. By default rustup puts `cargo` on the
@@ -495,8 +495,8 @@ npx wrangler deploy --dry-run --outdir "$out"
 rm -rf "$out"
 ```
 
-Check: the output shows a line `Total Upload:` with a size (about 2 MiB, 625
-KiB gzipped), a list of bindings that starts with `env.LOGIN_STORE
+Check: the output shows a line `Total Upload:` with a size (about 2.2 MiB, about
+670 KiB gzipped), a list of bindings that starts with `env.LOGIN_STORE
 (LoginStore) Durable Object`, and ends with `--dry-run: exiting now.` Wrangler
 may also say a newer version exists. Ignore that.
 
@@ -1246,14 +1246,19 @@ checks to match. On a clean clone of the notes, from `<template-folder>`:
 cargo run -p kb-migrate -- <notes-folder> --dry-run
 ```
 
-It prints what it would do: create `.kb/limits.toml` with the defaults and
-set `.kb/schema.toml` to `version = 2`. Nothing else changes. Then run it
-again without `--dry-run`. It never commits. Review with `git status`, run
+It prints what it would do: `would create .kb/limits.toml` with the defaults
+and an update of `.kb/schema.toml`. The tool words the schema line as
+"create", but the file already exists: the run updates it to `version = 2`.
+Nothing else changes. Then run it again without `--dry-run`. It never commits. Review with `git status`, run
 the checks (step 14), then commit and push. It refuses, and says why, when
 the folder is not clean, when `.kb/limits.toml` already exists, when the
 schema is not version 1, or when `.kb` is a link. A base at version 0 (flat)
 needs step 15 first: that run takes it to version 1, and then this one to
 version 2.
+
+Optional: to try the migration first, copy the notes folder to a throwaway
+place, set `.kb/schema.toml` there to `version = 1` and remove
+`.kb/limits.toml`, then run the commands above on that copy.
 
 Existing notes need no change. Notes written before 0.2 may have no section
 `## Now`. Add one to each large note at the first monthly tidy
