@@ -822,3 +822,12 @@ fn migrate2_failure_is_undone() {
         assert_eq!(before, fx.snapshot(), "step {n}");
     }
 }
+
+#[test]
+fn migrate2_writes_the_log_limits() {
+    let fx = Fx::clone(V1);
+    crate::run_limits(&fx.dir, false).expect("runs");
+    let text = fx.text(crate::LIMITS_PATH);
+    assert!(text.contains("\nlog_warn_bytes = 65536\n"), "{text}");
+    assert!(text.contains("\nlog_max_bytes = 131072\n"), "{text}");
+}

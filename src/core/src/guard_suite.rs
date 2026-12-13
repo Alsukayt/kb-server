@@ -126,6 +126,8 @@ macro_rules! guard_suite {
             size_write_refuses_growth_above_limit,
             size_append_refuses_above_limit,
             size_log_append_refuses_above_limit,
+            size_log_append_allows_above_note_limit,
+            size_log_limits_file_sets_the_log_limit,
             size_edit_refuses_above_limit,
             size_replace_section_refuses_above_limit,
             size_limits_file_sets_the_limits,
@@ -2578,14 +2580,22 @@ pub async fn size_append_refuses_above_limit<S: Storage>(store: S) {
         .expect("a short append under the limit is written");
 }
 
-/// An append to a log holds to the note hard limit too.
-pub async fn size_log_append_refuses_above_limit<S: Storage>(store: S) {
-    let s = Probe::new(store);
+/// The log hard limit by default: 128 KiB.
+const LOG_MAX: usize = 128 * 1024;
+
+/// A log of `bytes` or a little less, in its fixed layout.
+fn log_of(bytes: usize) -> String {
     let mut old = String::from("# runs log\n\n## Entries\n\n");
-    while old.len() + 21 <= NOTE_MAX - 10 {
+    while old.len() + 21 <= bytes {
         old.push_str("- invented run line\n");
     }
-    seed(&s, &[(RUN_LOG, &old)]).await;
+    old
+}
+
+/// An append to a log holds to the log hard limit, not the note limit.
+pub async fn size_log_append_refuses_above_limit<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    seed(&s, &[(RUN_LOG, &log_of(LOG_MAX - 10))]).await;
     let before = head(&s).await;
     let got = writes::append(
         &s,
@@ -2595,12 +2605,58 @@ pub async fn size_log_append_refuses_above_limit<S: Storage>(store: S) {
     .await;
     match got {
         Err(WriteError::TooLarge { new_bytes, limit }) => {
-            assert_eq!(limit, NOTE_MAX);
-            assert!(new_bytes > NOTE_MAX);
+            assert_eq!(limit, LOG_MAX);
+            assert!(new_bytes > LOG_MAX);
         }
         other => panic!("expected TooLarge, got {other:?}"),
     }
     assert_eq!(head(&s).await, before);
+}
+
+/// A log above the note hard limit and below the log hard limit takes an
+/// append.
+pub async fn size_log_append_allows_above_note_limit<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    seed(&s, &[(RUN_LOG, &log_of(NOTE_MAX + 100))]).await;
+    let got = writes::append(
+        &s,
+        &context(),
+        append_req(RUN_LOG, writes::LOG_HEADING, "- one more run"),
+    )
+    .await;
+    assert!(got.is_ok(), "expected the append, got {got:?}");
+}
+
+/// The log limits come from the settings file. A note in the same base
+/// keeps the note limits.
+pub async fn size_log_limits_file_sets_the_log_limit<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    let limits = "version = 1\nnote_warn_bytes = 16384\nnote_max_bytes = 32768\n\
+                  root_router_max_bytes = 8192\narea_router_max_bytes = 16384\n\
+                  log_warn_bytes = 500\nlog_max_bytes = 1000\n";
+    seed(
+        &s,
+        &[
+            (crate::limits::LIMITS_PATH, limits),
+            (RUN_LOG, &log_of(990)),
+            ("notes/big.md", &note_of(2000)),
+        ],
+    )
+    .await;
+    let before = head(&s).await;
+    let got = writes::append(
+        &s,
+        &context(),
+        append_req(RUN_LOG, writes::LOG_HEADING, "- twenty bytes of text here"),
+    )
+    .await;
+    match got {
+        Err(WriteError::TooLarge { limit, .. }) => assert_eq!(limit, 1000),
+        other => panic!("expected TooLarge, got {other:?}"),
+    }
+    assert_eq!(head(&s).await, before);
+    let got = writes::append(&s, &context(), append_req("notes/big.md", "## Body", "ok")).await;
+    assert!(got.is_ok(), "a note keeps the note limit, got {got:?}");
 }
 
 /// kb_edit refuses a result above the limit.

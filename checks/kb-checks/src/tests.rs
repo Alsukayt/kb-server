@@ -1941,3 +1941,93 @@ fn limits_file_with_mixed_line_endings_fails() {
     assert_eq!(l.len(), 1, "{l:?}");
     assert!(l[0].contains("\twarn\tprojects/a/n.md"), "{l:?}");
 }
+
+// ------------------------------------------------- v0.2 slice G: log limits
+
+const LIMITS_WITH_LOG: &str = "version = 1\nnote_warn_bytes = 16384\nnote_max_bytes = 32768\n\
+    root_router_max_bytes = 8192\narea_router_max_bytes = 16384\n\
+    log_warn_bytes = 1000\nlog_max_bytes = 2000\n";
+
+/// A log of about `bytes`, in its fixed layout.
+fn log_of(bytes: usize) -> String {
+    let mut s = String::from("# runs log\n\n## Entries\n\n");
+    while s.len() + 20 <= bytes {
+        s.push_str("- invented run line\n");
+    }
+    s
+}
+
+#[test]
+fn log_warn_limit_is_read_from_the_settings_file() {
+    let fx = Fx::new(&[
+        (LIMITS, LIMITS_WITH_LOG),
+        ("logs/runs/2026-11.md", &log_of(1500)),
+        ("logs/runs/2026-12.md", &log_of(900)),
+    ]);
+    let nine = fx.lines(9);
+    assert_eq!(nine.len(), 1, "{nine:?}");
+    assert!(
+        nine[0].starts_with("9\twarn\tlogs/runs/2026-11.md\t-\t"),
+        "{nine:?}"
+    );
+    assert!(fx.lines(10).is_empty(), "{:?}", fx.lines(10));
+}
+
+#[test]
+fn log_is_not_measured_against_the_note_limit() {
+    let fx = Fx::new(&[("logs/runs/2026-12.md", &log_of(20 * 1024))]);
+    assert!(fx.lines(10).is_empty(), "{:?}", fx.lines(10));
+    assert!(fx.lines(9).is_empty(), "{:?}", fx.lines(9));
+}
+
+#[test]
+fn malformed_log_limit_fails() {
+    let text = LIMITS_WITH_LOG.replace("log_max_bytes = 2000", "log_max_bytes = 500");
+    let fx = Fx::new(&[(LIMITS, &text)]);
+    let l = fx.lines(10);
+    assert_eq!(l.len(), 1, "{l:?}");
+    assert!(l[0].starts_with("10\tfail\t.kb/limits.toml\t-\t"), "{l:?}");
+}
+
+// ------------------------------------------- v0.2 slice G: decision length
+
+/// A decisions.md with one entry of `body` lines under its heading.
+fn decisions_with(body: usize) -> String {
+    let mut s = String::from("# A decisions\n\nNewest first.\n\n## Long entry\n\n");
+    for i in 0..body {
+        s.push_str(&format!("Line {i} of the reason.\n"));
+    }
+    s.push_str("\n## Short entry\n\nStated 2026-11-01. One line.\n");
+    s
+}
+
+#[test]
+fn decision_entry_over_fifteen_lines_warns() {
+    let fx = Fx::new(&[
+        ("projects/a/decisions.md", &decisions_with(16)),
+        ("projects/a/overview.md", "# A\n"),
+        ("projects/a/open-threads.md", "# A threads\n"),
+        ("projects/b/decisions.md", &decisions_with(15)),
+        ("projects/b/overview.md", "# B\n"),
+        ("projects/b/open-threads.md", "# B threads\n"),
+    ]);
+    let nine = fx.lines(9);
+    assert_eq!(nine.len(), 1, "{nine:?}");
+    assert!(
+        nine[0].starts_with("9\twarn\tprojects/a/decisions.md\t5\t"),
+        "{nine:?}"
+    );
+}
+
+#[test]
+fn decision_length_applies_to_decisions_files_only() {
+    let fx = Fx::new(&[
+        (
+            "projects/a/overview.md",
+            &decisions_with(30).replace("# A decisions", "# A"),
+        ),
+        ("projects/a/decisions.md", "# A decisions\n"),
+        ("projects/a/open-threads.md", "# A threads\n"),
+    ]);
+    assert!(fx.lines(9).is_empty(), "{:?}", fx.lines(9));
+}

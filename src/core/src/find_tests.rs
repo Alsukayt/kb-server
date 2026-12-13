@@ -657,3 +657,22 @@ fn memory_archive_refuses_over_its_limits() {
     let all = block_on(s.archive(&h, &|_| true, &PAID_LIMITS)).expect("archive");
     assert_eq!(all.len(), seed().len());
 }
+
+/// Logs are skipped unless the area is logs/ itself or inside it.
+#[test]
+fn find_skips_logs_unless_the_area_is_logs() {
+    let mut files = seed();
+    files.push((
+        "logs/runs/2026-12.md".to_owned(),
+        format!("# runs log\n\n## Entries\n\n- {NEEDLE} LOG-5e2\n"),
+    ));
+    let s = store_with(&files);
+    for plan in PLANS {
+        let v = ok(&s, plan, "");
+        assert!(!v.to_string().contains("LOG-5e2"), "{plan:?}: {v}");
+        for area in ["logs", "logs/", "logs/runs"] {
+            let v = ok(&s, plan, area);
+            assert_eq!(paths(&v), vec!["logs/runs/2026-12.md"], "{plan:?} {area}");
+        }
+    }
+}

@@ -333,6 +333,64 @@ mod tests {
         assert!(!e.to_string().contains("secretish"), "{e}");
     }
 
+    /// The file version 0.2 slice B wrote: the note and router keys only.
+    const WITHOUT_LOG_KEYS: &str = "# Size limits\nversion = 1\nnote_warn_bytes = 16384\n\
+        note_max_bytes = 32768\nroot_router_max_bytes = 8192\narea_router_max_bytes = 16384\n";
+
+    const LOG: &str = "logs/runs/2026-12.md";
+
+    #[test]
+    fn default_text_holds_the_log_limits() {
+        let t = default_text();
+        assert!(t.contains("\nlog_warn_bytes = 65536\n"), "{t}");
+        assert!(t.contains("\nlog_max_bytes = 131072\n"), "{t}");
+        assert_eq!(parse(&t).map(|l| l.max_for(LOG)), Ok(131072));
+        assert_eq!(DEFAULT.max_for(LOG), 131072);
+    }
+
+    #[test]
+    fn log_limits_default_when_missing() {
+        let l = parse(WITHOUT_LOG_KEYS).expect("a file without the log keys parses");
+        assert_eq!(l.max_for(LOG), 131072);
+        assert_eq!(l.max_for("projects/a/overview.md"), 32768);
+    }
+
+    #[test]
+    fn log_limits_are_read_from_the_file() {
+        let t = format!("{WITHOUT_LOG_KEYS}log_warn_bytes = 1000\nlog_max_bytes = 2000\n");
+        let l = parse(&t).expect("parses");
+        assert_eq!(l.max_for(LOG), 2000);
+        assert_eq!(l.max_for("projects/a/overview.md"), 32768);
+    }
+
+    #[test]
+    fn log_limits_refuse_malformed_values() {
+        let w = WITHOUT_LOG_KEYS;
+        assert_eq!(
+            parse(&format!("{w}log_max_bytes = 0\n")),
+            Err(LimitsError::OutOfRange { line: 7 })
+        );
+        assert_eq!(
+            parse(&format!("{w}log_max_bytes = 12kb\n")),
+            Err(LimitsError::Syntax { line: 7 })
+        );
+        assert_eq!(
+            parse(&format!("{w}log_max_bytes = 2000\nlog_max_bytes = 3000\n")),
+            Err(LimitsError::RepeatedKey { line: 8 })
+        );
+    }
+
+    #[test]
+    fn log_limits_refuse_warn_above_max() {
+        let t = format!("{WITHOUT_LOG_KEYS}log_warn_bytes = 3000\nlog_max_bytes = 2000\n");
+        let e = parse(&t).expect_err("warn above max is refused");
+        assert!(e.to_string().contains("log_warn_bytes"), "{e}");
+        // Only one of the two given: the other takes its default.
+        let t = format!("{WITHOUT_LOG_KEYS}log_warn_bytes = 200000\n");
+        let e = parse(&t).expect_err("warn above the default max is refused");
+        assert!(e.to_string().contains("log_warn_bytes"), "{e}");
+    }
+
     #[test]
     fn kinds_of_paths() {
         assert_eq!(kind_of("README.md"), Kind::RootRouter);
