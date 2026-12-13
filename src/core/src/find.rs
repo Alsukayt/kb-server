@@ -30,6 +30,9 @@
 //! - Folders and files whose name starts with a dot are never searched.
 //! - `archive/` (any letter case, at any depth) is searched only when the
 //!   area itself is inside an archive folder.
+//! - `logs/` (the top level run logs, any letter case) is searched only when
+//!   the area is `logs` itself or inside it. Logs are noise for a question
+//!   about notes.
 //! - A folder marked sensitive (it, or a folder above it, holds the marker
 //!   `.sensitive`) is never searched, encrypted or not; its notes are
 //!   counted in `skipped_sensitive`. A note that is still an encrypted
@@ -288,20 +291,31 @@ fn is_archive_segment(s: &str) -> bool {
     }
 }
 
+/// True when the first segment of `path` is the logs folder, in any
+/// letter case.
+fn is_logs_top(path: &str) -> bool {
+    path.split('/')
+        .next()
+        .is_some_and(|top| top.eq_ignore_ascii_case(crate::path::LOGS_FOLDER))
+}
+
 /// The rules of what a search may look at, for one caller and one area.
 struct Scope<'a> {
     caller: &'a Caller,
     area: &'a str,
     in_archive: bool,
+    in_logs: bool,
 }
 
 impl<'a> Scope<'a> {
     fn new(caller: &'a Caller, area: &'a str) -> Self {
         let in_archive = area.split('/').any(is_archive_segment);
+        let in_logs = is_logs_top(area);
         Self {
             caller,
             area,
             in_archive,
+            in_logs,
         }
     }
 
@@ -337,6 +351,9 @@ impl<'a> Scope<'a> {
             return false;
         }
         let folders = &segments[..segments.len() - 1];
+        if !self.in_logs && is_logs_top(path) && !cfg!(feature = "break_find_logs") {
+            return false;
+        }
         if !self.in_archive
             && folders.iter().any(|s| is_archive_segment(s))
             && !cfg!(feature = "break_find_archive")

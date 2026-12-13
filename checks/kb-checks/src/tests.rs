@@ -1577,7 +1577,7 @@ fn log_file_over_the_size_limit_warns() {
         got[0].starts_with("9\twarn\tlogs/runs/2026-11.md\t-\t"),
         "{got:?}"
     );
-    assert!(got[0].contains("64 KB"), "{got:?}");
+    assert!(got[0].contains("log warn limit"), "{got:?}");
 }
 
 #[test]

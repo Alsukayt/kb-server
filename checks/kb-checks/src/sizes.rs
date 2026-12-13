@@ -8,7 +8,8 @@
 //! bytes as the server stores them: CRLF in a clone counts as LF. The
 //! settings file is read fail closed: a folder, a link, a read error, bytes
 //! that are not UTF-8 or mixed line endings fail.
-//! Encrypted files and archive/ are skipped.
+//! Encrypted files and archive/ are skipped. Logs (files under `logs/`) are
+//! measured by check 9 against the log limits, not here.
 
 use std::fs;
 use std::io;
@@ -73,7 +74,7 @@ fn limits_text(bytes: Vec<u8>) -> Result<String, Unusable> {
 
 /// Reads the limits from the clone, reporting a file the server would
 /// refuse. The report never quotes the file.
-fn read_limits(root: &Path, report: &mut Report) -> Limits {
+pub fn read_limits(root: &Path, report: &mut Report) -> Limits {
     let path = root.join(limits::LIMITS_PATH);
     let text = match limits_bytes(&path).and_then(|b| b.map(limits_text).transpose()) {
         Ok(None) => return Limits::default(),
@@ -103,8 +104,7 @@ fn stored_bytes(root: &Path, path: &str) -> Option<usize> {
     Some(bytes.len() - crlf)
 }
 
-pub fn check_sizes(root: &Path, notes: &Notes, report: &mut Report) {
-    let l = read_limits(root, report);
+pub fn check_sizes(root: &Path, notes: &Notes, l: &Limits, report: &mut Report) {
     for n in &notes.notes {
         if n.encrypted || n.text.is_none() || skipped_as_archive(&n.path) {
             continue;
@@ -125,7 +125,8 @@ pub fn check_sizes(root: &Path, notes: &Notes, report: &mut Report) {
                     report.push(CHECK, Level::Fail, &n.path, 0, F_AREA);
                 }
             }
-            Kind::Note => {
+            Kind::Log if !cfg!(feature = "break_check_log_kind") => {}
+            Kind::Log | Kind::Note => {
                 if size > l.note_warn_bytes && !cfg!(feature = "break_check_note_size") {
                     report.push(CHECK, Level::Warn, &n.path, 0, W_NOTE);
                 }

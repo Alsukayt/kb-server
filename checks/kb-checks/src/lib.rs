@@ -43,8 +43,9 @@ pub fn run(root: &Path) -> io::Result<Report> {
     content::check_personal_data(&notes, &mut report);
     content::check_encrypted_folders(&notes, &mut report);
     content::check_instructions(&notes, &mut report);
-    sizes::check_sizes(root, &notes, &mut report);
-    names::check_names(&notes, &mut report);
+    let limits = sizes::read_limits(root, &mut report);
+    sizes::check_sizes(root, &notes, &limits, &mut report);
+    names::check_names(&notes, &limits, &mut report);
     report.sort();
     Ok(report)
 }

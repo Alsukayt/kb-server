@@ -1,4 +1,4 @@
-//! Size limits of notes and routers, read from `.kb/limits.toml`.
+//! Size limits of notes, routers and logs, read from `.kb/limits.toml`.
 //!
 //! The file is optional. When it is missing, the defaults hold. When it is
 //! present it must follow the format exactly, or every write that checks a
@@ -13,11 +13,18 @@
 //! note_max_bytes = 32768
 //! root_router_max_bytes = 8192
 //! area_router_max_bytes = 16384
+//! log_warn_bytes = 65536
+//! log_max_bytes = 131072
 //! ```
 //!
-//! Every value is from 1 to [`MAX_VALUE`], and `note_warn_bytes` is not above
-//! `note_max_bytes`. Error messages name the line and the kind of problem,
-//! never the text of the line.
+//! The two log keys came in version 0.2 after the others. Each may be left
+//! out and then takes its default, so a file written before them still
+//! parses. When given, they follow the same rules as the other keys.
+//!
+//! Every value is from 1 to [`MAX_VALUE`], `note_warn_bytes` is not above
+//! `note_max_bytes`, and `log_warn_bytes` is not above `log_max_bytes`.
+//! Error messages name the line and the kind of problem, never the text of
+//! the line.
 
 use std::fmt;
 
@@ -40,6 +47,10 @@ pub struct Limits {
     /// An area router (`projects/README.md`, `users/<login>/README.md`).
     /// kb-checks fails above it.
     pub area_router_max_bytes: usize,
+    /// kb-checks warns on a log (a file under `logs/`) above this.
+    pub log_warn_bytes: usize,
+    /// kb_append refuses a log above this. A log is only ever appended to.
+    pub log_max_bytes: usize,
 }
 
 impl Default for Limits {
@@ -54,16 +65,23 @@ pub const DEFAULT: Limits = Limits {
     note_max_bytes: 32 * 1024,
     root_router_max_bytes: 8 * 1024,
     area_router_max_bytes: 16 * 1024,
+    log_warn_bytes: 64 * 1024,
+    log_max_bytes: 128 * 1024,
 };
 
 /// The keys of the file, in the order the defaults text writes them.
-const KEYS: [&str; 5] = [
+const KEYS: [&str; 7] = [
     "version",
     "note_warn_bytes",
     "note_max_bytes",
     "root_router_max_bytes",
     "area_router_max_bytes",
+    "log_warn_bytes",
+    "log_max_bytes",
 ];
+
+/// The keys from this index on may be left out; they take their defaults.
+const FIRST_OPTIONAL: usize = 5;
 
 /// The file a migration and a new notes base start with.
 pub fn default_text() -> String {
@@ -73,11 +91,15 @@ pub fn default_text() -> String {
          note_warn_bytes = {}\n\
          note_max_bytes = {}\n\
          root_router_max_bytes = {}\n\
-         area_router_max_bytes = {}\n",
+         area_router_max_bytes = {}\n\
+         log_warn_bytes = {}\n\
+         log_max_bytes = {}\n",
         DEFAULT.note_warn_bytes,
         DEFAULT.note_max_bytes,
         DEFAULT.root_router_max_bytes,
-        DEFAULT.area_router_max_bytes
+        DEFAULT.area_router_max_bytes,
+        DEFAULT.log_warn_bytes,
+        DEFAULT.log_max_bytes
     )
 }
 
@@ -99,6 +121,8 @@ pub enum LimitsError {
     MissingKey(&'static str),
     /// note_warn_bytes is above note_max_bytes.
     WarnAboveMax,
+    /// log_warn_bytes is above log_max_bytes, the defaults counted.
+    LogWarnAboveMax,
     /// A carriage return, a byte order mark or a control character.
     Characters,
 }
@@ -120,6 +144,9 @@ impl fmt::Display for LimitsError {
             LimitsError::Version { line } => write!(f, "line {line}: version must be 1"),
             LimitsError::MissingKey(k) => write!(f, "the key {k} is missing"),
             LimitsError::WarnAboveMax => f.write_str("note_warn_bytes is above note_max_bytes"),
+            LimitsError::LogWarnAboveMax => f.write_str(
+                "log_warn_bytes is above log_max_bytes (a missing one takes its default)",
+            ),
             LimitsError::Characters => {
                 f.write_str("it holds a carriage return, a byte order mark or a control character")
             }
@@ -139,7 +166,7 @@ pub fn parse(text: &str) -> Result<Limits, LimitsError> {
     {
         return Err(LimitsError::Characters);
     }
-    let mut values: [Option<usize>; 5] = [None; 5];
+    let mut values: [Option<usize>; 7] = [None; 7];
     for (i, raw) in text.split('\n').enumerate() {
         let line = i + 1;
         let l = raw.trim_matches([' ', '\t']);
@@ -181,10 +208,20 @@ pub fn parse(text: &str) -> Result<Limits, LimitsError> {
         }
         values[k] = Some(n);
     }
-    let mut got = [0usize; 5];
+    let defaults = [
+        1,
+        DEFAULT.note_warn_bytes,
+        DEFAULT.note_max_bytes,
+        DEFAULT.root_router_max_bytes,
+        DEFAULT.area_router_max_bytes,
+        DEFAULT.log_warn_bytes,
+        DEFAULT.log_max_bytes,
+    ];
+    let mut got = [0usize; 7];
     for (k, v) in values.iter().enumerate() {
         match v {
             Some(n) => got[k] = *n,
+            None if k >= FIRST_OPTIONAL => got[k] = defaults[k],
             None if !cfg!(feature = "break_limits_missing_key") => {
                 return Err(LimitsError::MissingKey(KEYS[k]));
             }
@@ -196,9 +233,14 @@ pub fn parse(text: &str) -> Result<Limits, LimitsError> {
         note_max_bytes: got[2],
         root_router_max_bytes: got[3],
         area_router_max_bytes: got[4],
+        log_warn_bytes: got[5],
+        log_max_bytes: got[6],
     };
     if limits.note_warn_bytes > limits.note_max_bytes && strict {
         return Err(LimitsError::WarnAboveMax);
+    }
+    if limits.log_warn_bytes > limits.log_max_bytes && strict {
+        return Err(LimitsError::LogWarnAboveMax);
     }
     Ok(limits)
 }
@@ -210,6 +252,9 @@ pub enum Kind {
     RootRouter,
     /// `projects/README.md` or `users/<login>/README.md`.
     AreaRouter,
+    /// A file in the top level `logs/` folder, in any letter case, the
+    /// way the log guards read it.
+    Log,
     /// Any other note.
     Note,
 }
@@ -219,6 +264,12 @@ pub enum Kind {
 pub fn kind_of(path: &str) -> Kind {
     if path == "README.md" {
         return Kind::RootRouter;
+    }
+    if path
+        .split_once('/')
+        .is_some_and(|(top, _)| top.eq_ignore_ascii_case(crate::path::LOGS_FOLDER))
+    {
+        return Kind::Log;
     }
     if path == "projects/README.md" {
         return Kind::AreaRouter;
@@ -233,11 +284,13 @@ pub fn kind_of(path: &str) -> Kind {
 impl Limits {
     /// The most bytes a write may leave in the file at `path`. A router
     /// holds to its own, lower limit, so a write through the server never
-    /// leaves a router that kb-checks fails.
+    /// leaves a router that kb-checks fails. A log holds to the log limit.
     pub fn max_for(&self, path: &str) -> usize {
         match kind_of(path) {
             Kind::RootRouter => self.root_router_max_bytes,
             Kind::AreaRouter => self.area_router_max_bytes,
+            Kind::Log if cfg!(feature = "break_log_limit") => self.note_max_bytes,
+            Kind::Log => self.log_max_bytes,
             Kind::Note => self.note_max_bytes,
         }
     }
@@ -262,7 +315,7 @@ mod tests {
 
     #[test]
     fn limits_refuse_bad_syntax() {
-        assert_eq!(parse(&with("oops")), Err(LimitsError::Syntax { line: 7 }));
+        assert_eq!(parse(&with("oops")), Err(LimitsError::Syntax { line: 9 }));
         assert_eq!(
             parse("version = 1\nnote_max_bytes = 12kb\n"),
             Err(LimitsError::Syntax { line: 2 })
@@ -281,11 +334,11 @@ mod tests {
     fn limits_refuse_unknown_and_repeated_keys() {
         assert_eq!(
             parse(&with("note_limit = 5")),
-            Err(LimitsError::UnknownKey { line: 7 })
+            Err(LimitsError::UnknownKey { line: 9 })
         );
         assert_eq!(
             parse(&with("note_max_bytes = 40000")),
-            Err(LimitsError::RepeatedKey { line: 7 })
+            Err(LimitsError::RepeatedKey { line: 9 })
         );
     }
 

@@ -3,7 +3,12 @@
 //! - A file in the top level logs/ folder is `logs/<name>/YYYY-MM.md`, with
 //!   `<name>` one lowercase word and a month from 01 to 12, the rule the
 //!   server's kb_append applies.
-//! - A log file is at most [`LOG_SIZE_LIMIT`] bytes.
+//! - A log file is at most `log_warn_bytes` from `.kb/limits.toml` (64 KiB
+//!   by default), read by the same parser as the server.
+//! - In projects/<slug>/decisions.md, each entry (a `##` heading and the
+//!   lines up to the next heading of level 1 or 2) holds at most
+//!   [`DECISION_MAX_LINES`] lines under its heading, trailing blank lines
+//!   not counted.
 //! - A heading names a topic, not a session or a date: it holds no date and
 //!   does not start with a word such as "Session" or "Meeting".
 //! - Every project folder `projects/<slug>/` holds overview.md, decisions.md
@@ -17,11 +22,12 @@
 
 use crate::notes::{Notes, prose_lines, re, skipped_as_archive};
 use crate::report::{Level, Report};
+use kb_core::limits::Limits;
 use std::collections::BTreeSet;
 
-/// The largest log file that does not warn, in bytes. An invented value;
-/// a later version reads it from the settings file in .kb/.
-pub const LOG_SIZE_LIMIT: usize = 64 * 1024;
+/// The most lines a decision entry holds under its heading. The skill and
+/// docs say about fifteen.
+pub const DECISION_MAX_LINES: usize = 15;
 
 /// The files every project folder holds.
 pub const PROJECT_FILES: [&str; 3] = ["overview.md", "decisions.md", "open-threads.md"];
@@ -105,8 +111,57 @@ pub fn names_session(heading: &str) -> bool {
     })
 }
 
+/// The level of an ATX heading line, or `None`.
+fn heading_level(line: &str) -> Option<usize> {
+    heading_text(line)?;
+    Some(
+        line.trim_start_matches(' ')
+            .bytes()
+            .take_while(|b| *b == b'#')
+            .count(),
+    )
+}
+
+/// Warns on each decision entry longer than [`DECISION_MAX_LINES`].
+fn check_decision_length(path: &str, text: &str, report: &mut Report) {
+    if cfg!(feature = "break_check_decision_length") {
+        return;
+    }
+    let all: Vec<&str> = text.lines().collect();
+    // Headings outside code fences, with their line number and level.
+    let heads: Vec<(usize, usize)> = prose_lines(text)
+        .into_iter()
+        .filter_map(|(n, l)| heading_level(l).map(|lv| (n, lv)))
+        .collect();
+    for (i, &(start, level)) in heads.iter().enumerate() {
+        if level != 2 {
+            continue;
+        }
+        let end = heads[i + 1..]
+            .iter()
+            .find(|(_, lv)| *lv <= 2)
+            .map_or(all.len(), |(n, _)| n - 1);
+        let mut body = &all[start..end];
+        while body.last().is_some_and(|l| l.trim().is_empty()) {
+            body = &body[..body.len() - 1];
+        }
+        while body.first().is_some_and(|l| l.trim().is_empty()) {
+            body = &body[1..];
+        }
+        if body.len() > DECISION_MAX_LINES {
+            report.push(
+                9,
+                Level::Warn,
+                path,
+                start,
+                "a decision entry is longer than 15 lines; keep the date, decision, reason and source",
+            );
+        }
+    }
+}
+
 /// Check 9.
-pub fn check_names(notes: &Notes, report: &mut Report) {
+pub fn check_names(notes: &Notes, limits: &Limits, report: &mut Report) {
     let mut projects: BTreeSet<String> = BTreeSet::new();
     for n in &notes.notes {
         let p = n.path.as_str();
@@ -120,14 +175,17 @@ pub fn check_names(notes: &Notes, report: &mut Report) {
                     "a log file is not logs/<name>/YYYY-MM.md",
                 );
             }
-            let big = n.text.as_ref().is_some_and(|t| t.len() > LOG_SIZE_LIMIT);
+            let big = n
+                .text
+                .as_ref()
+                .is_some_and(|t| t.len() > limits.log_warn_bytes);
             if big && !cfg!(feature = "break_check_log_size") {
                 report.push(
                     9,
                     Level::Warn,
                     p,
                     0,
-                    "a log file is over 64 KB; start a new month file or split it",
+                    "a log file is above the log warn limit; start a new month file or split it",
                 );
             }
             continue;
@@ -142,6 +200,9 @@ pub fn check_names(notes: &Notes, report: &mut Report) {
         let Some(text) = n.text.as_deref() else {
             continue;
         };
+        if is_project_decisions(p) {
+            check_decision_length(p, text, report);
+        }
         let dated = is_project_decisions(p) && !cfg!(feature = "break_check_decisions_date");
         for (line, l) in prose_lines(text) {
             let Some(h) = heading_text(l) else {

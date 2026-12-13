@@ -4,3 +4,5 @@ note_warn_bytes = 16384
 note_max_bytes = 32768
 root_router_max_bytes = 8192
 area_router_max_bytes = 16384
+log_warn_bytes = 65536
+log_max_bytes = 131072

@@ -53,6 +53,9 @@ break_check_area_router_size = ["guard-removal"]
 # Version 0.2 slice E: check 9, names and logs.
 break_check_log_layout = ["guard-removal"]
 break_check_log_size = ["guard-removal"]
+# Version 0.2 slice G: log limits and decision length.
+break_check_log_kind = ["guard-removal"]
+break_check_decision_length = ["guard-removal"]
 break_check_heading_date = ["guard-removal"]
 break_check_heading_session = ["guard-removal"]
 break_check_project_files = ["guard-removal"]

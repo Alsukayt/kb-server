@@ -2595,7 +2595,7 @@ fn log_of(bytes: usize) -> String {
 /// An append to a log holds to the log hard limit, not the note limit.
 pub async fn size_log_append_refuses_above_limit<S: Storage>(store: S) {
     let s = Probe::new(store);
-    seed(&s, &[(RUN_LOG, &log_of(LOG_MAX - 10))]).await;
+    seed(&s, &[(RUN_LOG, &log_of(LOG_MAX))]).await;
     let before = head(&s).await;
     let got = writes::append(
         &s,
