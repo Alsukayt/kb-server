@@ -175,6 +175,74 @@ check "guards: a split FAILED line is noticed from the summary" ok_with "noticed
 fake_guards 'kb-core g split_guard' 'running 2 tests\ntest other::my_split_guard ... FAILED\n\nfailures:\n    other::my_split_guard\n\ntest result: FAILED. 0 passed; 1 failed\n'
 check "guards: a summary naming only other::my_split_guard is not noticed" failed_with "NOT NOTICED"
 
+# Shards of the guard removal. A fake cargo names the feature as the failing
+# test, so each guard line "kb-core gN gN" is noticed when it is run.
+mkdir -p "$work/shardcargo"
+cat > "$work/shardcargo/cargo" <<'EOF2'
+#!/usr/bin/env bash
+prev=''; f=''
+for a in "$@"; do [ "$prev" = "--features" ] && f=$a; prev=$a; done
+if [ -n "$f" ]; then printf 'failures:\n    tests::%s\n' "$f"; exit 101; fi
+exit 0
+EOF2
+chmod +x "$work/shardcargo/cargo"
+seven='kb-core g0 g0\n# c\nkb-core g1 g1\n\nkb-core g2 g2\nkb-core g3 g3\nkb-core g4 g4\nkb-core g5 g5\nkb-core g6 g6\n'
+shard_run() { # guards file content, then env assignments for the script
+  c=$1; shift
+  printf "$c" > "$work/guards/scripts/guards.txt"
+  run "$work/guards" env -u KB_GUARD_SHARD -u KB_GUARD_SHARDS PATH="$work/shardcargo:$PATH" "$@" bash scripts/remove-guards.sh
+}
+only_noticed() { # the guards named in "noticed:" lines, space separated
+  printf '%s\n' "$out" | grep '^noticed:' | sed -E 's/.*\((g[0-9]+)\)/\1/' | tr '\n' ' '
+}
+shard_exact() { [ "$code" -eq 0 ] && [ "$(only_noticed)" = "g1 g4 " ] && printf '%s' "$out" | grep -Fq "shard 1 of 3" && printf '%s' "$out" | grep -Fq "2 guards"; }
+shard_run "$seven" KB_GUARD_SHARD=1 KB_GUARD_SHARDS=3
+check "guards: shard 1 of 3 runs exactly its lines" shard_exact
+shard_all=''
+for i in 0 1 2; do
+  shard_run "$seven" KB_GUARD_SHARD=$i KB_GUARD_SHARDS=3
+  shard_all+="$(only_noticed)"
+done
+shard_cover() { [ "$(printf '%s' "$shard_all" | tr ' ' '\n' | sed '/^$/d' | sort | tr '\n' ' ')" = "g0 g1 g2 g3 g4 g5 g6 " ]; }
+check "guards: all shards together cover every line exactly once" shard_cover
+shard_run "$seven"
+all_default() { [ "$code" -eq 0 ] && [ "$(only_noticed)" = "g0 g1 g2 g3 g4 g5 g6 " ] && printf '%s' "$out" | grep -Fq "shard 0 of 1"; }
+check "guards: no shard variables runs every line" all_default
+for pair in "3 3" "5 3" "x 3" "-1 3" "0 0" "0 abc" "0 -2" "1.5 3"; do
+  set -- $pair
+  shard_run "$seven" KB_GUARD_SHARD="$1" KB_GUARD_SHARDS="$2"
+  check "guards: shard $1 of $2 is refused" failed_with "BAD SHARD"
+done
+shard_run "$seven" KB_GUARD_SHARD=1
+check "guards: a shard without a count is refused" failed_with "BAD SHARD"
+bad_ran() { [ -z "$(only_noticed)" ]; }
+check "guards: a refused shard runs no guard" bad_ran
+shard_run '' KB_GUARD_SHARD=1 KB_GUARD_SHARDS=2
+check "guards: NO GUARDS applies to the whole file in a shard" failed_with "NO GUARDS"
+shard_run 'kb-core g0 g0\n' KB_GUARD_SHARD=1 KB_GUARD_SHARDS=2
+empty_shard() { ok_with "0 guards" && ! printf '%s' "$out" | grep -Fq "NO GUARDS"; }
+check "guards: a shard with no lines passes when the file has guards" empty_shard
+shard_run 'kb-core g0 g0\nkb-core g1\n' KB_GUARD_SHARD=1 KB_GUARD_SHARDS=2
+check "guards: a bad line fails every shard" failed_with "BAD LINE"
+
+# check.sh can skip the guard step only where the guard jobs run elsewhere,
+# which is CI. The copy keeps only the steps that do not call cargo, and the
+# other scripts are stubs, so the copy never runs the real checks or itself.
+fresh skipcheck
+grep -v cargo "$root/scripts/check.sh" > "$work/skipcheck/scripts/check.sh"
+for s in core-deps remove-guards docs-style selftest; do printf 'exit 0\n' > "$work/skipcheck/scripts/$s.sh"; done
+skip_run() { run "$work/skipcheck" env -u GITHUB_ACTIONS -u KB_SKIP_GUARDS "$@" bash scripts/check.sh; }
+skip_run
+check "check.sh: the guard step runs by default" ok_with "PASS guard removal"
+skip_run KB_SKIP_GUARDS=1
+refused_local() { failed_with "KB_SKIP_GUARDS" && ! printf '%s' "$out" | grep -Fq "PASS "; }
+check "check.sh: KB_SKIP_GUARDS is refused outside CI and runs nothing" refused_local
+skip_run KB_SKIP_GUARDS=1 GITHUB_ACTIONS=true
+skipped_ci() { ok_with "SKIP guard removal" && printf '%s' "$out" | grep -Fq "PASS docs style" && ! printf '%s' "$out" | grep -Fq "PASS guard removal"; }
+check "check.sh: KB_SKIP_GUARDS in CI skips only the guard step" skipped_ci
+skip_run GITHUB_ACTIONS=true
+check "check.sh: CI without KB_SKIP_GUARDS still runs the guards" ok_with "PASS guard removal"
+
 # Docs style scenarios.
 fresh style-rs
 printf '// a %s b\n' "$em" >> "$work/style-rs/src/core/src/lib.rs"
@@ -254,6 +322,18 @@ check "revoke-grant.sh: new-key puts the key in the clipboard and never prints i
 check ".gitattributes pins guards.txt to LF" grep -Fqx "scripts/guards.txt text eol=lf" "$root/.gitattributes"
 check "ci: checkout does not persist credentials" grep -Fq "persist-credentials: false" "$root/.github/workflows/ci.yml"
 check "ci: job has a timeout of 60 minutes" grep -Fq "timeout-minutes: 60" "$root/.github/workflows/ci.yml"
+ci_two_jobs() { [ "$(grep -c "timeout-minutes: 60" "$root/.github/workflows/ci.yml")" -eq 2 ]; }
+check "ci: the check job and the guard job each have a 60 minute timeout" ci_two_jobs
+ci_shards() {
+  f="$root/.github/workflows/ci.yml"
+  list=$(tr -d '\r' < "$f" | sed -nE 's/^[[:space:]]*shard: \[([0-9, ]+)\][[:space:]]*$/\1/p')
+  n=$(printf '%s' "$list" | tr ',' '\n' | grep -c '[0-9]')
+  [ "$n" -ge 2 ] && [ "$list" = "$(seq -s', ' 0 $((n - 1)))" ] &&
+    grep -Eq "^[[:space:]]*KB_GUARD_SHARDS: \"?$n\"?[[:space:]]*$" "$f" &&
+    grep -Fq 'KB_GUARD_SHARD: ${{ matrix.shard }}' "$f" &&
+    grep -Eq 'KB_SKIP_GUARDS: "?1"?' "$f" && grep -Fq "bash scripts/remove-guards.sh" "$f"
+}
+check "ci: the shard list is 0 to N-1 and N is the shard count" ci_shards
 ci_main() { tr -d '\r' < "$root/.github/workflows/ci.yml" | grep -Pzoq 'push:\n\s+branches:\s*\[?\s*main\s*\]?\n\s+pull_request:'; }
 check "ci: runs on push to main and on pull_request only" ci_main
 guards_real() { ! grep -Eq '^[[:space:]]*allow-empty[[:space:]]*$' "$root/scripts/guards.txt" && grep -Eq '^kb-core break_' "$root/scripts/guards.txt"; }

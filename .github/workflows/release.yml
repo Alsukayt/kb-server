@@ -1,11 +1,14 @@
 name: release
 
-# Runs when a version tag such as v0.1.0 is pushed. Two jobs:
-# - build: no token permissions at all. It runs every check, builds the
+# Runs when a version tag such as v0.1.0 is pushed. Three jobs:
+# - guards: no token permissions. The guard removal, in 6 shards, as in
+#   ci.yml. The build job skips that step, so the 60 minute limit holds.
+# - build: no token permissions at all. It runs every other check, builds the
 #   Worker with the pinned toolchain and the pinned worker-build, makes the
 #   bundle and its checksum, and uploads them as a workflow artifact.
-# - release: contents write, and nothing else. It checks out no code and
-#   runs no build: it downloads the artifact and creates the release.
+# - release: contents write, and nothing else. It needs both build and
+#   guards. It checks out no code and runs no build: it downloads the
+#   artifact and creates the release.
 on:
   push:
     tags:
@@ -15,12 +18,34 @@ on:
 permissions: {}
 
 jobs:
+  guards:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+    env:
+      KB_GUARD_SHARD: ${{ matrix.shard }}
+      KB_GUARD_SHARDS: 6
+    steps:
+      # actions/checkout v7.0.1, pinned to a full commit sha.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Remove each guard of this shard in turn
+        run: bash scripts/remove-guards.sh
+
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions: {}
     env:
       TAG: ${{ github.ref_name }}
+      KB_SKIP_GUARDS: "1"
     steps:
       # actions/checkout v7.0.1, pinned to a full commit sha. The token is not
       # kept in the checkout.
@@ -37,7 +62,7 @@ jobs:
         run: |
           version="${TAG#v}"
           grep -q "^## ${version}" CHANGELOG.md || { echo "CHANGELOG.md has no entry for ${version}"; exit 1; }
-      - name: Run every check
+      - name: Run every check except the guard removal
         run: bash scripts/check.sh
       - name: Show the log when a check fails
         if: failure()
@@ -85,7 +110,7 @@ jobs:
           retention-days: 1
 
   release:
-    needs: build
+    needs: [build, guards]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

@@ -193,6 +193,71 @@ exit 0
     Invoke-FakeGuards 'kb-core g split_guard' "running 2 tests`ntest other::my_split_guard ... FAILED`n`nfailures:`n    other::my_split_guard`n`ntest result: FAILED. 0 passed; 1 failed`n"
     Test-Case 'guards: a summary naming only other::my_split_guard is not noticed' (Test-FailedWith 'NOT NOTICED')
 
+    # Shards of the guard removal. A fake cargo names the feature as the
+    # failing test, so each guard line "kb-core gN gN" is noticed when run.
+    $sc = Join-Path $work 'shardcargo'
+    New-Item -ItemType Directory -Force $sc | Out-Null
+    Write-Text "$sc\cargo.ps1" @'
+$i = [array]::IndexOf($args, '--features')
+if ($i -ge 0) { "failures:"; "    tests::$($args[$i + 1])"; exit 101 }
+exit 0
+'@
+    $seven = "kb-core g0 g0`n# c`nkb-core g1 g1`n`nkb-core g2 g2`nkb-core g3 g3`nkb-core g4 g4`nkb-core g5 g5`nkb-core g6 g6`n"
+    function Invoke-Shard([string]$content, [string]$shard, [string]$shards) {
+        Write-Text "$g\scripts\guards.txt" $content
+        $env:KB_GUARDS_CARGO = "$sc\cargo.ps1"
+        if ($shard -ne '') { $env:KB_GUARD_SHARD = $shard }
+        if ($shards -ne '') { $env:KB_GUARD_SHARDS = $shards }
+        try { Invoke-Script $g 'remove-guards.ps1' }
+        finally { Remove-Item Env:KB_GUARDS_CARGO, Env:KB_GUARD_SHARD, Env:KB_GUARD_SHARDS -ErrorAction SilentlyContinue }
+    }
+    function Get-Noticed {
+        $n = foreach ($l in ($script:out -split "`n")) { if ($l -match '^noticed: .*\((g\d+)\)') { $Matches[1] } }
+        return (@($n) -join ' ')
+    }
+    Invoke-Shard $seven '1' '3'
+    Test-Case 'guards: shard 1 of 3 runs exactly its lines' (($script:code -eq 0) -and ((Get-Noticed) -eq 'g1 g4') -and $script:out.Contains('shard 1 of 3') -and $script:out.Contains('2 guards'))
+    $all = @()
+    foreach ($i in 0, 1, 2) { Invoke-Shard $seven "$i" '3'; $all += (Get-Noticed) -split ' ' }
+    Test-Case 'guards: all shards together cover every line exactly once' ((($all | Sort-Object) -join ' ') -eq 'g0 g1 g2 g3 g4 g5 g6')
+    Invoke-Shard $seven '' ''
+    Test-Case 'guards: no shard variables runs every line' (($script:code -eq 0) -and ((Get-Noticed) -eq 'g0 g1 g2 g3 g4 g5 g6') -and $script:out.Contains('shard 0 of 1'))
+    foreach ($pair in @(@('3', '3'), @('5', '3'), @('x', '3'), @('-1', '3'), @('0', '0'), @('0', 'abc'), @('0', '-2'), @('1.5', '3'))) {
+        Invoke-Shard $seven $pair[0] $pair[1]
+        Test-Case "guards: shard $($pair[0]) of $($pair[1]) is refused" (Test-FailedWith 'BAD SHARD')
+    }
+    Invoke-Shard $seven '1' ''
+    Test-Case 'guards: a shard without a count is refused' (Test-FailedWith 'BAD SHARD')
+    Test-Case 'guards: a refused shard runs no guard' ((Get-Noticed) -eq '')
+    Invoke-Shard '' '1' '2'
+    Test-Case 'guards: NO GUARDS applies to the whole file in a shard' (Test-FailedWith 'NO GUARDS')
+    Invoke-Shard "kb-core g0 g0`n" '1' '2'
+    Test-Case 'guards: a shard with no lines passes when the file has guards' ((Test-OkWith '0 guards') -and -not $script:out.Contains('NO GUARDS'))
+    Invoke-Shard "kb-core g0 g0`nkb-core g1`n" '1' '2'
+    Test-Case 'guards: a bad line fails every shard' (Test-FailedWith 'BAD LINE')
+
+    # check.ps1 can skip the guard step only where the guard jobs run
+    # elsewhere, which is CI. The copy keeps only the steps that do not call
+    # cargo, and the other scripts are stubs, so it never runs the real checks.
+    $sk = New-Copy 'skipcheck'
+    $kept = [System.IO.File]::ReadAllLines("$root\scripts\check.ps1") | Where-Object { $_ -notmatch 'cargo' }
+    Write-Text "$sk\scripts\check.ps1" (($kept -join "`n") + "`n")
+    foreach ($n in 'core-deps', 'remove-guards', 'docs-style', 'selftest') { Write-Text "$sk\scripts\$n.ps1" "exit 0`n" }
+    function Invoke-Skip([hashtable]$vars) {
+        Remove-Item Env:GITHUB_ACTIONS, Env:KB_SKIP_GUARDS -ErrorAction SilentlyContinue
+        foreach ($k in $vars.Keys) { Set-Item "Env:$k" $vars[$k] }
+        try { Invoke-Script $sk 'check.ps1' }
+        finally { Remove-Item Env:GITHUB_ACTIONS, Env:KB_SKIP_GUARDS -ErrorAction SilentlyContinue }
+    }
+    Invoke-Skip @{}
+    Test-Case 'check.ps1: the guard step runs by default' (Test-OkWith 'PASS guard removal')
+    Invoke-Skip @{ KB_SKIP_GUARDS = '1' }
+    Test-Case 'check.ps1: KB_SKIP_GUARDS is refused outside CI and runs nothing' ((Test-FailedWith 'KB_SKIP_GUARDS') -and -not $script:out.Contains('PASS '))
+    Invoke-Skip @{ KB_SKIP_GUARDS = '1'; GITHUB_ACTIONS = 'true' }
+    Test-Case 'check.ps1: KB_SKIP_GUARDS in CI skips only the guard step' ((Test-OkWith 'SKIP guard removal') -and $script:out.Contains('PASS docs style') -and -not $script:out.Contains('PASS guard removal'))
+    Invoke-Skip @{ GITHUB_ACTIONS = 'true' }
+    Test-Case 'check.ps1: CI without KB_SKIP_GUARDS still runs the guards' (Test-OkWith 'PASS guard removal')
+
     # Docs style scenarios.
     $d = New-Copy 'style-rs'
     Add-Text "$d\src\core\src\lib.rs" "// a $em b`n"
@@ -278,6 +343,15 @@ Write-Output "FAILCOUNT=`$(`$global:KbStepFail)"
     $ci = [System.IO.File]::ReadAllText("$root\.github\workflows\ci.yml")
     Test-Case 'ci: checkout does not persist credentials' $ci.Contains('persist-credentials: false')
     Test-Case 'ci: job has a timeout of 60 minutes' $ci.Contains('timeout-minutes: 60')
+    Test-Case 'ci: the check job and the guard job each have a 60 minute timeout' (([regex]::Matches($ci, 'timeout-minutes: 60')).Count -eq 2)
+    $sm = [regex]::Match($ci, '(?m)^\s*shard: \[([0-9, ]+)\]\s*$')
+    $shardOk = $false
+    if ($sm.Success) {
+        $ids = @($sm.Groups[1].Value -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
+        $n = $ids.Count
+        $shardOk = ($n -ge 2) -and (($ids -join ', ') -eq ((0..($n - 1)) -join ', ')) -and ($ci -match "(?m)^\s*KB_GUARD_SHARDS: ""?$n""?\s*$") -and $ci.Contains('KB_GUARD_SHARD: ${{ matrix.shard }}') -and ($ci -match 'KB_SKIP_GUARDS: "?1"?') -and $ci.Contains('bash scripts/remove-guards.sh')
+    }
+    Test-Case 'ci: the shard list is 0 to N-1 and N is the shard count' $shardOk
     Test-Case 'ci: runs on push to main and on pull_request only' ($ci -match '(?s)push:\s*\r?\n\s+branches:\s*\[?\s*main\s*\]?\s*\r?\n\s+pull_request:')
     $gt = [System.IO.File]::ReadAllText("$root\scripts\guards.txt")
     Test-Case 'guards.txt lists guards and has no allow-empty line' (($gt -notmatch '(?m)^\s*allow-empty\s*$') -and ($gt -match '(?m)^kb-core break_'))
