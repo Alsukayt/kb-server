@@ -51,6 +51,14 @@
 //! fast forward. A writer that adds commits in that gap is caught by
 //! `force: false`.
 //!
+//! The commit listing ([`Storage::history`]) is `GET commits?sha=<commit>`
+//! with `path`, `since`, `until`, `per_page` and `page`, one request per
+//! page and at most the pages the caller allows. Only the id, the committer
+//! date and the message of each commit are read; a file or a diff is never
+//! requested. The `Link` header says whether a next page exists; without
+//! one, a full page does. When more commits follow the last page the caller
+//! allows, the listing is refused (`OverBudget`) rather than cut.
+//!
 //! Errors carry a fixed text and a status code only: never a response
 //! body, a URL, a query string, the token or note content. The adapter does
 //! not log.
@@ -58,8 +66,8 @@
 use crate::base64;
 use crate::transport::{DOWNLOAD_BASE, Download, Method, Request, Response, Transport};
 use kb_core::{
-    ArchiveLimits, ArchivedFile, BlobSha, Change, CommitId, Entry, EntryKind, FileAtCommit, Secret,
-    Storage, StorageError,
+    ArchiveLimits, ArchivedFile, BlobSha, Change, CommitId, CommitInfo, Entry, EntryKind,
+    FileAtCommit, HistoryQuery, Secret, Storage, StorageError,
 };
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -204,6 +212,7 @@ enum Step {
     ReadTree,
     ReadBlob,
     ReadArchive,
+    ReadHistory,
     CreateTree,
     CreateCommit,
     UpdateRef,
@@ -243,7 +252,7 @@ fn status_error(step: Step, r: &Response) -> StorageError {
     let s = r.status;
     let reading = matches!(
         step,
-        Step::ReadCommit | Step::ReadTree | Step::ReadBlob | Step::ReadArchive
+        Step::ReadCommit | Step::ReadTree | Step::ReadBlob | Step::ReadArchive | Step::ReadHistory
     );
     match s {
         401 => adapter("GitHub refused the repository credential", Some(s)),
@@ -272,7 +281,37 @@ fn status_error(step: Step, r: &Response) -> StorageError {
     }
 }
 
+/// Percent-encodes everything but the unreserved characters of RFC 3986,
+/// for one value of a query string. A slash is encoded too.
+fn encode_query(s: &str) -> String {
+    if cfg!(feature = "break_github_history_encode") {
+        return s.to_owned();
+    }
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 /// A full git object id: 40 or 64 lowercase hex digits.
+/// True when a `Link` header holds an entry whose `rel` names `next`.
+fn has_next(link: &str) -> bool {
+    link.split(',').any(|entry| {
+        entry.split(';').skip(1).any(|param| {
+            param.trim().strip_prefix("rel=").is_some_and(|v| {
+                v.trim_matches('"')
+                    .split_whitespace()
+                    .any(|t| t.eq_ignore_ascii_case("next"))
+            })
+        })
+    })
+}
+
 fn is_sha(s: &str) -> bool {
     (s.len() == 40 || s.len() == 64) && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
@@ -461,6 +500,18 @@ impl<T: Transport> GitHubStore<T> {
         path: String,
         body: Option<Value>,
     ) -> Result<(u16, Value), StorageError> {
+        let (status, v, _) = self.call_with_headers(step, method, path, body).await?;
+        Ok((status, v))
+    }
+
+    /// Like [`Self::call`], and also gives the headers of the answer.
+    async fn call_with_headers(
+        &self,
+        step: Step,
+        method: Method,
+        path: String,
+        body: Option<Value>,
+    ) -> Result<(u16, Value, Vec<(String, String)>), StorageError> {
         let mut headers = self.api_headers();
         if body.is_some() {
             headers.push(("Content-Type".to_owned(), "application/json".to_owned()));
@@ -480,7 +531,7 @@ impl<T: Transport> GitHubStore<T> {
             return Err(status_error(step, &r));
         }
         let v: Value = serde_json::from_str(&r.body).map_err(|_| unreadable(r.status))?;
-        Ok((r.status, v))
+        Ok((r.status, v, r.headers))
     }
 
     /// The commit the branch points at.
@@ -543,6 +594,36 @@ impl<T: Transport> GitHubStore<T> {
                 })
             })
             .collect()
+    }
+
+    /// One item of a commit listing: the id, the committer date and the
+    /// message. The date must be `YYYY-MM-DDTHH:MM:SSZ`.
+    fn commit_info(item: &Value, status: u16) -> Result<CommitInfo, StorageError> {
+        let id = sha_field(&item["sha"], status)?;
+        let who = if cfg!(feature = "break_github_history_author") {
+            "author"
+        } else {
+            "committer"
+        };
+        let date = match item["commit"][who]["date"].as_str() {
+            Some(d)
+                if kb_core::dates::unix_from_iso(d).is_some()
+                    || cfg!(feature = "break_github_history_date") =>
+            {
+                d
+            }
+            _ => return Err(unreadable(status)),
+        };
+        let message = match item["commit"]["message"].as_str() {
+            Some(m) => m,
+            None if cfg!(feature = "break_github_history_message") => "",
+            None => return Err(unreadable(status)),
+        };
+        Ok(CommitInfo {
+            id: CommitId::new(id),
+            date: date.to_owned(),
+            message: message.to_owned(),
+        })
     }
 
     /// The direct entries of one tree.
@@ -896,6 +977,82 @@ impl<T: Transport> Storage for GitHubStore<T> {
             return Err(StorageError::OverBudget);
         }
         crate::archive::unpack(&got.body, keep, limits)
+    }
+
+    /// One request per page: `GET commits?sha=..&path=..&since=..&until=..
+    /// &per_page=..&page=..`. The answer is an array; each item gives its
+    /// `sha`, `commit.committer.date` and `commit.message`, and nothing
+    /// else is read. With a `Link` header, a `rel="next"` entry says more
+    /// pages follow (a page may be short and not the last) and no such entry
+    /// ends the listing. Without a `Link` header, a page shorter than
+    /// `per_page` ends it. When the last page the caller allows has more
+    /// after it, more commits may follow: `OverBudget`.
+    async fn history(
+        &self,
+        at: &CommitId,
+        query: &HistoryQuery<'_>,
+    ) -> Result<Vec<CommitInfo>, StorageError> {
+        if !is_sha(at.as_str()) {
+            return Err(StorageError::NotFound);
+        }
+        let sized = (1..=100).contains(&query.per_page) && query.max_pages >= 1;
+        if !sized && !cfg!(feature = "break_github_history_page_size") {
+            return Err(adapter(
+                "the commit listing was asked for an unusable page size",
+                None,
+            ));
+        }
+        let mut out = Vec::new();
+        for page in 1..=query.max_pages {
+            let mut params = Vec::new();
+            if !cfg!(feature = "break_github_history_sha") {
+                params.push(format!("sha={}", at.as_str()));
+            }
+            if !query.path.is_empty() && !cfg!(feature = "break_github_history_path") {
+                params.push(format!("path={}", encode_query(query.path)));
+            }
+            if !cfg!(feature = "break_github_history_dates") {
+                if let Some(s) = query.since {
+                    params.push(format!("since={}", encode_query(s)));
+                }
+                if let Some(u) = query.until {
+                    params.push(format!("until={}", encode_query(u)));
+                }
+            }
+            params.push(format!("per_page={}", query.per_page));
+            params.push(format!("page={page}"));
+            let path = self.repo_path(&format!("commits?{}", params.join("&")));
+            let (status, v, answer_headers) = self
+                .call_with_headers(Step::ReadHistory, Method::Get, path, None)
+                .await?;
+            let Some(list) = v.as_array() else {
+                if cfg!(feature = "break_github_history_array") {
+                    return Ok(out);
+                }
+                return Err(unreadable(status));
+            };
+            if list.len() > query.per_page && !cfg!(feature = "break_github_history_length") {
+                return Err(unreadable(status));
+            }
+            for item in list {
+                out.push(Self::commit_info(item, status)?);
+            }
+            let link = answer_headers
+                .iter()
+                .find(|(n, _)| n.eq_ignore_ascii_case("link"))
+                .map(|(_, v)| v.as_str());
+            let more = match link {
+                Some(l) if !cfg!(feature = "break_github_history_link") => has_next(l),
+                _ => list.len() >= query.per_page,
+            };
+            if !more || cfg!(feature = "break_github_history_pages") {
+                return Ok(out);
+            }
+        }
+        if cfg!(feature = "break_github_history_budget") {
+            return Ok(out);
+        }
+        Err(StorageError::OverBudget)
     }
 
     async fn commit(

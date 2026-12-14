@@ -87,7 +87,9 @@ export class Repo {
 
   makeCommit(tree, parents, message, author) {
     const sha = sha1("commit " + JSON.stringify({ tree, parents, message, author, n: this.n++ }));
-    this.commits.set(sha, { tree, parents, message, author });
+    // Each commit is one second after the one before, from 15 January 2027.
+    const date = new Date((1_800_000_000 + this.n) * 1000).toISOString().replace(".000Z", "Z");
+    this.commits.set(sha, { tree, parents, message, author, date });
     return sha;
   }
 
@@ -140,6 +142,8 @@ export const sim = {
   repo: null,
   hits: [],
   downloads: [],
+  // The query strings of every GET commits request (the commit listing).
+  commitLists: [],
 };
 
 function send(res, status, body, headers = {}) {
@@ -203,6 +207,36 @@ async function github(req, res) {
     const body = tarball(sim.repo, am[1]);
     res.writeHead(200, { "Content-Type": "application/x-gzip", "Content-Length": body.length });
     return res.end(body);
+  }
+  // The commit listing of kb_history: the first parent chain from sha,
+  // newest first, the commits that changed path within since and until.
+  if (req.method === "GET" && path === `/repos/${OWNER}/${REPO}/commits`) {
+    if (req.headers.authorization !== `Bearer ${NOTES_TOKEN_VALUE}`) return send(res, 401, { message: "Bad credentials" });
+    sim.commitLists.push(url.search);
+    const r = sim.repo;
+    const q = url.searchParams;
+    const start = q.get("sha") ?? r.head;
+    if (!r.commits.has(start)) return send(res, 404, { message: "Not Found" });
+    const want = q.get("path") ?? "";
+    const since = q.get("since");
+    const until = q.get("until");
+    const perPage = Math.min(100, Math.max(1, Number(q.get("per_page") ?? 30)));
+    const page = Math.max(1, Number(q.get("page") ?? 1));
+    const under = (p) => want === "" || p === want || p.startsWith(`${want}/`);
+    const slice = (commit) => JSON.stringify(Object.entries(r.flatFiles(r.commits.get(commit).tree)).filter(([p]) => under(p)).sort());
+    const found = [];
+    for (let c = start; c; c = r.commits.get(c).parents[0]) {
+      const info = r.commits.get(c);
+      const parent = info.parents[0];
+      const changed = want === "" || slice(c) !== (parent ? slice(parent) : "[]");
+      if (changed && (!since || info.date >= since) && (!until || info.date <= until)) found.push(c);
+    }
+    const items = found.slice((page - 1) * perPage, page * perPage).map((sha) => {
+      const info = r.commits.get(sha);
+      const who = { name: "Example Author", email: "author@example.invalid", date: info.date };
+      return { sha, commit: { author: who, committer: who, message: info.message }, author: { login: "sim-user" }, parents: info.parents.map((p) => ({ sha: p })) };
+    });
+    return send(res, 200, items);
   }
   const prefix = `/repos/${OWNER}/${REPO}/git/`;
   if (!path.startsWith(prefix)) return send(res, 404, { message: "Not Found" });

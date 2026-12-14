@@ -4,6 +4,7 @@
 use crate::caller::{Caller, CallerRefused, Scope};
 use crate::commit::ContextField;
 use crate::guard_suite::block_on;
+use crate::history::Refusal;
 use crate::memory::MemoryStore;
 use crate::path::{PathRule, ReadRule};
 use crate::router::{AreaRouter, Router};
@@ -53,13 +54,21 @@ const MARKERS: &[&str] = &[
     "OLD-7c1",
 ];
 
-const READ_TOOLS: [&str; 5] = ["kb_status", "kb_router", "kb_read", "kb_find", "kb_outline"];
-const ALL_TOOLS: [&str; 10] = [
+const READ_TOOLS: [&str; 6] = [
     "kb_status",
     "kb_router",
     "kb_read",
     "kb_find",
     "kb_outline",
+    "kb_history",
+];
+const ALL_TOOLS: [&str; 11] = [
+    "kb_status",
+    "kb_router",
+    "kb_read",
+    "kb_find",
+    "kb_outline",
+    "kb_history",
     "kb_append",
     "kb_edit",
     "kb_replace_section",
@@ -198,6 +207,7 @@ fn valid_args(tool: &str, sha: &str) -> Value {
     match tool {
         "kb_read" | "kb_outline" => json!({ "path": "projects/alpha/overview.md" }),
         "kb_find" => json!({ "text": "Alpha", "area": "projects" }),
+        "kb_history" => json!({ "path": "projects", "since": "2000-01-01" }),
         "kb_append" => json!({
             "path": "projects/alpha/overview.md",
             "heading": "## Decisions",
@@ -565,6 +575,11 @@ fn input_schemas_are_strict() {
             &["query"],
         ),
         ("kb_outline", &["path", "at"], &["path"]),
+        (
+            "kb_history",
+            &["path", "since", "until"],
+            &["path", "since"],
+        ),
         (
             "kb_append",
             &["path", "heading", "text", "reason"],
@@ -1441,6 +1456,7 @@ fn debug_of_tool_types_hides_rules() {
 struct Counting {
     inner: MemoryStore,
     calls: Cell<u32>,
+    histories: Cell<u32>,
 }
 
 impl Counting {
@@ -1448,6 +1464,7 @@ impl Counting {
         Self {
             inner,
             calls: Cell::new(0),
+            histories: Cell::new(0),
         }
     }
 
@@ -1480,6 +1497,16 @@ impl Storage for Counting {
     ) -> Result<CommitId, StorageError> {
         self.tick();
         self.inner.commit(parent, changes, message).await
+    }
+
+    async fn history(
+        &self,
+        at: &CommitId,
+        query: &crate::storage::HistoryQuery<'_>,
+    ) -> Result<Vec<crate::storage::CommitInfo>, StorageError> {
+        self.tick();
+        self.histories.set(self.histories.get() + 1);
+        self.inner.history(at, query).await
     }
 }
 
@@ -3352,4 +3379,416 @@ fn descriptions_teach_outline_first_and_now_replaced() {
     assert!(d("kb_append").contains("Refuses the section Now"));
     assert!(d("kb_append").contains("kb_replace_section"));
     assert!(d("kb_replace_section").contains("replace it, never append to it"));
+}
+
+// Version 0.3 slice C: kb_history.
+
+/// A commit message of the recorded form.
+fn recorded(action: &str, reason: &str, client: &str) -> String {
+    format!("kb {action}\n\nReason: {reason}\nClient: {client}\nSession: session-0001\n")
+}
+
+/// Commits one file at `when`, with a recorded message.
+fn commit_at(s: &MemoryStore, when: &str, path: &str, action: &str, reason: &str, client: &str) {
+    s.set_time(when);
+    block_on(async {
+        let h = s.head().await.expect("head");
+        let text = format!("# Note\n\n{reason} at {when}\n");
+        s.commit(&h, &[put(path, &text)], &recorded(action, reason, client))
+            .await
+            .expect("commit");
+    });
+}
+
+/// The standard seed, dated 1 November, then the commits of a few weeks.
+fn history_store() -> MemoryStore {
+    let s = MemoryStore::new();
+    s.set_time("2026-11-01T00:00:00Z");
+    seed_files(&s, &standard());
+    commit_at(
+        &s,
+        "2026-12-01T09:00:00Z",
+        "projects/alpha/overview.md",
+        "write projects/alpha/overview.md",
+        "start alpha",
+        "client-one",
+    );
+    commit_at(
+        &s,
+        "2026-12-08T09:00:00Z",
+        "projects/alpha/overview.md",
+        "edit projects/alpha/overview.md",
+        "tighten the plan",
+        "client-two",
+    );
+    commit_at(
+        &s,
+        "2026-12-09T10:30:00Z",
+        "projects/alpha/decisions.md",
+        "append projects/alpha/decisions.md",
+        "record the decision",
+        "client-one",
+    );
+    commit_at(
+        &s,
+        "2026-12-09T11:00:00Z",
+        "projects/beta/overview.md",
+        "write projects/beta/overview.md",
+        "start beta",
+        "client-one",
+    );
+    s
+}
+
+fn history_call(
+    s: &impl Storage,
+    c: &Caller,
+    path: &str,
+    since: &str,
+    until: Option<&str>,
+) -> Result<Value, ToolFailure> {
+    let mut args = json!({ "path": path, "since": since });
+    if let Some(u) = until {
+        args["until"] = json!(u);
+    }
+    call(s, c, "kb_history", args)
+}
+
+fn without_rules(v: &Value) -> Value {
+    let mut v = v.clone();
+    if let Some(m) = v.as_object_mut() {
+        m.remove("rules");
+    }
+    v
+}
+
+#[test]
+fn kb_history_answers_what_changed_in_a_project_this_week() {
+    let s = history_store();
+    let v = ok(history_call(
+        &s,
+        &reader(),
+        "projects/alpha",
+        "2026-12-07",
+        Some("2026-12-13"),
+    ));
+    assert_eq!(v["commit"], json!(head(&s).as_str()));
+    assert_eq!(v["rules_commit"], json!(head(&s).as_str()));
+    assert_eq!(v["path"], "projects/alpha");
+    assert_eq!(v["since"], "2026-12-07T00:00:00Z");
+    assert_eq!(v["until"], "2026-12-13T23:59:59Z");
+    assert_eq!(v["complete"], true);
+    let list = v["commits"].as_array().expect("commits");
+    assert_eq!(list.len(), 2, "{v}");
+    assert_eq!(list[0]["date"], "2026-12-09T10:30:00Z");
+    assert_eq!(list[0]["reason"], "record the decision");
+    assert_eq!(list[0]["client"], "client-one");
+    assert_eq!(list[1]["date"], "2026-12-08T09:00:00Z");
+    assert_eq!(list[1]["reason"], "tighten the plan");
+    assert_eq!(list[1]["client"], "client-two");
+    for item in list {
+        assert_eq!(item["sha"].as_str().map(str::len), Some(40), "{item}");
+    }
+    assert_eq!(v["rules"], standard_rules());
+}
+
+#[test]
+fn kb_history_is_open_to_a_write_grant_too() {
+    let s = history_store();
+    let v = ok(history_call(&s, &writer(), "projects", "2026-12-01", None));
+    assert_eq!(v["commits"].as_array().map(Vec::len), Some(4), "{v}");
+}
+
+#[test]
+fn kb_history_dates_without_a_time_cover_whole_days() {
+    let s = history_store();
+    for (when, name) in [
+        ("2026-12-10T23:59:59Z", "ten"),
+        ("2026-12-11T00:00:00Z", "eleven-start"),
+        ("2026-12-11T23:59:59Z", "eleven-end"),
+        ("2026-12-12T00:00:00Z", "twelve"),
+    ] {
+        let path = format!("projects/day/{name}.md");
+        commit_at(
+            &s,
+            when,
+            &path,
+            &format!("write {path}"),
+            name,
+            "client-day",
+        );
+    }
+    let v = ok(history_call(
+        &s,
+        &reader(),
+        "projects/day",
+        "2026-12-11",
+        Some("2026-12-11"),
+    ));
+    let reasons: Vec<&str> = v["commits"]
+        .as_array()
+        .expect("commits")
+        .iter()
+        .filter_map(|c| c["reason"].as_str())
+        .collect();
+    assert_eq!(reasons, ["eleven-end", "eleven-start"], "{v}");
+}
+
+#[test]
+fn kb_history_takes_path_and_since_and_an_optional_until() {
+    let s = history_store();
+    let f = failed(call(
+        &s,
+        &reader(),
+        "kb_history",
+        json!({ "path": "projects" }),
+    ));
+    assert_eq!(f.error, ToolError::Arguments(ArgProblem::Missing("since")));
+    let f = failed(call(
+        &s,
+        &reader(),
+        "kb_history",
+        json!({ "since": "2026-12-01" }),
+    ));
+    assert_eq!(f.error, ToolError::Arguments(ArgProblem::Missing("path")));
+    let f = failed(call(
+        &s,
+        &reader(),
+        "kb_history",
+        json!({ "path": "projects", "since": "2026-12-01", "at": head(&s).as_str() }),
+    ));
+    assert_eq!(
+        f.error,
+        ToolError::Arguments(ArgProblem::Unknown {
+            allowed: vec!["path", "since", "until"]
+        })
+    );
+    let f = failed(call(
+        &s,
+        &reader(),
+        "kb_history",
+        json!({ "path": "projects", "since": 20261201 }),
+    ));
+    assert!(matches!(
+        f.error,
+        ToolError::Arguments(ArgProblem::WrongType { field: "since", .. })
+    ));
+}
+
+#[test]
+fn kb_history_refuses_bad_dates_and_paths_with_a_plain_message() {
+    let s = history_store();
+    let r = reader();
+    let f = failed(history_call(&s, &r, "projects", "last week", None));
+    assert_eq!(f.error, ToolError::History(Refusal::Since));
+    assert!(f.error.to_string().contains("YYYY-MM-DD"), "{}", f.error);
+    let f = failed(history_call(&s, &r, "projects", "2026-12-01", Some("soon")));
+    assert_eq!(f.error, ToolError::History(Refusal::Until));
+    assert!(f.error.to_string().contains("YYYY-MM-DD"), "{}", f.error);
+    let f = failed(history_call(
+        &s,
+        &r,
+        "projects",
+        "2026-12-09",
+        Some("2026-12-01"),
+    ));
+    assert_eq!(f.error, ToolError::History(Refusal::Range));
+    for path in [
+        "../x",
+        "/x",
+        ".git",
+        "projects/.x",
+        "a\\b",
+        "projects//alpha",
+    ] {
+        let f = failed(history_call(&s, &r, path, "2026-12-01", None));
+        assert!(
+            matches!(f.error, ToolError::History(Refusal::Path(_))),
+            "{path}: {:?}",
+            f.error
+        );
+    }
+}
+
+#[test]
+fn kb_history_error_carries_only_the_short_rules() {
+    let s = history_store();
+    let f = failed(history_call(&s, &reader(), "projects", "yesterday", None));
+    assert_eq!(f.error, ToolError::History(Refusal::Since));
+    let j = f.to_json();
+    assert_eq!(j["absolute_rules"], standard_absolute());
+    assert!(j.get("rules").is_none(), "{j}");
+    assert!(!j.to_string().contains("PERSONAL-FULL-7c1"), "{j}");
+}
+
+#[test]
+fn kb_history_refuses_a_range_with_too_many_commits_and_says_how_to_narrow() {
+    let s = history_store();
+    let mut head = block_on(s.head()).expect("head");
+    s.set_time("2026-12-10T00:00:00Z");
+    for n in 0..200 {
+        let text = format!("# Busy\n\nrevision {n}\n");
+        let msg = recorded("write notes/busy.md", "busy", "client-busy");
+        head = block_on(s.commit(&head, &[put("notes/busy.md", &text)], &msg)).expect("commit");
+    }
+    let f = failed(history_call(&s, &reader(), "notes", "2026-12-01", None));
+    assert_eq!(f.error, ToolError::History(Refusal::TooMany));
+    let text = f.error.to_string();
+    for part in ["200", "since", "until", "path"] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    let narrow = history_call(&s, &reader(), "projects", "2026-12-01", None);
+    assert!(narrow.is_ok(), "{narrow:?}");
+}
+
+#[test]
+fn kb_history_shows_at_most_fifty_commits_and_says_it_is_not_complete() {
+    let s = history_store();
+    let mut head = block_on(s.head()).expect("head");
+    s.set_time("2026-12-10T00:00:00Z");
+    for n in 0..60 {
+        let text = format!("# Busy\n\nrevision {n}\n");
+        let msg = recorded(
+            "write notes/busy.md",
+            &format!("revision {n}"),
+            "client-busy",
+        );
+        head = block_on(s.commit(&head, &[put("notes/busy.md", &text)], &msg)).expect("commit");
+    }
+    let v = ok(history_call(&s, &reader(), "notes", "2026-12-01", None));
+    let list = v["commits"].as_array().expect("commits");
+    assert_eq!(list.len(), 50, "{}", list.len());
+    assert_eq!(v["complete"], false);
+    assert_eq!(list[0]["reason"], "revision 59");
+    assert_eq!(list[49]["reason"], "revision 10");
+    let stopped = v["stopped"].as_str().expect("stopped");
+    assert!(
+        stopped.contains("50") && stopped.contains("since"),
+        "{stopped}"
+    );
+}
+
+#[test]
+fn kb_history_answers_another_persons_personal_folder_like_a_missing_path() {
+    let s = history_store();
+    commit_at(
+        &s,
+        "2026-12-09T12:00:00Z",
+        "users/other-user/personal/diary.md",
+        "write users/other-user/personal/diary.md",
+        "private reason 5d2",
+        "client-other",
+    );
+    let c = Counting::new(s);
+    let asked = |path: &str| ok(history_call(&c, &reader(), path, "2026-12-01", None));
+    let missing = asked("users/other-user/personal2");
+    let calls_missing = c.histories.get();
+    assert_eq!(calls_missing, 1);
+    for path in [
+        "users/other-user/personal",
+        "users/other-user/personal/diary.md",
+        "Users/Other-User/PERSONAL",
+    ] {
+        let before = c.histories.get();
+        let v = asked(path);
+        assert_eq!(c.histories.get(), before, "{path}: the storage was asked");
+        assert_eq!(v["commits"], json!([]), "{path}");
+        let mut a = without_rules(&v);
+        let mut b = without_rules(&missing);
+        a["path"] = Value::Null;
+        b["path"] = Value::Null;
+        assert_eq!(a, b, "{path}");
+    }
+    for path in ["", "users", "users/other-user"] {
+        let v = asked(path);
+        assert!(!v.to_string().contains("private reason 5d2"), "{path}: {v}");
+        assert!(!v.to_string().contains("client-other"), "{path}: {v}");
+    }
+    let own = asked("users/sample-user/personal");
+    assert_eq!(own["commits"], json!([]));
+}
+
+#[test]
+fn kb_history_holds_no_note_text() {
+    let s = history_store();
+    for path in ["", "projects", "projects/alpha/overview.md"] {
+        let v = ok(history_call(&s, &reader(), path, "2000-01-01", None));
+        let text = without_rules(&v).to_string();
+        for m in MARKERS {
+            assert!(!text.contains(m), "{path}: {m}: {text}");
+        }
+        assert!(!text.contains("tighten the plan at"), "{path}: {text}");
+        assert!(!text.contains("kb edit"), "{path}: {text}");
+    }
+}
+
+#[test]
+fn kb_history_asks_the_storage_once_and_reads_no_notes() {
+    let c = Counting::new(history_store());
+    ok(history_call(
+        &c,
+        &reader(),
+        "projects/alpha",
+        "2026-12-01",
+        None,
+    ));
+    assert_eq!(c.histories.get(), 1);
+    assert!(c.calls.get() <= 12, "{} storage calls", c.calls.get());
+}
+
+/// A store that forwards the four calls every store has and nothing else.
+struct Plain(MemoryStore);
+
+impl Storage for Plain {
+    async fn head(&self) -> Result<CommitId, StorageError> {
+        self.0.head().await
+    }
+
+    async fn read(&self, at: &CommitId, path: &str) -> Result<Option<FileAtCommit>, StorageError> {
+        self.0.read(at, path).await
+    }
+
+    async fn list(&self, at: &CommitId, folder: &str) -> Result<Vec<Entry>, StorageError> {
+        self.0.list(at, folder).await
+    }
+
+    async fn commit(
+        &self,
+        parent: &CommitId,
+        changes: &[Change],
+        message: &str,
+    ) -> Result<CommitId, StorageError> {
+        self.0.commit(parent, changes, message).await
+    }
+}
+
+#[test]
+fn kb_history_on_a_store_without_a_commit_listing_says_so() {
+    let p = Plain(history_store());
+    let f = failed(history_call(&p, &reader(), "projects", "2026-12-01", None));
+    assert_eq!(
+        f.error,
+        ToolError::Storage(StorageError::Adapter {
+            what: "this storage cannot list commits",
+            status: None
+        })
+    );
+    assert_eq!(
+        f.error.to_string(),
+        "storage failed: this storage cannot list commits"
+    );
+}
+
+#[test]
+fn kb_history_description_states_its_limits() {
+    let d = TOOLS
+        .iter()
+        .find(|t| t.name == "kb_history")
+        .expect("kb_history")
+        .description;
+    for part in ["50", "YYYY-MM-DD", "logs", "proposals", "never"] {
+        assert!(d.contains(part), "{part}: {d}");
+    }
+    let spec = TOOLS.iter().find(|t| t.name == "kb_history").expect("spec");
+    assert!(!spec.writes);
 }

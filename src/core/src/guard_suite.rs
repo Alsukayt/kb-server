@@ -29,10 +29,14 @@
 //!
 //! Every value written by the suite is invented.
 
+use crate::caller::{Caller, Scope};
 use crate::commit::{CommitContext, ContextField};
+use crate::dates;
+use crate::history::{self, History, HistoryError, Limits, Refusal, Request as HistoryRequest};
 use crate::path::PathRule;
 use crate::storage::{
-    BlobSha, Change, CommitId, Entry, EntryKind, FileAtCommit, Storage, StorageError,
+    BlobSha, Change, CommitId, CommitInfo, Entry, EntryKind, FileAtCommit, HistoryQuery, Storage,
+    StorageError,
 };
 use crate::writes::{
     self, AppendRequest, CrIn, EditRequest, MoveRequest, ReplaceSectionRequest, WriteError,
@@ -165,6 +169,22 @@ macro_rules! guard_suite {
             log_write_is_refused,
             log_move_out_is_refused,
             log_move_in_is_refused,
+            history_lists_commits_newest_first_with_reason_and_client,
+            history_filters_by_file_and_folder,
+            history_filters_by_date,
+            history_refuses_bad_dates,
+            history_refuses_a_path_outside_the_base,
+            history_shows_at_most_the_cap,
+            history_refuses_a_range_with_too_many_commits,
+            history_reads_every_page,
+            history_never_returns_note_text_or_a_diff,
+            history_json_has_only_the_listed_fields,
+            history_hides_another_persons_personal_folder,
+            history_leaves_out_logs_and_proposals_unless_asked,
+            history_omits_unrecorded_commits_where_other_personal_folders_lie,
+            history_shows_no_reason_when_the_subject_names_another_path,
+            history_reads_from_the_commit_given,
+            history_of_an_unknown_commit_is_not_found,
         );
     };
 }
@@ -215,6 +235,7 @@ pub struct Probe<S> {
     inner: S,
     messages: RefCell<Vec<String>>,
     interfere: RefCell<Option<Vec<Change>>>,
+    histories: RefCell<usize>,
 }
 
 impl<S: Storage> Probe<S> {
@@ -224,7 +245,13 @@ impl<S: Storage> Probe<S> {
             inner,
             messages: RefCell::new(Vec::new()),
             interfere: RefCell::new(None),
+            histories: RefCell::new(0),
         }
+    }
+
+    /// How many commit listings were asked of the store through the probe.
+    pub fn histories(&self) -> usize {
+        *self.histories.borrow()
     }
 
     /// Before the next commit reaches the store, commits `changes` on the
@@ -267,6 +294,15 @@ impl<S: Storage> Storage for Probe<S> {
         }
         self.messages.borrow_mut().push(message.to_owned());
         self.inner.commit(parent, changes, message).await
+    }
+
+    async fn history(
+        &self,
+        at: &CommitId,
+        query: &HistoryQuery<'_>,
+    ) -> Result<Vec<CommitInfo>, StorageError> {
+        *self.histories.borrow_mut() += 1;
+        self.inner.history(at, query).await
     }
 }
 
@@ -327,6 +363,19 @@ impl<S: Storage> Storage for Under<S> {
             })
             .collect();
         self.inner.commit(parent, &changes, message).await
+    }
+
+    async fn history(
+        &self,
+        at: &CommitId,
+        query: &HistoryQuery<'_>,
+    ) -> Result<Vec<CommitInfo>, StorageError> {
+        let full = self.full(query.path);
+        let query = HistoryQuery {
+            path: &full,
+            ..*query
+        };
+        self.inner.history(at, &query).await
     }
 }
 
@@ -2851,4 +2900,619 @@ pub async fn size_move_allows_note_at_limit<S: Storage>(store: S) {
         at_head(&s, "notes/moved.md").await.as_deref(),
         Some(at.as_str())
     );
+}
+
+// Tests: kb_history (version 0.3 slice C).
+
+const HIST_CLIENT: &str = "history-client";
+const HIST_SESSION: &str = "history-session-0001";
+
+fn hist_ctx(reason: &str) -> CommitContext {
+    CommitContext {
+        client: HIST_CLIENT.to_owned(),
+        session: HIST_SESSION.to_owned(),
+        reason: reason.to_owned(),
+    }
+}
+
+fn hist_caller() -> Caller {
+    Caller::new(
+        "sample-user",
+        Scope::Read,
+        "history-reader",
+        "history-reader-0001",
+    )
+    .expect("caller")
+}
+
+/// A commit through the core, so its message has the recorded form.
+async fn hist_write<S: Storage>(s: &S, path: &str, reason: &str) -> CommitId {
+    let text = format!("# Note\n\ntext written for {reason}\n");
+    writes::write(s, &hist_ctx(reason), write_req(path, &text, None))
+        .await
+        .expect("write")
+        .commit
+}
+
+/// A commit as another writer makes it, with a message of the recorded
+/// form: `subject` is the first line.
+async fn hist_raw<S: Storage>(s: &S, path: &str, subject: &str, reason: &str) -> CommitId {
+    let message =
+        format!("{subject}\n\nReason: {reason}\nClient: raw-client\nSession: raw-session\n");
+    hist_commit(s, path, &message).await
+}
+
+/// A commit with any message, touching `path`.
+async fn hist_commit<S: Storage>(s: &S, path: &str, message: &str) -> CommitId {
+    let head = head(s).await;
+    let content = format!("# Raw\n\n{message}\n");
+    s.commit(&head, &[put(path, &content)], message)
+        .await
+        .expect("commit")
+}
+
+async fn hist_with<S: Storage>(
+    s: &S,
+    path: &str,
+    since: &str,
+    until: Option<&str>,
+    limits: &Limits,
+) -> Result<History, HistoryError> {
+    let at = head(s).await;
+    let req = HistoryRequest { path, since, until };
+    history::history(s, &hist_caller(), &at, &req, limits).await
+}
+
+async fn hist_list<S: Storage>(s: &S, path: &str, since: &str, until: Option<&str>) -> History {
+    match hist_with(s, path, since, until, &Limits::DEFAULT).await {
+        Ok(h) => h,
+        Err(e) => panic!("expected a history of {path:?}, got {e:?}"),
+    }
+}
+
+fn hist_ids(h: &History) -> Vec<CommitId> {
+    h.commits.iter().map(|i| i.sha.clone()).collect()
+}
+
+/// The reason is the one given, or the withheld text an encrypting store
+/// puts in its place.
+fn hist_reason_is(item: &history::Item, want: &str) -> bool {
+    item.reason.as_deref() == Some(want)
+        || item.reason.as_deref() == Some(crate::encrypted::WITHHELD_REASON)
+}
+
+fn hist_shift(date: &str, secs: i64) -> String {
+    let t = dates::unix_from_iso(date).expect("a date in the answer");
+    dates::iso_from_unix(t + secs)
+}
+
+fn hist_refused(got: Result<History, HistoryError>, want: &Refusal) {
+    match got {
+        Ok(h) => panic!("expected the refusal {want:?}, got {h:?}"),
+        Err(e) => assert_eq!(e, HistoryError::Refused(want.clone())),
+    }
+}
+
+/// The listing is newest first, and each commit shows its id, its date,
+/// the reason and the client of its message.
+pub async fn history_lists_commits_newest_first_with_reason_and_client<S: Storage>(store: S) {
+    let a = hist_write(&store, "notes/a.md", "first reason").await;
+    let b = hist_write(&store, "notes/b.md", "second reason").await;
+    let c = hist_write(&store, "notes/c.md", "third reason").await;
+    let h = hist_list(&store, "notes", "2000-01-01", None).await;
+    assert_eq!(hist_ids(&h), vec![c, b, a], "{h:?}");
+    let reasons = ["third reason", "second reason", "first reason"];
+    for (item, reason) in h.commits.iter().zip(reasons) {
+        assert!(hist_reason_is(item, reason), "{item:?}");
+        assert_eq!(item.client.as_deref(), Some(HIST_CLIENT), "{item:?}");
+        assert!(dates::unix_from_iso(&item.date).is_some(), "{item:?}");
+    }
+    assert!(h.complete);
+    assert_eq!(h.omitted, 0);
+    assert_eq!(h.commit, head(&store).await);
+}
+
+/// A file names its own commits, a folder those of every file under it,
+/// and a name is never matched as the start of another name.
+pub async fn history_filters_by_file_and_folder<S: Storage>(store: S) {
+    let a = hist_write(&store, "notes/a.md", "note a").await;
+    let b = hist_write(&store, "notes/b.md", "note b").await;
+    let c = hist_write(&store, "other/c.md", "note c").await;
+    let one = hist_list(&store, "notes/a.md", "2000-01-01", None).await;
+    assert_eq!(hist_ids(&one), vec![a.clone()], "{one:?}");
+    let folder = hist_list(&store, "notes", "2000-01-01", None).await;
+    assert_eq!(hist_ids(&folder), vec![b.clone(), a.clone()], "{folder:?}");
+    let slash = hist_list(&store, "notes/", "2000-01-01", None).await;
+    assert_eq!(hist_ids(&slash), hist_ids(&folder));
+    let all = hist_list(&store, "", "2000-01-01", None).await;
+    for id in [&a, &b, &c] {
+        assert!(hist_ids(&all).contains(id), "{all:?}");
+    }
+    let part = hist_list(&store, "notes/a", "2000-01-01", None).await;
+    assert!(part.commits.is_empty(), "{part:?}");
+    let part = hist_list(&store, "note", "2000-01-01", None).await;
+    assert!(part.commits.is_empty(), "{part:?}");
+}
+
+/// since and until both include their own second, and a date that no
+/// commit meets leaves the list empty.
+pub async fn history_filters_by_date<S: Storage>(store: S) {
+    let a = hist_write(&store, "notes/a.md", "date a").await;
+    let b = hist_write(&store, "notes/b.md", "date b").await;
+    let c = hist_write(&store, "notes/c.md", "date c").await;
+    let all = hist_list(&store, "notes", "2000-01-01", None).await;
+    assert_eq!(all.commits.len(), 3, "{all:?}");
+    let newest = all.commits[0].date.clone();
+    let oldest = all.commits[2].date.clone();
+    let ours = [a.clone(), b.clone(), c.clone()];
+    let none_of = |h: &History| ours.iter().all(|id| !hist_ids(h).contains(id));
+
+    let h = hist_list(&store, "notes", &newest, None).await;
+    assert!(hist_ids(&h).contains(&c), "since includes its own second");
+    let h = hist_list(&store, "notes", &hist_shift(&newest, 1), None).await;
+    assert!(none_of(&h), "since excludes the second before it: {h:?}");
+    let h = hist_list(&store, "notes", "2000-01-01", Some(&oldest)).await;
+    assert!(hist_ids(&h).contains(&a), "until includes its own second");
+    let h = hist_list(
+        &store,
+        "notes",
+        "2000-01-01",
+        Some(&hist_shift(&oldest, -1)),
+    )
+    .await;
+    assert!(none_of(&h), "until excludes the second after it: {h:?}");
+    let h = hist_list(&store, "notes", &oldest, Some(&newest)).await;
+    assert_eq!(hist_ids(&h), vec![c, b, a], "{h:?}");
+    let h = hist_list(&store, "notes", "2099-01-01", None).await;
+    assert!(h.commits.is_empty(), "{h:?}");
+    let h = hist_list(&store, "notes", "1970-01-01", Some("2000-01-01")).await;
+    assert!(h.commits.is_empty(), "{h:?}");
+    assert_eq!(h.since, "1970-01-01T00:00:00Z");
+    assert_eq!(h.until.as_deref(), Some("2000-01-01T23:59:59Z"));
+}
+
+/// A date that is not a date, and a range that ends before it starts, are
+/// refused.
+pub async fn history_refuses_bad_dates<S: Storage>(store: S) {
+    hist_write(&store, "notes/a.md", "dates").await;
+    let l = Limits::DEFAULT;
+    for since in ["", "yesterday", "2026-13-01", "2026-12-14 08:00:00"] {
+        hist_refused(
+            hist_with(&store, "notes", since, None, &l).await,
+            &Refusal::Since,
+        );
+    }
+    for until in ["", "tomorrow", "2026-02-30"] {
+        hist_refused(
+            hist_with(&store, "notes", "2026-01-01", Some(until), &l).await,
+            &Refusal::Until,
+        );
+    }
+    hist_refused(
+        hist_with(&store, "notes", "2026-12-14", Some("2026-12-13"), &l).await,
+        &Refusal::Range,
+    );
+    hist_refused(
+        hist_with(
+            &store,
+            "notes",
+            "2026-12-14T10:00:00Z",
+            Some("2026-12-14T09:59:59Z"),
+            &l,
+        )
+        .await,
+        &Refusal::Range,
+    );
+    let same = hist_with(&store, "notes", "2026-12-14", Some("2026-12-14"), &l).await;
+    assert!(same.is_ok(), "{same:?}");
+}
+
+/// A path outside the base, with a dot segment, a backslash or an empty
+/// segment, is refused before the storage is asked.
+pub async fn history_refuses_a_path_outside_the_base<S: Storage>(store: S) {
+    hist_write(&store, "notes/a.md", "paths").await;
+    let l = Limits::DEFAULT;
+    for path in [
+        "..",
+        "../x",
+        "/x",
+        "a\\b",
+        ".git",
+        ".kb",
+        "notes/../x",
+        "notes//a",
+        "notes/.hidden",
+        "a\nb",
+        "x\u{202e}y",
+    ] {
+        match hist_with(&store, path, "2000-01-01", None, &l).await {
+            Err(HistoryError::Refused(Refusal::Path(_))) => {}
+            other => panic!("{path:?}: expected a path refusal, got {other:?}"),
+        }
+    }
+}
+
+/// An answer holds at most `max_shown` commits, the newest, and says it is
+/// not complete.
+pub async fn history_shows_at_most_the_cap<S: Storage>(store: S) {
+    let _a = hist_write(&store, "notes/a.md", "cap a").await;
+    let b = hist_write(&store, "notes/b.md", "cap b").await;
+    let c = hist_write(&store, "notes/c.md", "cap c").await;
+    let l = Limits {
+        max_shown: 2,
+        ..Limits::DEFAULT
+    };
+    let h = hist_with(&store, "notes", "2000-01-01", None, &l)
+        .await
+        .expect("a listing");
+    assert_eq!(hist_ids(&h), vec![c.clone(), b.clone()], "{h:?}");
+    assert!(!h.complete, "{h:?}");
+    let l = Limits {
+        max_shown: 3,
+        ..Limits::DEFAULT
+    };
+    let h = hist_with(&store, "notes", "2000-01-01", None, &l)
+        .await
+        .expect("a listing");
+    assert_eq!(h.commits.len(), 3, "{h:?}");
+    assert!(h.complete, "{h:?}");
+}
+
+/// A range that holds `per_page * max_pages` commits or more is refused,
+/// one commit fewer is listed.
+pub async fn history_refuses_a_range_with_too_many_commits<S: Storage>(store: S) {
+    let l = Limits {
+        per_page: 2,
+        max_pages: 2,
+        max_shown: 50,
+    };
+    for name in ["a", "b", "c"] {
+        hist_write(&store, &format!("notes/{name}.md"), name).await;
+    }
+    let h = hist_with(&store, "notes", "2000-01-01", None, &l).await;
+    assert_eq!(h.expect("three commits fit").commits.len(), 3);
+    hist_write(&store, "notes/d.md", "d").await;
+    hist_refused(
+        hist_with(&store, "notes", "2000-01-01", None, &l).await,
+        &Refusal::TooMany,
+    );
+    let narrow = hist_with(&store, "notes/d.md", "2000-01-01", None, &l).await;
+    assert_eq!(narrow.expect("one file fits").commits.len(), 1);
+}
+
+/// A listing that needs several requests returns every commit, in order.
+pub async fn history_reads_every_page<S: Storage>(store: S) {
+    let mut written = Vec::new();
+    for n in 0..5 {
+        written.push(hist_write(&store, &format!("notes/n{n}.md"), &format!("page {n}")).await);
+    }
+    written.reverse();
+    let l = Limits {
+        per_page: 2,
+        max_pages: 3,
+        max_shown: 50,
+    };
+    let h = hist_with(&store, "notes", "2000-01-01", None, &l)
+        .await
+        .expect("five commits fit in three pages of two");
+    assert_eq!(hist_ids(&h), written, "{h:?}");
+}
+
+/// The answer never holds the text of a note, a diff, or the first line of
+/// a commit message.
+pub async fn history_never_returns_note_text_or_a_diff<S: Storage>(store: S) {
+    let secret = "SECRET-HISTORY-TEXT-71c";
+    let removed = "REMOVED-HISTORY-TEXT-93d";
+    let first = writes::write(
+        &store,
+        &hist_ctx("keep it short"),
+        write_req("notes/secret.md", &format!("# S\n\n{removed}\n"), None),
+    )
+    .await
+    .expect("write");
+    let sha = sha_at_head(&store, "notes/secret.md").await;
+    let second = writes::write(
+        &store,
+        &hist_ctx("change it"),
+        write_req("notes/secret.md", &format!("# S\n\n{secret}\n"), Some(&sha)),
+    )
+    .await
+    .expect("write");
+    let h = hist_list(&store, "notes", "2000-01-01", None).await;
+    assert_eq!(
+        hist_ids(&h),
+        vec![second.commit.clone(), first.commit.clone()],
+        "{h:?}"
+    );
+    let json = h.to_json();
+    assert_eq!(json["commits"][0]["sha"], second.commit.as_str());
+    let text = format!("{json}{h:?}");
+    for part in [
+        secret,
+        removed,
+        "kb write",
+        "notes/secret.md",
+        "+++",
+        "---",
+        "@@",
+    ] {
+        assert!(!text.contains(part), "{part}: {text}");
+    }
+}
+
+/// A commit shows its fields, and no others.
+pub async fn history_json_has_only_the_listed_fields<S: Storage>(store: S) {
+    let c = hist_write(&store, "notes/a.md", "fields").await;
+    let h = hist_list(&store, "notes", "2000-01-01", Some("2099-01-01")).await;
+    let v = h.to_json();
+    let mut top: Vec<&str> = v
+        .as_object()
+        .expect("object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    top.sort_unstable();
+    assert_eq!(
+        top,
+        [
+            "commit",
+            "commits",
+            "complete",
+            "omitted",
+            "omitted_unrecorded",
+            "path",
+            "since",
+            "until"
+        ]
+    );
+    assert_eq!(v["path"], "notes");
+    assert_eq!(v["since"], "2000-01-01T00:00:00Z");
+    assert_eq!(v["until"], "2099-01-01T23:59:59Z");
+    assert_eq!(v["complete"], true);
+    let item = v["commits"][0].as_object().expect("commit object");
+    let mut keys: Vec<&str> = item.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["client", "date", "reason", "sha"]);
+    assert_eq!(v["commits"][0]["sha"], c.as_str());
+    assert_eq!(v["commits"][0]["client"], HIST_CLIENT);
+}
+
+/// Another person's personal folder is answered like a path with no
+/// history, and wide areas never list a commit that touched it.
+pub async fn history_hides_another_persons_personal_folder<S: Storage>(store: S) {
+    let secret = hist_raw(
+        &store,
+        "users/other-user/personal/diary.md",
+        "kb write users/other-user/personal/diary.md",
+        "private reason 5d2",
+    )
+    .await;
+    let moved = hist_raw(
+        &store,
+        "archive/diary.md",
+        "kb move users/other-user/personal/old.md to archive/diary.md",
+        "private move 8e4",
+    )
+    .await;
+    let shared = hist_raw(
+        &store,
+        "users/other-user/profile.md",
+        "kb write users/other-user/profile.md",
+        "profile reason",
+    )
+    .await;
+    let mine = hist_raw(
+        &store,
+        "users/sample-user/personal/diary.md",
+        "kb write users/sample-user/personal/diary.md",
+        "my own reason",
+    )
+    .await;
+    let store = Probe::new(store);
+    let missing = hist_list(&store, "users/other-user/personal2", "2000-01-01", None).await;
+    assert_eq!(store.histories(), 1);
+    let strip = |h: &History| {
+        let mut v = h.to_json();
+        v["path"] = serde_json::Value::Null;
+        v
+    };
+    for path in [
+        "users/other-user/personal",
+        "users/other-user/personal/diary.md",
+        "users/other-user/personal/deeper/x.md",
+        "Users/Other-User/Personal",
+        "USERS/other-user/PERSONAL/diary.md",
+    ] {
+        let h = hist_list(&store, path, "2000-01-01", None).await;
+        assert!(h.commits.is_empty(), "{path}: {h:?}");
+        assert_eq!(strip(&h), strip(&missing), "{path}");
+        assert_eq!(
+            store.histories(),
+            1,
+            "{path}: the store was asked for commits"
+        );
+    }
+    for path in ["", "users", "users/other-user", "archive"] {
+        let h = hist_list(&store, path, "2000-01-01", None).await;
+        let text = format!("{h:?}{}", h.to_json());
+        assert!(!hist_ids(&h).contains(&secret), "{path}: {text}");
+        assert!(!hist_ids(&h).contains(&moved), "{path}: {text}");
+        assert!(!text.contains("private reason 5d2"), "{path}: {text}");
+        assert!(!text.contains("private move 8e4"), "{path}: {text}");
+    }
+    let wide = hist_list(&store, "users/other-user", "2000-01-01", None).await;
+    assert_eq!(hist_ids(&wide), vec![shared.clone()], "{wide:?}");
+    let all = hist_list(&store, "", "2000-01-01", None).await;
+    assert!(hist_ids(&all).contains(&shared), "{all:?}");
+    assert!(hist_ids(&all).contains(&mine), "{all:?}");
+    let own = hist_list(&store, "users/sample-user/personal", "2000-01-01", None).await;
+    assert_eq!(hist_ids(&own), vec![mine], "{own:?}");
+}
+
+/// Logs and proposals are left out of a wide listing and shown when the
+/// path is inside them.
+pub async fn history_leaves_out_logs_and_proposals_unless_asked<S: Storage>(store: S) {
+    let note = hist_raw(
+        &store,
+        "projects/alpha/overview.md",
+        "kb write projects/alpha/overview.md",
+        "note reason",
+    )
+    .await;
+    let log = hist_raw(
+        &store,
+        "logs/runs/2026-12.md",
+        "kb append logs/runs/2026-12.md",
+        "log reason",
+    )
+    .await;
+    let prop = hist_raw(
+        &store,
+        "users/sample-user/proposals/2026-12.md",
+        "kb append users/sample-user/proposals/2026-12.md",
+        "proposal reason",
+    )
+    .await;
+    let all = hist_list(&store, "", "2000-01-01", None).await;
+    assert!(hist_ids(&all).contains(&note), "{all:?}");
+    for hidden in [&log, &prop] {
+        assert!(!hist_ids(&all).contains(hidden), "{all:?}");
+    }
+    assert_eq!(all.omitted, 2, "{all:?}");
+    let text = all.to_json().to_string();
+    for part in ["log reason", "proposal reason"] {
+        assert!(!text.contains(part), "{part}: {text}");
+    }
+    let own = hist_list(&store, "users/sample-user", "2000-01-01", None).await;
+    assert!(own.commits.is_empty(), "{own:?}");
+    assert_eq!(own.omitted, 1, "{own:?}");
+    let projects = hist_list(&store, "projects", "2000-01-01", None).await;
+    assert_eq!(hist_ids(&projects), vec![note], "{projects:?}");
+    assert_eq!(projects.omitted, 0);
+    for (path, want) in [
+        ("logs", &log),
+        ("logs/runs", &log),
+        ("logs/runs/2026-12.md", &log),
+        ("users/sample-user/proposals", &prop),
+        ("users/sample-user/proposals/2026-12.md", &prop),
+    ] {
+        let h = hist_list(&store, path, "2000-01-01", None).await;
+        assert_eq!(hist_ids(&h), vec![want.clone()], "{path}: {h:?}");
+        assert_eq!(h.omitted, 0, "{path}");
+    }
+}
+
+/// A commit that was not made through this server has no recorded targets.
+/// Where another person's personal folder may lie, it is left out, so it
+/// cannot show a change to a private note. Elsewhere it is listed with no
+/// reason and no client.
+pub async fn history_omits_unrecorded_commits_where_other_personal_folders_lie<S: Storage>(
+    store: S,
+) {
+    let personal = hist_commit(
+        &store,
+        "users/other-user/personal/x.md",
+        "manual edit of a private note",
+    )
+    .await;
+    let shared = hist_commit(&store, "projects/p.md", "manual edit of a project note").await;
+    for path in ["", "users", "users/other-user"] {
+        let h = hist_list(&store, path, "2000-01-01", None).await;
+        assert!(!hist_ids(&h).contains(&personal), "{path}: {h:?}");
+        assert!(!hist_ids(&h).contains(&shared), "{path}: {h:?}");
+        assert!(h.omitted_unrecorded >= 1, "{path}: {h:?}");
+        let text = format!("{h:?}{}", h.to_json());
+        assert!(!text.contains("manual edit"), "{path}: {text}");
+    }
+    let p = hist_list(&store, "projects", "2000-01-01", None).await;
+    assert_eq!(hist_ids(&p), vec![shared.clone()], "{p:?}");
+    assert_eq!(p.commits[0].reason, None);
+    assert_eq!(p.commits[0].client, None);
+    assert_eq!(p.omitted_unrecorded, 0);
+    let f = hist_list(&store, "projects/p.md", "2000-01-01", None).await;
+    assert_eq!(hist_ids(&f), vec![shared], "{f:?}");
+}
+
+/// A commit made by hand can copy the first line of a recorded message for a
+/// harmless path while it also touched another person's personal folder. In
+/// a listing that is not wide, its reason and client are shown only when a
+/// path of its first line is the path asked for or is inside it.
+pub async fn history_shows_no_reason_when_the_subject_names_another_path<S: Storage>(store: S) {
+    let head = head(&store).await;
+    let message =
+        "kb write projects/p.md\n\nReason: forged reason 7c1\nClient: forged-client\nSession: s\n";
+    let both = store
+        .commit(
+            &head,
+            &[
+                put("users/other-user/profile.md", "# Profile\n"),
+                put("users/other-user/personal/x.md", "# Private\n"),
+            ],
+            message,
+        )
+        .await
+        .expect("commit");
+    let path = "users/other-user/profile.md";
+    let h = hist_list(&store, path, "2000-01-01", None).await;
+    assert_eq!(hist_ids(&h), vec![both.clone()], "{h:?}");
+    assert_eq!(h.commits[0].reason, None, "{h:?}");
+    assert_eq!(h.commits[0].client, None, "{h:?}");
+    let text = format!("{h:?}{}", h.to_json());
+    assert!(!text.contains("forged"), "{text}");
+    let named = hist_raw(
+        &store,
+        "projects/p.md",
+        "kb write projects/p.md",
+        "honest reason",
+    )
+    .await;
+    let h = hist_list(&store, "projects", "2000-01-01", None).await;
+    assert_eq!(hist_ids(&h), vec![named.clone()], "{h:?}");
+    assert!(hist_reason_is(&h.commits[0], "honest reason"), "{h:?}");
+    assert_eq!(h.commits[0].client.as_deref(), Some("raw-client"));
+    let f = hist_list(&store, "projects/p.md", "2000-01-01", None).await;
+    assert!(hist_reason_is(&f.commits[0], "honest reason"), "{f:?}");
+    let other = hist_raw(
+        &store,
+        "notes/a.md",
+        "kb write projects/q.md",
+        "reason of another path",
+    )
+    .await;
+    let h = hist_list(&store, "notes", "2000-01-01", None).await;
+    assert_eq!(hist_ids(&h), vec![other], "{h:?}");
+    assert_eq!(h.commits[0].reason, None, "{h:?}");
+    assert_eq!(h.commits[0].client, None, "{h:?}");
+}
+
+/// The listing starts at the commit given, so later commits are not in it.
+pub async fn history_reads_from_the_commit_given<S: Storage>(store: S) {
+    let a = hist_write(&store, "notes/a.md", "from a").await;
+    let b = hist_write(&store, "notes/b.md", "from b").await;
+    let _c = hist_write(&store, "notes/c.md", "from c").await;
+    let req = HistoryRequest {
+        path: "notes",
+        since: "2000-01-01",
+        until: None,
+    };
+    let h = history::history(&store, &hist_caller(), &b, &req, &Limits::DEFAULT)
+        .await
+        .expect("a listing");
+    assert_eq!(hist_ids(&h), vec![b, a], "{h:?}");
+}
+
+/// A commit that does not exist is not found, and the answer is the same
+/// for a private path.
+pub async fn history_of_an_unknown_commit_is_not_found<S: Storage>(store: S) {
+    hist_write(&store, "notes/a.md", "unknown").await;
+    let at = CommitId::new("0".repeat(40));
+    for path in ["notes", "", "users/other-user/personal"] {
+        let req = HistoryRequest {
+            path,
+            since: "2000-01-01",
+            until: None,
+        };
+        let got = history::history(&store, &hist_caller(), &at, &req, &Limits::DEFAULT).await;
+        assert_eq!(got, Err(HistoryError::CommitNotFound), "{path:?}");
+    }
 }

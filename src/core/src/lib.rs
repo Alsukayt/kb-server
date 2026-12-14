@@ -24,8 +24,10 @@ compile_error!(
 pub mod caller;
 pub mod commit;
 pub mod crypto;
+pub mod dates;
 pub mod encrypted;
 pub mod find;
+pub mod history;
 pub mod limits;
 pub(crate) mod markdown;
 pub mod path;
@@ -70,8 +72,8 @@ pub use rules::{AbsoluteRules, Rules};
 pub use search::{Backend, Embedder, SearchError, VectorIndex};
 pub use server::{Secret, ServerInfo};
 pub use storage::{
-    ArchiveLimits, ArchivedFile, BlobSha, Change, CommitId, Entry, EntryKind, FileAtCommit,
-    Storage, StorageError,
+    ArchiveLimits, ArchivedFile, BlobSha, Change, CommitId, CommitInfo, Entry, EntryKind,
+    FileAtCommit, HistoryQuery, Storage, StorageError,
 };
 pub use tools::{
     ArgProblem, ToolDefinition, ToolError, ToolFailure, dispatch, dispatch_with,

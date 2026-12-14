@@ -5,7 +5,7 @@
 //! [`tool_definitions`] for the caller's scope and passes every call to
 //! [`dispatch`], which returns a JSON result or a [`ToolFailure`].
 //!
-//! Scope: a read grant sees kb_status, kb_router, kb_read and kb_find only. When it
+//! Scope: a read grant sees kb_status, kb_router, kb_read, kb_find, kb_outline and kb_history only. When it
 //! calls a write tool by name, the answer is exactly the answer to a tool
 //! that does not exist, so it learns nothing about the write tools.
 //!
@@ -54,6 +54,7 @@
 use crate::caller::Caller;
 use crate::commit::CommitContext;
 use crate::find::{self, FindError, FindRefusal};
+use crate::history;
 use crate::markdown;
 use crate::path::{ReadPath, ReadRule};
 use crate::router;
@@ -237,6 +238,31 @@ pub const TOOLS: &[ToolSpec] = &[
         description: "Returns the headings of one file at one commit: for each section its heading line, level, size in bytes and first and last line, with the file's blob sha and the standing rules. Call it first for a large file, then read only the section you need with kb_read and section.",
         writes: false,
         fields: &[PATH, AT],
+    },
+    ToolSpec {
+        name: "kb_history",
+        description: "Lists the commits that changed one path between two dates, newest first, at most 50. Each shows its commit id, its date, and the reason and the client from its commit message (both null for a commit not made through this server). Answers \"what changed in project X this week\". The path is a file or a folder (an empty text is the whole base). since is required and until is optional, each YYYY-MM-DD (the whole day) or YYYY-MM-DDTHH:MM:SSZ in UTC. It never returns note text or a diff: read a note with kb_read. Another person's personal folder is answered as a path with no history. Commits to logs and proposals are left out unless the path is inside them. Refuses a range with 200 commits or more: narrow it with a later since, an earlier until, or a deeper path. complete is false when it stopped at the cap of 50.",
+        writes: false,
+        fields: &[
+            Field {
+                name: "path",
+                kind: Kind::Text,
+                required: true,
+                description: "A file or a folder, for example projects/alpha or users/<your folder>. An empty text is the whole base.",
+            },
+            Field {
+                name: "since",
+                kind: Kind::Text,
+                required: true,
+                description: "The start, YYYY-MM-DD (from the start of that day) or YYYY-MM-DDTHH:MM:SSZ in UTC.",
+            },
+            Field {
+                name: "until",
+                kind: Kind::Text,
+                required: false,
+                description: "The end, YYYY-MM-DD (to the end of that day) or YYYY-MM-DDTHH:MM:SSZ in UTC. Default: no end.",
+            },
+        ],
     },
     ToolSpec {
         name: "kb_append",
@@ -517,6 +543,8 @@ pub enum ToolError {
     Find(FindRefusal),
     /// kb_search refused or failed.
     Search(SearchError),
+    /// kb_history refused the listing.
+    History(history::Refusal),
 }
 
 impl fmt::Display for ToolError {
@@ -537,6 +565,7 @@ impl fmt::Display for ToolError {
             ToolError::Storage(e) => write!(f, "{e}"),
             ToolError::Find(r) => write!(f, "{r}"),
             ToolError::Search(e) => write!(f, "{e}"),
+            ToolError::History(r) => write!(f, "{r}"),
         }
     }
 }
@@ -779,6 +808,7 @@ async fn run<S: Storage, P: Storage, E: Embedder, V: VectorIndex>(
         "kb_find" => find_tool(store, server, caller, args).await,
         "kb_search" => search_tool(store, caller, args, search).await,
         "kb_outline" => outline(store, caller, args).await,
+        "kb_history" => history_tool(store, caller, args).await,
         "kb_append" => {
             refuse_protected(caller, args.text("path"))?;
             refuse_unreadable_org(store, caller).await?;
@@ -1188,6 +1218,36 @@ async fn search_tool<S: Storage, E: Embedder, V: VectorIndex>(
     let head = CommitId::new(answer.head.clone());
     let rules = Rules::read(store, &head, caller).await?;
     let mut v = answer.to_json();
+    with_rules(&mut v, &rules);
+    Ok(v)
+}
+
+/// kb_history: the commits of one path between two dates, from the head,
+/// and the rules at the head, named as `rules_commit`. See
+/// [`crate::history`].
+async fn history_tool<S: Storage>(
+    store: &S,
+    caller: &Caller,
+    args: &Args<'_>,
+) -> Result<Value, ToolError> {
+    let req = history::Request {
+        path: args.text("path"),
+        since: args.text("since"),
+        until: args.opt("until"),
+    };
+    let head = store.head().await?;
+    let found = history::history(store, caller, &head, &req, &history::Limits::DEFAULT).await;
+    let found = match found {
+        Ok(h) => h,
+        Err(history::HistoryError::Refused(r)) => return Err(ToolError::History(r)),
+        Err(history::HistoryError::CommitNotFound) => return Err(ToolError::CommitNotFound),
+        Err(history::HistoryError::Storage(e)) => return Err(e.into()),
+    };
+    let rules = Rules::read(store, &head, caller).await?;
+    let mut v = found.to_json();
+    if let Some(m) = v.as_object_mut() {
+        m.insert("rules_commit".to_owned(), json!(head.as_str()));
+    }
     with_rules(&mut v, &rules);
     Ok(v)
 }

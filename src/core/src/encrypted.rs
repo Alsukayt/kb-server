@@ -987,6 +987,16 @@ impl<S: Storage, C: Cipher> Storage for EncryptingStore<S, C> {
         self.inner.archive(at, keep, limits).await
     }
 
+    /// The inner store's commit listing. The messages were made at commit
+    /// time, with the reason of an encrypted change already withheld.
+    async fn history(
+        &self,
+        at: &CommitId,
+        query: &crate::storage::HistoryQuery<'_>,
+    ) -> Result<Vec<crate::storage::CommitInfo>, StorageError> {
+        self.inner.history(at, query).await
+    }
+
     fn encryption(&self) -> Option<EncryptionStatus> {
         Some(self.keys.status())
     }

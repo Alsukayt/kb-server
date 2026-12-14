@@ -293,7 +293,7 @@ fn is_archive_segment(s: &str) -> bool {
 
 /// True when the first segment of `path` is the logs folder, in any
 /// letter case.
-fn is_logs_top(path: &str) -> bool {
+pub(crate) fn is_logs_top(path: &str) -> bool {
     path.split('/')
         .next()
         .is_some_and(|top| top.eq_ignore_ascii_case(crate::path::LOGS_FOLDER))
