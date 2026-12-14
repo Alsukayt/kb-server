@@ -182,6 +182,7 @@ macro_rules! guard_suite {
             history_hides_another_persons_personal_folder,
             history_leaves_out_logs_and_proposals_unless_asked,
             history_omits_unrecorded_commits_where_other_personal_folders_lie,
+            history_shows_no_reason_when_the_subject_names_another_path,
             history_reads_from_the_commit_given,
             history_of_an_unknown_commit_is_not_found,
         );
@@ -3430,6 +3431,57 @@ pub async fn history_omits_unrecorded_commits_where_other_personal_folders_lie<S
     assert_eq!(p.omitted_unrecorded, 0);
     let f = hist_list(&store, "projects/p.md", "2000-01-01", None).await;
     assert_eq!(hist_ids(&f), vec![shared], "{f:?}");
+}
+
+/// A commit made by hand can copy the first line of a recorded message for a
+/// harmless path while it also touched another person's personal folder. In
+/// a listing that is not wide, its reason and client are shown only when a
+/// path of its first line is the path asked for or is inside it.
+pub async fn history_shows_no_reason_when_the_subject_names_another_path<S: Storage>(store: S) {
+    let head = head(&store).await;
+    let message = "kb write projects/p.md\n\nReason: forged reason 7c1\nClient: forged-client\nSession: s\n";
+    let both = store
+        .commit(
+            &head,
+            &[
+                put("users/other-user/profile.md", "# Profile\n"),
+                put("users/other-user/personal/x.md", "# Private\n"),
+            ],
+            message,
+        )
+        .await
+        .expect("commit");
+    let path = "users/other-user/profile.md";
+    let h = hist_list(&store, path, "2000-01-01", None).await;
+    assert_eq!(hist_ids(&h), vec![both.clone()], "{h:?}");
+    assert_eq!(h.commits[0].reason, None, "{h:?}");
+    assert_eq!(h.commits[0].client, None, "{h:?}");
+    let text = format!("{h:?}{}", h.to_json());
+    assert!(!text.contains("forged"), "{text}");
+    let named = hist_raw(
+        &store,
+        "projects/p.md",
+        "kb write projects/p.md",
+        "honest reason",
+    )
+    .await;
+    let h = hist_list(&store, "projects", "2000-01-01", None).await;
+    assert_eq!(hist_ids(&h), vec![named.clone()], "{h:?}");
+    assert!(hist_reason_is(&h.commits[0], "honest reason"), "{h:?}");
+    assert_eq!(h.commits[0].client.as_deref(), Some("raw-client"));
+    let f = hist_list(&store, "projects/p.md", "2000-01-01", None).await;
+    assert!(hist_reason_is(&f.commits[0], "honest reason"), "{f:?}");
+    let other = hist_raw(
+        &store,
+        "notes/a.md",
+        "kb write projects/q.md",
+        "reason of another path",
+    )
+    .await;
+    let h = hist_list(&store, "notes", "2000-01-01", None).await;
+    assert_eq!(hist_ids(&h), vec![other], "{h:?}");
+    assert_eq!(h.commits[0].reason, None, "{h:?}");
+    assert_eq!(h.commits[0].client, None, "{h:?}");
 }
 
 /// The listing starts at the commit given, so later commits are not in it.

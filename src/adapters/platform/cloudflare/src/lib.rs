@@ -46,6 +46,7 @@ pub mod revoke;
 pub mod routes;
 pub mod settings;
 pub mod signin;
+pub mod tool_list;
 
 #[cfg(test)]
 mod flow_tests;

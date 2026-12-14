@@ -414,3 +414,53 @@ fn history_through_the_tool_never_asks_for_another_persons_personal_folder() {
     assert!(text.contains("shared reason"), "{text}");
     assert!(commit_requests(&sim).len() <= 2, "{:?}", sim.calls());
 }
+
+/// A repository whose commit listing sends the `Link` header and whose pages
+/// hold at most `cap` commits, so a page may be short and not the last.
+fn linked(n: usize, cap: usize) -> Sim {
+    let sim = busy(n);
+    {
+        let mut s = sim.0.borrow_mut();
+        s.link = true;
+        s.page_cap = Some(cap);
+    }
+    sim
+}
+
+#[test]
+fn history_follows_the_next_link_past_a_short_page() {
+    let sim = linked(5, 2);
+    let q = HistoryQuery {
+        per_page: 3,
+        max_pages: 3,
+        ..query("n", None, None)
+    };
+    let got = list(&sim, &q).expect("five commits in three short pages");
+    assert_eq!(got.len(), 5, "{got:?}");
+    assert_eq!(pages(&sim), ["1", "2", "3"]);
+}
+
+#[test]
+fn history_with_a_next_link_after_the_last_page_it_may_read_is_refused() {
+    let sim = linked(5, 2);
+    let q = HistoryQuery {
+        per_page: 3,
+        max_pages: 2,
+        ..query("n", None, None)
+    };
+    assert_eq!(list(&sim, &q), Err(StorageError::OverBudget));
+    assert_eq!(pages(&sim), ["1", "2"], "never a third request");
+}
+
+#[test]
+fn history_stops_at_a_full_page_whose_link_has_no_next() {
+    let sim = linked(4, 100);
+    let q = HistoryQuery {
+        per_page: 2,
+        max_pages: 3,
+        ..query("n", None, None)
+    };
+    let got = list(&sim, &q).expect("four commits in two pages");
+    assert_eq!(got.len(), 4, "{got:?}");
+    assert_eq!(pages(&sim), ["1", "2"], "the link said page 2 was the last");
+}

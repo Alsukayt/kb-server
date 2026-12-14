@@ -183,6 +183,12 @@ pub struct State {
     pub send_length: bool,
     /// The bytes of download body read, through [`CappedBody`].
     pub download_read: usize,
+    /// Commit listings send a `Link` header with `rel="next"` while more
+    /// commits follow, as GitHub does. Off, they send no `Link` header.
+    pub link: bool,
+    /// A commit listing page holds at most this many commits, even when
+    /// `per_page` is larger: a short page that is not the last one.
+    pub page_cap: Option<usize>,
     hooks: Vec<Hook>,
     clock: u64,
     /// The Unix time the next commit gets, when a test set one. Each
@@ -473,6 +479,7 @@ impl State {
                 .unwrap_or(default)
         };
         let per_page = number("per_page", 30).clamp(1, 100);
+        let per_page = self.page_cap.map_or(per_page, |c| per_page.min(c.max(1)));
         let page = number("page", 1).max(1);
         let path = get("path").unwrap_or_default();
         let (since, until) = (get("since"), get("until"));
@@ -536,7 +543,13 @@ impl State {
                 v
             })
             .collect();
-        ok(200, &Value::Array(items))
+        let mut r = ok(200, &Value::Array(items));
+        if self.link && found.len() > page * per_page {
+            let next = api(&format!("commits?per_page={per_page}&page={}", page + 1));
+            r.headers
+                .push(("link".to_owned(), format!("<{next}>; rel=\"next\"")));
+        }
+        r
     }
 
     /// Applies the entries of a create tree request to `root`. A text
@@ -849,6 +862,8 @@ impl Sim {
             pax_all: false,
             send_length: false,
             download_read: 0,
+            link: false,
+            page_cap: None,
             hooks: Vec::new(),
             clock: 0,
             next_time: None,
