@@ -116,6 +116,13 @@ kb-core break_absolute_heading_form absolute_heading_forms_are_normalised
 kb-core break_absolute_setext absolute_section_ends_at_setext_heading
 kb-core break_success_rules success_carries_full_rules
 
+# The short rules block: every response but the router's carries only the
+# short absolute rules; the router carries them whole; a rule file with no
+# absolute rules section fails closed to its first section.
+kb-core break_short_rules_success short_rules_ride_on_writes_and_reads
+kb-core break_router_full_rules short_rules_leave_the_router_whole
+kb-core break_short_rules_fallback short_rules_fail_closed_without_the_section
+
 # kb_router: one commit, the caller's own area only.
 kb-core break_router_one_commit router_reads_everything_at_one_commit
 kb-core break_router_privacy router_shows_only_callers_own_area

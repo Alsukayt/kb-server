@@ -18,6 +18,15 @@ a notes repository. A release that does so ships a migration and says so here.
   the rest; `KB_SEARCH_REBUILD` rebuilds from git. New bindings `AI` and
   `VECTORIZE`: create the index first (docs/SETUP.md, step 8).
 
+### Changed
+
+- Only kb_router returns the standing rules whole. Every other tool, on
+  success as on error, returns only the short absolute rules under
+  `absolute_rules`: the Absolute rules section of each rule file, in the
+  owner's order. The success key `rules` is gone from those tools. A rule
+  file with no such section sends its first section instead. Put the rule
+  broken most often on the last line of the section.
+
 ## 0.2.0 (14 December 2026)
 
 Version 0.2, for notes bases that grow large. A server at 0.2 works on a base

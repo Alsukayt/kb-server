@@ -173,7 +173,7 @@ Every write commits with a check that the branch has not moved, so a change made
 
 Every commit message records which client wrote it, in which session, and why. Git history becomes the record of who changed what, without adding a frontmatter field.
 
-The standing rules ride on every response. On error responses the template sends only the short absolute rules: on the reference build, a long rules block attached to an error was once refused by the model as untrusted text.
+The standing rules ride on every response. kb_router sends them whole. Every other response, success or error, sends only the short absolute rules: the Absolute rules section of each rule file, in the owner's order, capped at 1000 bytes. On the reference build, a long rules block attached to an error was once refused by the model as untrusted text, and a long English block on every answer pulled the replies to an Arabic speaker into English. The block keeps the owner's order, so the rule broken most often belongs on the last line of the section. A rule file with text but no such section fails closed: its first section of level 2 stands in, or its body, never nothing.
 
 ## Security model
 

@@ -9,8 +9,10 @@
 //! calls a write tool by name, the answer is exactly the answer to a tool
 //! that does not exist, so it learns nothing about the write tools.
 //!
-//! Rules: every successful response carries the full standing rules. kb_router
-//! reads them at the same commit as the routers. kb_read reads them at the
+//! Rules: kb_router's response carries the full standing rules, read at the
+//! same commit as the routers. Every other response, success or error,
+//! carries only the short absolute rules, under `absolute_rules`; see the
+//! rules module. kb_read reads them at the
 //! head and names that commit as `rules_commit`, so a file read at an old
 //! commit never comes with old rules that miss a newer absolute rule; without
 //! `at` the file and the rules are read at the same head. A write reads them
@@ -171,7 +173,7 @@ pub const TOOLS: &[ToolSpec] = &[
     },
     ToolSpec {
         name: "kb_read",
-        description: "Returns one file at one commit, its blob sha and that commit, with the standing rules read at the head and the commit they were read at (rules_commit). For a large file, call kb_outline first, then read only the section you need with section. Files under archive/ are opened only when the user names them.",
+        description: "Returns one file at one commit, its blob sha and that commit, with the short absolute rules read at the head and the commit they were read at (rules_commit). For a large file, call kb_outline first, then read only the section you need with section. Files under archive/ are opened only when the user names them.",
         writes: false,
         fields: &[
             PATH,
@@ -186,7 +188,7 @@ pub const TOOLS: &[ToolSpec] = &[
     },
     ToolSpec {
         name: "kb_find",
-        description: "Searches one area for an exact text (letter case counts; no patterns) at one commit. Returns path, heading, line and a short snippet per hit, with the standing rules. complete is false when it stopped at a cap. Another person's personal folder, folders marked sensitive, dot folders and archive/ (unless the area is in archive/) are never searched. Read a hit with kb_read. On a large area it may refuse: then use the router, kb_outline and kb_read by section.",
+        description: "Searches one area for an exact text (letter case counts; no patterns) at one commit. Returns path, heading, line and a short snippet per hit, with the short absolute rules. complete is false when it stopped at a cap. Another person's personal folder, folders marked sensitive, dot folders and archive/ (unless the area is in archive/) are never searched. Read a hit with kb_read. On a large area it may refuse: then use the router, kb_outline and kb_read by section.",
         writes: false,
         fields: &[
             Field {
@@ -211,7 +213,7 @@ pub const TOOLS: &[ToolSpec] = &[
     },
     ToolSpec {
         name: "kb_search",
-        description: "Searches the whole base by meaning, not by exact words: a question in Arabic finds an English note and the reverse. Returns up to 10 sections, nearest first, each with path, heading, first and last line, a score and a short snippet, with the standing rules. It names the commit the index was built at and says whether the index is behind the head; then a recent change may be missing, so check with kb_read. Run logs and proposals are skipped unless asked. Read a hit with kb_read and section. When search is unavailable, use kb_find and kb_outline.",
+        description: "Searches the whole base by meaning, not by exact words: a question in Arabic finds an English note and the reverse. Returns up to 10 sections, nearest first, each with path, heading, first and last line, a score and a short snippet, with the short absolute rules. It names the commit the index was built at and says whether the index is behind the head; then a recent change may be missing, so check with kb_read. Run logs and proposals are skipped unless asked. Read a hit with kb_read and section. When search is unavailable, use kb_find and kb_outline.",
         writes: false,
         fields: &[
             Field {
@@ -834,7 +836,7 @@ async fn run<S: Storage, P: Storage, E: Embedder, V: VectorIndex>(
             if light {
                 v["areas"] = json!(router::area_names(caller));
             }
-            with_rules(&mut v, &r.rules);
+            with_full_rules(&mut v, &r.rules);
             Ok(v)
         }
         "kb_read" => read(store, caller, args).await,
@@ -984,13 +986,30 @@ async fn refuse_unreadable_org<S: Storage>(store: &S, caller: &Caller) -> Result
     }
 }
 
-/// Puts the full rules block into a success response.
+/// Puts the full rules block into kb_router's response.
+fn with_full_rules(v: &mut Value, rules: &Rules) {
+    if cfg!(feature = "break_success_rules") {
+        return;
+    }
+    let Some(m) = v.as_object_mut() else { return };
+    if cfg!(feature = "break_router_full_rules") {
+        m.insert("absolute_rules".to_owned(), rules.absolute().to_json());
+    } else {
+        m.insert("rules".to_owned(), rules.to_json());
+    }
+}
+
+/// Puts the short absolute rules into the success response of every tool
+/// but kb_router, the same block an error carries.
 fn with_rules(v: &mut Value, rules: &Rules) {
     if cfg!(feature = "break_success_rules") {
         return;
     }
-    if let Some(m) = v.as_object_mut() {
+    let Some(m) = v.as_object_mut() else { return };
+    if cfg!(feature = "break_short_rules_success") {
         m.insert("rules".to_owned(), rules.to_json());
+    } else {
+        m.insert("absolute_rules".to_owned(), rules.absolute().to_json());
     }
 }
 

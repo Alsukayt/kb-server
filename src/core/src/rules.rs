@@ -14,12 +14,18 @@
 //!
 //! The short absolute rules are the lines of every absolute rules section in
 //! the same files, in the same order, at most [`MAX_ABSOLUTE_BYTES`] in all.
+//! A rule file with text but no absolute rules section fails closed: its
+//! first section of level 2 stands in, or without one its body, so the
+//! short block is never empty while a rule file has text.
 //! Whole lines are kept in order until the next line would pass the cap;
 //! from then on every line is left out, the personal file's too, so a short
 //! personal line never takes the place of an organization line. The lines
-//! left out are counted. Error responses carry only these, never the full
-//! block: a long rules block on an error was once refused by the model as
-//! untrusted text.
+//! left out are counted. Every response but kb_router's carries only these,
+//! errors included, never the full block: a long rules block on an error was
+//! once refused by the model as untrusted text, and a long block on every
+//! answer drowned the reply in the language of the rules. The owner's order
+//! is kept, so the rule broken most often belongs on the last line of the
+//! section, read last before a reply.
 //!
 //! The accepted heading: an ATX heading of level 2 (exactly two `#`) whose
 //! words are `Absolute rules`, in any case, with any run of spaces or tabs
@@ -227,8 +233,48 @@ fn is_absolute_heading(h: &markdown::Heading) -> bool {
 }
 
 /// The lines of every absolute rules section of one file, outer blank
-/// lines removed, line ends trimmed.
+/// lines removed, line ends trimmed. A file with no such section fails
+/// closed to its first section instead; see [`first_section_lines`].
 fn absolute_lines(content: &str) -> Vec<&str> {
+    let out = section_lines(content, true);
+    if !out.is_empty() || cfg!(feature = "break_short_rules_fallback") {
+        return out;
+    }
+    first_section_lines(content)
+}
+
+/// The fallback of a rule file with no absolute rules section, so the
+/// short block is never empty while the file has text: the first section
+/// of level 2; without one, every line after the frontmatter and the first
+/// heading.
+fn first_section_lines(content: &str) -> Vec<&str> {
+    let first = section_lines(content, false);
+    if !first.is_empty() {
+        return first;
+    }
+    let lines: Vec<&str> = content.split('\n').map(str::trim_end).collect();
+    let mut start = 0;
+    if lines.first() == Some(&"---")
+        && let Some(end) = lines.iter().skip(1).position(|l| *l == "---")
+    {
+        start = end + 2;
+    }
+    if let Some(h) = markdown::headings(&lines).first() {
+        start = start.max(h.line + 1);
+    }
+    let mut body: &[&str] = lines.get(start..).unwrap_or(&[]);
+    while body.first().is_some_and(|l| l.trim().is_empty()) {
+        body = &body[1..];
+    }
+    while body.last().is_some_and(|l| l.trim().is_empty()) {
+        body = &body[..body.len() - 1];
+    }
+    body.to_vec()
+}
+
+/// The lines of the sections of one file: with `absolute`, every absolute
+/// rules section; without, the first section of level 2 only.
+fn section_lines(content: &str, absolute: bool) -> Vec<&str> {
     let lines: Vec<&str> = content.split('\n').map(str::trim_end).collect();
     let headings = markdown::headings(&lines);
     let setext = if cfg!(feature = "break_absolute_setext") {
@@ -238,7 +284,10 @@ fn absolute_lines(content: &str) -> Vec<&str> {
     };
     let mut out = Vec::new();
     for (i, h) in headings.iter().enumerate() {
-        if !is_absolute_heading(h) {
+        if absolute && !is_absolute_heading(h) {
+            continue;
+        }
+        if !absolute && h.level != 2 {
             continue;
         }
         let atx_end = headings[i + 1..]
@@ -261,6 +310,9 @@ fn absolute_lines(content: &str) -> Vec<&str> {
             out.push("");
         }
         out.extend_from_slice(section);
+        if !absolute {
+            break;
+        }
     }
     out
 }

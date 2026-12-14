@@ -48,9 +48,11 @@ what it is, so no tags are needed.
 
 ## Rules
 
-The person's preferences note carries an Absolute rules section. The server
-repeats those short rules on every error, and the whole file on every
-success.
+The person's preferences note carries an Absolute rules section. kb_router
+returns the whole file. Every other answer, success or error, carries only
+that section, in the owner's order. Put the rule broken most often on its
+last line, because it is read last before a reply. A rule file with no such
+section sends its first section instead, never nothing.
 
 ## Checks
 

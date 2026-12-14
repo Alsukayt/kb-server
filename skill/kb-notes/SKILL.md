@@ -6,8 +6,13 @@ description: How to read and write a notes base served by kb-server. Use wheneve
 # Working with the notes base
 
 The notes are markdown files in a git repository. Tools named kb_* read and
-write them. Each answer carries the standing rules of the owner. Follow
-them. Every file path is relative to the root of the notes.
+write them. kb_router returns the owner's standing rules whole. Every other
+answer carries only the short absolute rules, the Absolute rules section of
+each rule file, in the owner's order. Follow them. Every file path is
+relative to the root of the notes.
+
+When you help the owner write that section, keep it short and put the rule
+broken most often on its last line: it is read last before a reply.
 
 ## Read
 
