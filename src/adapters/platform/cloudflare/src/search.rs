@@ -193,6 +193,16 @@ mod tests {
             classify("VECTOR_QUERY_ERROR: quota exceeded"),
             SearchError::Exhausted
         );
+        for broad in [
+            "VECTOR_QUERY_ERROR: topK exceeds the limit of 50",
+            "request body exceeded the size limit",
+        ] {
+            assert_eq!(
+                classify(broad),
+                SearchError::Failed("the search provider failed"),
+                "{broad}"
+            );
+        }
         let other = classify("network connection lost with some note text");
         assert_eq!(other, SearchError::Failed("the search provider failed"));
         assert!(!other.to_string().contains("note text"));

@@ -1150,6 +1150,8 @@ pub mod fake {
         pub state: RefCell<Option<String>>,
         /// When set, every query fails as exhausted.
         pub exhausted: Cell<bool>,
+        /// When set, every save of the state fails.
+        pub fail_save: Cell<bool>,
     }
 
     impl VectorIndex for MemoryIndex {
@@ -1189,6 +1191,9 @@ pub mod fake {
             Ok(self.state.borrow().clone())
         }
         async fn save_state(&self, state: &str) -> Result<(), SearchError> {
+            if self.fail_save.get() {
+                return Err(SearchError::Failed("the fake state store failed"));
+            }
             *self.state.borrow_mut() = Some(state.to_owned());
             Ok(())
         }

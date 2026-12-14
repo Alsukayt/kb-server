@@ -74,7 +74,8 @@ pub use storage::{
     Storage, StorageError,
 };
 pub use tools::{
-    ArgProblem, ToolDefinition, ToolError, ToolFailure, dispatch, dispatch_with, tool_definitions,
+    ArgProblem, ToolDefinition, ToolError, ToolFailure, dispatch, dispatch_with,
+    dispatch_with_plain, tool_definitions,
 };
 pub use writes::{
     AppendRequest, CrIn, EditRequest, MoveRequest, WriteError, WriteOutcome, WriteRequest, append,

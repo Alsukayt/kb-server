@@ -42,6 +42,7 @@ macro_rules! search_guard_suite {
             search_drops_removed_notes,
             search_caps_its_answer,
             search_finds_the_nearest_section,
+            search_drops_a_hit_whose_folder_was_marked_at_head,
         );
     };
 }
@@ -487,4 +488,23 @@ pub async fn search_finds_the_nearest_section<S: Storage>(s: S) {
     assert_eq!(h.heading, "## Risks");
     assert_eq!((h.first_line, h.last_line), (7, 9));
     assert_eq!(h.snippet, "flooding of the warehouse basement");
+}
+
+/// A note embedded while plain, whose folder is marked sensitive at the
+/// head outside a server write, is no longer returned, and its old text is
+/// never shown, even before the next sync.
+pub async fn search_drops_a_hit_whose_folder_was_marked_at_head<S: Storage>(s: S) {
+    seed(&s, &[("later/deep/a.md", "# A\n\nsandpiper estuary\n")]).await;
+    let (e, i) = backend();
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
+    sync_all(&s, &b).await;
+    seed(&s, &[("later/.sensitive", "")]).await;
+    let a = search::search(&s, &b, &reader(), "sandpiper estuary", Include::default())
+        .await
+        .expect("search");
+    assert!(paths(&a).is_empty(), "{:?}", paths(&a));
+    assert!(!a.to_json().to_string().contains("sandpiper"));
 }

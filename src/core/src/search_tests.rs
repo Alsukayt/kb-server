@@ -413,3 +413,315 @@ fn a_failed_reembed_never_fails_the_write() {
     assert_eq!(v["commit"], json!(head.as_str()));
     let _ = CommitId::new(head.as_str());
 }
+
+// Review findings of slice A.
+
+fn commit_files(s: &MemoryStore, files: &[(&str, &str)]) -> CommitId {
+    block_on(async {
+        let h = s.head().await.expect("head");
+        let c: Vec<Change> = files
+            .iter()
+            .map(|(p, c)| Change::Put {
+                path: (*p).to_owned(),
+                content: (*c).to_owned(),
+            })
+            .collect();
+        s.commit(&h, &c, "change").await.expect("commit")
+    })
+}
+
+fn hit_paths(a: &search::Answer) -> Vec<String> {
+    a.hits.iter().map(|h| h.path.clone()).collect()
+}
+
+fn find(s: &MemoryStore, b: &Backend<'_, FakeEmbedder, MemoryIndex>, q: &str) -> search::Answer {
+    block_on(search::search(
+        s,
+        b,
+        &caller(Scope::Read),
+        q,
+        Include::default(),
+    ))
+    .expect("search")
+}
+
+#[test]
+fn search_drops_a_hit_sealed_at_the_head() {
+    let s = seeded(&[("notes/a.md", "# A\n\nsandpiper estuary\n")]);
+    let (e, i) = (FakeEmbedder::default(), MemoryIndex::default());
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
+    block_on(search::sync(&s, &b, 100)).expect("sync");
+    let sealed = format!("{}v1 something\n", crate::seal::SEALED_MAGIC);
+    commit_files(&s, &[("notes/a.md", &sealed)]);
+    let a = find(&s, &b, "sandpiper estuary");
+    assert!(hit_paths(&a).is_empty(), "{:?}", hit_paths(&a));
+    assert!(!a.to_json().to_string().contains("sandpiper"));
+}
+
+#[test]
+fn search_drops_a_hit_gone_at_the_head() {
+    let s = seeded(&[("notes/a.md", "# A\n\nsandpiper estuary\n")]);
+    let (e, i) = (FakeEmbedder::default(), MemoryIndex::default());
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
+    block_on(search::sync(&s, &b, 100)).expect("sync");
+    block_on(async {
+        let h = s.head().await.expect("head");
+        let d = Change::Delete {
+            path: "notes/a.md".to_owned(),
+        };
+        s.commit(&h, &[d], "delete").await.expect("delete");
+    });
+    let a = find(&s, &b, "sandpiper estuary");
+    assert!(hit_paths(&a).is_empty(), "{:?}", hit_paths(&a));
+}
+
+#[test]
+fn search_reads_the_snippet_at_the_head() {
+    let s = seeded(&[("notes/a.md", "# A\n\nsandpiper estuary\n")]);
+    let (e, i) = (FakeEmbedder::default(), MemoryIndex::default());
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
+    block_on(search::sync(&s, &b, 100)).expect("sync");
+    let head = commit_files(&s, &[("notes/a.md", "# A\n\nsandpiper heron\n")]);
+    let a = find(&s, &b, "sandpiper estuary");
+    assert_eq!(hit_paths(&a), vec!["notes/a.md".to_owned()]);
+    assert!(a.hits[0].snippet.contains("heron"), "{}", a.hits[0].snippet);
+    assert_eq!(a.hits[0].commit, head.as_str());
+}
+
+/// Every vector id the state knows, and every id in the index, agree.
+fn orphans(i: &MemoryIndex) -> Vec<String> {
+    let state = IndexState::from_text(i.state.borrow().as_deref().expect("state")).expect("read");
+    let known: std::collections::BTreeSet<String> = state
+        .files
+        .iter()
+        .flat_map(|(p, e)| (0..e.sections).map(move |n| vector_id(p, n)))
+        .collect();
+    i.vectors
+        .borrow()
+        .keys()
+        .filter(|k| !known.contains(*k))
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn a_partial_apply_then_a_rebuild_leaves_no_orphan() {
+    let s = seeded(&[("notes/a.md", "# A\n\none\n")]);
+    let (e, i) = (FakeEmbedder::default(), MemoryIndex::default());
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
+    block_on(search::sync(&s, &b, 100)).expect("sync");
+    let at = commit_files(
+        &s,
+        &[("notes/a.md", "# A\n\none\n\n## B\n\ntwo\n\n## C\n\nthree\n")],
+    );
+    i.fail_save.set(true);
+    let _ = block_on(search::reindex(&s, &b, &at, &["notes/a.md"]));
+    i.fail_save.set(false);
+    let at = commit_files(&s, &[("notes/a.md", "# A\n\none\n")]);
+    block_on(search::rebuild(&s, &b, &at, "r1", 100)).expect("rebuild");
+    block_on(search::sync(&s, &b, 100)).expect("sync");
+    assert!(orphans(&i).is_empty(), "{:?}", orphans(&i));
+}
+
+#[test]
+fn a_rebuild_sweeps_ids_a_lost_state_forgot() {
+    let s = seeded(&[("notes/a.md", "# A\n\none\n\n## B\n\ntwo\n\n## C\n\nthree\n")]);
+    let (e, i) = (FakeEmbedder::default(), MemoryIndex::default());
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
+    block_on(search::sync(&s, &b, 100)).expect("sync");
+    *i.state.borrow_mut() = None;
+    let at = commit_files(&s, &[("notes/a.md", "# A\n\none\n")]);
+    block_on(search::rebuild(&s, &b, &at, "r1", 100)).expect("rebuild");
+    block_on(search::sync(&s, &b, 100)).expect("sync");
+    assert!(orphans(&i).is_empty(), "{:?}", orphans(&i));
+}
+
+#[test]
+fn a_reindex_during_a_sync_pass_is_not_overwritten() {
+    let s = seeded(&[
+        ("notes/a.md", "# A\n\none\n"),
+        ("notes/b.md", "# B\n\ntwo\n"),
+        ("notes/c.md", "# C\n\nthree\n"),
+        ("notes/z.md", "# Z\n\nold words\n"),
+    ]);
+    let (e, i) = (FakeEmbedder::default(), MemoryIndex::default());
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
+    let r = block_on(search::sync(&s, &b, 8)).expect("sync");
+    assert!(!r.done, "{r:?}");
+    let at = commit_files(
+        &s,
+        &[
+            ("notes/z.md", "# Z\n\nnew words\n"),
+            ("notes/n.md", "# N\n\nfresh\n"),
+        ],
+    );
+    block_on(search::reindex(&s, &b, &at, &["notes/z.md", "notes/n.md"])).expect("reindex");
+    let r = block_on(search::sync(&s, &b, 100)).expect("sync");
+    assert!(r.done, "{r:?}");
+    let state = IndexState::from_text(i.state.borrow().as_deref().expect("state")).expect("read");
+    assert_eq!(state.files["notes/z.md"].commit, at.as_str());
+    assert!(
+        state.files.contains_key("notes/n.md"),
+        "{:?}",
+        state.files.keys()
+    );
+    let v = i.vectors.borrow();
+    let m = Meta::from_json(&v[&vector_id("notes/z.md", 0)].metadata).expect("meta");
+    assert_eq!(m.commit, at.as_str());
+}
+
+/// A store that records the paths read through it.
+struct Spy<'a> {
+    inner: &'a MemoryStore,
+    reads: std::cell::RefCell<Vec<String>>,
+}
+
+impl Storage for Spy<'_> {
+    async fn head(&self) -> Result<CommitId, crate::storage::StorageError> {
+        self.inner.head().await
+    }
+    async fn read(
+        &self,
+        at: &CommitId,
+        path: &str,
+    ) -> Result<Option<crate::storage::FileAtCommit>, crate::storage::StorageError> {
+        self.reads.borrow_mut().push(path.to_owned());
+        self.inner.read(at, path).await
+    }
+    async fn list(
+        &self,
+        at: &CommitId,
+        folder: &str,
+    ) -> Result<Vec<crate::storage::Entry>, crate::storage::StorageError> {
+        self.inner.list(at, folder).await
+    }
+    async fn commit(
+        &self,
+        parent: &CommitId,
+        changes: &[Change],
+        message: &str,
+    ) -> Result<CommitId, crate::storage::StorageError> {
+        self.inner.commit(parent, changes, message).await
+    }
+}
+
+#[test]
+fn a_write_reembeds_through_the_plain_store() {
+    let s = seeded(&[("notes/a.md", "# A\n\none\n")]);
+    let (e, i) = (FakeEmbedder::default(), MemoryIndex::default());
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
+    block_on(search::sync(&s, &b, 100)).expect("sync");
+    let plain = Spy {
+        inner: &s,
+        reads: std::cell::RefCell::new(Vec::new()),
+    };
+    let v = block_on(crate::tools::dispatch_with_plain(
+        &s,
+        &plain,
+        &info(),
+        &caller(Scope::Write),
+        "kb_write",
+        &json!({"path": "notes/new.md", "content": "# New\n\nplover\n", "reason": "test"}),
+        Some(&b),
+    ))
+    .expect("write");
+    assert_eq!(v["index"], json!("updated"));
+    assert!(
+        plain.reads.borrow().iter().any(|p| p == "notes/new.md"),
+        "{:?}",
+        plain.reads.borrow()
+    );
+}
+
+#[test]
+fn a_move_out_of_budget_leaves_no_vector_for_the_old_path() {
+    let s = seeded(&[("notes/a.md", "# A\n\ngodwit\n")]);
+    let (e, i) = (FakeEmbedder::default(), MemoryIndex::default());
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
+    block_on(search::sync(&s, &b, 100)).expect("sync");
+    e.exhausted.set(true);
+    let v = block_on(dispatch_with(
+        &s,
+        &info(),
+        &caller(Scope::Write),
+        "kb_move",
+        &json!({"from": "notes/a.md", "to": "notes/b.md", "reason": "test"}),
+        Some(&b),
+    ))
+    .expect("move");
+    assert!(
+        v["index"].as_str().unwrap_or("").starts_with("not updated"),
+        "{v}"
+    );
+    assert!(
+        !paths(&i).contains(&"notes/a.md".to_owned()),
+        "{:?}",
+        paths(&i)
+    );
+}
+
+fn vector(id: &str, metadata: Value) -> search::Vector {
+    search::Vector {
+        id: id.to_owned(),
+        values: vec![1.0; 4],
+        metadata,
+    }
+}
+
+#[test]
+fn the_fake_index_holds_the_vectorize_limits() {
+    let i = MemoryIndex::default();
+    block_on(async {
+        use crate::search::VectorIndex;
+        assert!(i.query(&[1.0; 4], 50).await.is_ok());
+        assert!(i.query(&[1.0; 4], 51).await.is_err(), "topK past 50");
+        assert!(
+            i.upsert(&[vector(&"x".repeat(64), json!({}))])
+                .await
+                .is_ok()
+        );
+        assert!(
+            i.upsert(&[vector(&"x".repeat(65), json!({}))])
+                .await
+                .is_err(),
+            "id past 64 bytes"
+        );
+        let big = json!({"path": "y".repeat(10 * 1024)});
+        assert!(
+            i.upsert(&[vector("big", big)]).await.is_err(),
+            "metadata past 10 KiB"
+        );
+        let many: Vec<search::Vector> = (0..=search::UPSERT_BATCH)
+            .map(|n| vector(&format!("v{n}"), json!({})))
+            .collect();
+        assert!(i.upsert(&many).await.is_err(), "upsert batch");
+        let ids: Vec<String> = (0..=search::UPSERT_BATCH)
+            .map(|n| format!("v{n}"))
+            .collect();
+        assert!(i.delete(&ids).await.is_err(), "delete batch");
+    });
+}

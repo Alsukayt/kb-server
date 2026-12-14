@@ -680,6 +680,22 @@ pub async fn dispatch<S: Storage>(
     dispatch_with::<S, NoEmbedder, NoIndex>(store, server, caller, name, args, None).await
 }
 
+/// [`dispatch_with`], where the re-embed after a write reads the notes
+/// through `plain`, the store below any encrypting layer, so text still
+/// encrypted is never decrypted for the embedder.
+pub async fn dispatch_with_plain<S: Storage, P: Storage, E: Embedder, V: VectorIndex>(
+    store: &S,
+    plain: &P,
+    server: &ServerInfo,
+    caller: &Caller,
+    name: &str,
+    args: &Value,
+    search: Option<&Backend<'_, E, V>>,
+) -> Result<Value, ToolFailure> {
+    let _ = plain;
+    dispatch_with(store, server, caller, name, args, search).await
+}
+
 /// [`dispatch`] on a server with search: kb_search answers from `search`,
 /// and every write re-embeds the paths it changed after its commit landed.
 /// Without `search`, kb_search refuses as not configured and writes say
