@@ -46,6 +46,20 @@ mod guard_suite_in_folder {
     kb_core::guard_suite!(|test: &str| (seeded(), format!("guard-suite/run-0001/{test}")));
 }
 
+/// The search guard suite on the simulated repository, in a folder of a
+/// repository that already holds other notes.
+mod search_guard_suite {
+    kb_core::search_guard_suite!(|test: &str| (
+        super::guard_suite_in_folder_store(),
+        format!("search-suite/{test}")
+    ));
+}
+
+fn guard_suite_in_folder_store() -> GitHubStore<Sim> {
+    let sim = Sim::with_files(&[("README.md", "# Notes\n"), ("notes/a.md", "# A note\n")]);
+    store(&sim)
+}
+
 // Adapter tests.
 
 const NOTE: &str = "distinctive note text 3a9f\n";

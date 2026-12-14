@@ -231,6 +231,19 @@ break_move_router_only = ["guard-removal"]
 # Version 0.2 slice G: log limits and kb_find on logs.
 break_log_limit = ["guard-removal"]
 break_find_logs = ["guard-removal"]
+# Version 0.3 slice A: kb_search.
+break_search_sensitive = ["guard-removal"]
+break_search_reindex_sensitive = ["guard-removal"]
+break_search_sealed = ["guard-removal"]
+break_search_metadata = ["guard-removal"]
+break_search_logs = ["guard-removal"]
+break_search_proposals = ["guard-removal"]
+break_search_archive = ["guard-removal"]
+break_search_privacy = ["guard-removal"]
+break_search_behind = ["guard-removal"]
+break_search_exhausted = ["guard-removal"]
+break_search_removed = ["guard-removal"]
+break_search_cap = ["guard-removal"]
 
 [dependencies]
 # Git blob sha1, so blob shas match what git and GitHub report. No

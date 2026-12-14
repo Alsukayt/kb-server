@@ -32,6 +32,7 @@ pub mod path;
 pub mod router;
 pub mod rules;
 pub mod seal;
+pub mod search;
 pub mod server;
 pub mod storage;
 pub mod tools;
@@ -44,12 +45,17 @@ mod tools_tests;
 mod find_tests;
 
 #[cfg(test)]
+mod search_tests;
+
+#[cfg(test)]
 mod encrypted_tests;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod guard_suite;
 #[cfg(any(test, feature = "test-support"))]
 pub mod memory;
+#[cfg(any(test, feature = "test-support"))]
+pub mod search_suite;
 
 pub use caller::{Caller, CallerRefused, Scope};
 pub use commit::{CommitContext, ContextField};
@@ -66,7 +72,10 @@ pub use storage::{
     ArchiveLimits, ArchivedFile, BlobSha, Change, CommitId, Entry, EntryKind, FileAtCommit,
     Storage, StorageError,
 };
-pub use tools::{ArgProblem, ToolDefinition, ToolError, ToolFailure, dispatch, tool_definitions};
+pub use search::{Backend, Embedder, SearchError, VectorIndex};
+pub use tools::{
+    ArgProblem, ToolDefinition, ToolError, ToolFailure, dispatch, dispatch_with, tool_definitions,
+};
 pub use writes::{
     AppendRequest, CrIn, EditRequest, MoveRequest, WriteError, WriteOutcome, WriteRequest, append,
     edit, move_note, write,
@@ -85,7 +94,7 @@ mod memory_guard_suite_in_folder {
     use crate::memory::MemoryStore;
     use crate::storage::{Change, Storage};
 
-    fn store() -> MemoryStore {
+    pub(crate) fn store() -> MemoryStore {
         let s = MemoryStore::new();
         crate::guard_suite::block_on(async {
             let h = s.head().await.expect("head");
@@ -257,6 +266,21 @@ mod consistency {
         assert!(defined.len() > 40, "{}", defined.len());
         assert_eq!(defined, listed);
     }
+}
+
+/// The search guard suite on the in memory store, at its root.
+#[cfg(test)]
+mod memory_search_suite {
+    crate::search_guard_suite!(|_test: &str| (crate::memory::MemoryStore::new(), String::new()));
+}
+
+/// The search guard suite in a folder of a store that holds other notes.
+#[cfg(test)]
+mod memory_search_suite_in_folder {
+    crate::search_guard_suite!(|test: &str| (
+        super::memory_guard_suite_in_folder::store(),
+        format!("search-runs/{test}")
+    ));
 }
 
 /// The link guard on the in memory store.

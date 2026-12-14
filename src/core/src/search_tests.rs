@@ -1,0 +1,354 @@
+//! Tests of kb_search in the core, on the in memory store, embedder and
+//! index. The guards that every adapter must hold are in
+//! [`crate::search_suite`].
+
+use crate::caller::{Caller, Scope};
+use crate::find::FindPlan;
+use crate::guard_suite::block_on;
+use crate::memory::MemoryStore;
+use crate::search::fake::{FakeEmbedder, MemoryIndex};
+use crate::search::{
+    self, Backend, IndexState, Include, MAX_EMBED_BYTES, Meta, SearchError, sections, vector_id,
+};
+use crate::server::ServerInfo;
+use crate::storage::{Change, CommitId, Storage};
+use crate::tools::{dispatch, dispatch_with, tool_definitions};
+use serde_json::{Value, json};
+
+const ME: &str = "sample-user";
+
+fn caller(scope: Scope) -> Caller {
+    Caller::new(ME, scope, "test-client", "test-session-0001").expect("caller")
+}
+
+fn info() -> ServerInfo {
+    ServerInfo {
+        build: "test".to_owned(),
+        credential: None,
+        find_plan: FindPlan::Free,
+    }
+}
+
+fn seeded(files: &[(&str, &str)]) -> MemoryStore {
+    let s = MemoryStore::new();
+    block_on(async {
+        let h = s.head().await.expect("head");
+        let c: Vec<Change> = files
+            .iter()
+            .map(|(p, c)| Change::Put {
+                path: (*p).to_owned(),
+                content: (*c).to_owned(),
+            })
+            .collect();
+        s.commit(&h, &c, "seed").await.expect("seed");
+    });
+    s
+}
+
+fn paths(i: &MemoryIndex) -> Vec<String> {
+    let mut v: Vec<String> = i
+        .vectors
+        .borrow()
+        .values()
+        .filter_map(|v| Meta::from_json(&v.metadata).map(|m| m.path))
+        .collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+#[test]
+fn sections_run_to_the_next_heading_of_the_same_or_higher_level() {
+    let s = sections(
+        "a.md",
+        "intro line\n# Title\n\n## One\n\nx\n\n### Sub\n\ny\n\n## Two\n\nz\n",
+    );
+    let got: Vec<(&str, usize, usize)> = s
+        .iter()
+        .map(|x| (x.heading.as_str(), x.first_line, x.last_line))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            ("", 1, 1),
+            ("# Title", 2, 14),
+            ("## One", 4, 11),
+            ("### Sub", 8, 11),
+            ("## Two", 12, 14),
+        ]
+    );
+    assert!(s[3].text.contains('y') && !s[3].text.contains('z'));
+}
+
+#[test]
+fn sections_ignore_headings_in_code_and_cut_long_text() {
+    let long = "w ".repeat(MAX_EMBED_BYTES);
+    let s = sections("a.md", &format!("# T\n\n```\n# not a heading\n```\n\n{long}\n"));
+    assert_eq!(s.len(), 1);
+    assert!(s[0].text.len() <= MAX_EMBED_BYTES);
+}
+
+#[test]
+fn vector_ids_fit_vectorize_and_differ() {
+    let a = vector_id("projects/a-very-long-folder-name/with/many/levels/note.md", 1234);
+    assert!(a.len() <= 64, "{a}");
+    assert_ne!(vector_id("a.md", 0), vector_id("a.md", 1));
+    assert_ne!(vector_id("a.md", 0), vector_id("b.md", 0));
+}
+
+#[test]
+fn state_round_trips_and_holds_no_text() {
+    let s = seeded(&[("notes/a.md", "# A\n\nsecret-ish text heron\n")]);
+    let (e, i) = (FakeEmbedder::default(), MemoryIndex::default());
+    let b = Backend { embedder: &e, index: &i };
+    block_on(search::sync(&s, &b, 100)).expect("sync");
+    let text = i.state.borrow().clone().expect("state");
+    assert!(!text.contains("heron"), "{text}");
+    let st = IndexState::from_text(&text).expect("parse");
+    assert_eq!(st.to_text(), text);
+    assert!(st.files.contains_key("notes/a.md"));
+}
+
+#[test]
+fn text_still_encrypted_is_never_embedded() {
+    let sealed = format!("{}v1 something\n", crate::seal::SEALED_MAGIC);
+    let s = seeded(&[("notes/a.md", "# A\n\nopen\n"), ("notes/s.md", &sealed)]);
+    let (e, i) = (FakeEmbedder::default(), MemoryIndex::default());
+    let b = Backend { embedder: &e, index: &i };
+    block_on(search::sync(&s, &b, 100)).expect("sync");
+    assert!(!e.seen.borrow().iter().any(|t| t.contains("kb-sealed")));
+    assert_eq!(paths(&i), vec!["notes/a.md".to_owned()]);
+}
+
+#[test]
+fn an_encrypted_folder_is_never_embedded() {
+    let s = crate::memory_guard_suite_encrypted::store(
+        &[("notes/a.md", "# A\n\nopen\n"), ("secret/.sensitive", "")],
+        "secret",
+    );
+    let ctx = crate::guard_suite::context();
+    block_on(async {
+        let req = crate::writes::WriteRequest {
+            path: "secret/x.md",
+            content: "# X\n\nlapwing encrypted words\n",
+            expect_sha: None,
+            allow_shrink: false,
+        };
+        crate::writes::write(&s, &ctx, req).await.expect("write");
+    });
+    let (e, i) = (FakeEmbedder::default(), MemoryIndex::default());
+    let b = Backend { embedder: &e, index: &i };
+    block_on(search::sync(&s, &b, 100)).expect("sync");
+    assert!(!e.seen.borrow().iter().any(|t| t.contains("lapwing")));
+    assert_eq!(paths(&i), vec!["notes/a.md".to_owned()]);
+}
+
+#[test]
+fn sync_runs_in_parts_within_its_budget() {
+    let files: Vec<(String, String)> = (0..12)
+        .map(|n| (format!("notes/n{n:02}.md"), format!("# N{n}\n\nword{n}\n")))
+        .collect();
+    let f: Vec<(&str, &str)> = files.iter().map(|(p, c)| (p.as_str(), c.as_str())).collect();
+    let s = seeded(&f);
+    let (e, i) = (FakeEmbedder::default(), MemoryIndex::default());
+    let b = Backend { embedder: &e, index: &i };
+    let first = block_on(search::sync(&s, &b, 10)).expect("sync");
+    assert!(!first.done);
+    assert_eq!(first.commit, None);
+    let mut runs = 1;
+    loop {
+        let r = block_on(search::sync(&s, &b, 10)).expect("sync");
+        runs += 1;
+        if r.done {
+            break;
+        }
+        assert!(runs < 10);
+    }
+    assert_eq!(paths(&i).len(), 12);
+    let head = block_on(s.head()).expect("head");
+    let st = IndexState::from_text(&i.state.borrow().clone().expect("state")).expect("state");
+    assert_eq!(st.commit.as_deref(), Some(head.as_str()));
+    // Nothing changed: no new embedding.
+    let calls = e.calls.get();
+    let r = block_on(search::sync(&s, &b, 10)).expect("sync");
+    assert!(r.done);
+    assert_eq!(e.calls.get(), calls);
+}
+
+#[test]
+fn rebuild_makes_the_index_again_at_any_commit() {
+    let s = seeded(&[("notes/a.md", "# A\n\nfirst\n")]);
+    let old = block_on(s.head()).expect("head");
+    block_on(async {
+        let h = s.head().await.expect("head");
+        let c = [Change::Put {
+            path: "notes/b.md".to_owned(),
+            content: "# B\n\nsecond\n".to_owned(),
+        }];
+        s.commit(&h, &c, "more").await.expect("commit");
+    });
+    let (e, i) = (FakeEmbedder::default(), MemoryIndex::default());
+    let b = Backend { embedder: &e, index: &i };
+    block_on(search::sync(&s, &b, 100)).expect("sync");
+    assert_eq!(paths(&i).len(), 2);
+    let r = block_on(search::rebuild(&s, &b, &old, "request-1", 100)).expect("rebuild");
+    assert!(r.done);
+    assert_eq!(r.commit.as_deref(), Some(old.as_str()));
+    assert_eq!(paths(&i), vec!["notes/a.md".to_owned()]);
+}
+
+#[test]
+fn a_bad_query_is_refused() {
+    for q in ["", "   ", "a\nb", &"x".repeat(search::MAX_QUERY_BYTES + 1)] {
+        assert_eq!(search::check_query(q), Err(SearchError::Query), "{q:?}");
+    }
+    assert_eq!(search::check_query("where is the budget"), Ok(()));
+}
+
+#[test]
+fn read_grants_see_kb_search() {
+    let names: Vec<&str> = tool_definitions(Scope::Read).iter().map(|d| d.name).collect();
+    assert!(names.contains(&"kb_search"), "{names:?}");
+}
+
+#[test]
+fn without_search_the_tool_says_not_configured() {
+    let s = seeded(&[("notes/a.md", "# A\n")]);
+    let got = block_on(dispatch(
+        &s,
+        &info(),
+        &caller(Scope::Read),
+        "kb_search",
+        &json!({"query": "budget"}),
+    ));
+    let f = got.expect_err("refused");
+    let msg = f.to_json()["error"].as_str().unwrap_or("").to_owned();
+    assert!(msg.contains("not configured") && msg.contains("kb_find"), "{msg}");
+}
+
+#[test]
+fn exhausted_refusal_carries_only_the_short_rules() {
+    let s = seeded(&[("notes/a.md", "# A\n\nplover\n")]);
+    let (e, i) = (FakeEmbedder::default(), MemoryIndex::default());
+    let b = Backend { embedder: &e, index: &i };
+    block_on(search::sync(&s, &b, 100)).expect("sync");
+    e.exhausted.set(true);
+    let got = block_on(dispatch_with(
+        &s,
+        &info(),
+        &caller(Scope::Read),
+        "kb_search",
+        &json!({"query": "plover"}),
+        Some(&b),
+    ));
+    let v = got.expect_err("refused").to_json();
+    let msg = v["error"].as_str().unwrap_or("");
+    assert!(msg.contains("kb_find") && msg.contains("kb_outline"), "{msg}");
+    assert!(v.get("absolute_rules").is_some());
+    assert!(v.get("rules").is_none());
+}
+
+#[test]
+fn search_answer_carries_rules_and_the_index_commit() {
+    let s = seeded(&[
+        ("notes/a.md", "# A\n\nplover nests\n"),
+        ("rules/org.md", "# Org\n\n## Absolute rules\n\n- Be brief ORG-7c1.\n"),
+    ]);
+    let (e, i) = (FakeEmbedder::default(), MemoryIndex::default());
+    let b = Backend { embedder: &e, index: &i };
+    block_on(search::sync(&s, &b, 100)).expect("sync");
+    let v = block_on(dispatch_with(
+        &s,
+        &info(),
+        &caller(Scope::Read),
+        "kb_search",
+        &json!({"query": "plover"}),
+        Some(&b),
+    ))
+    .expect("answer");
+    let head = block_on(s.head()).expect("head");
+    assert_eq!(v["indexed_commit"], json!(head.as_str()));
+    assert_eq!(v["behind_head"], json!(false));
+    assert!(v.to_string().contains("ORG-7c1"), "{v}");
+    let hit = &v["hits"][0];
+    for k in ["path", "heading", "first_line", "last_line", "score", "snippet"] {
+        assert!(hit.get(k).is_some(), "{k} missing in {hit}");
+    }
+}
+
+#[test]
+fn a_write_through_the_server_reembeds_after_its_commit() {
+    let s = seeded(&[("notes/a.md", "# A\n\nold words\n")]);
+    let (e, i) = (FakeEmbedder::default(), MemoryIndex::default());
+    let b = Backend { embedder: &e, index: &i };
+    block_on(search::sync(&s, &b, 100)).expect("sync");
+    let v = block_on(dispatch_with(
+        &s,
+        &info(),
+        &caller(Scope::Write),
+        "kb_write",
+        &json!({"path": "notes/new.md", "content": "# New\n\ncurlew words\n", "reason": "test"}),
+        Some(&b),
+    ))
+    .expect("write");
+    assert_eq!(v["index"], json!("updated"));
+    let commit = v["commit"].as_str().expect("commit").to_owned();
+    let found = i
+        .vectors
+        .borrow()
+        .values()
+        .filter_map(|x| Meta::from_json(&x.metadata))
+        .any(|m| m.path == "notes/new.md" && m.commit == commit);
+    assert!(found);
+    let a = block_on(search::search(
+        &s,
+        &b,
+        &caller(Scope::Read),
+        "curlew",
+        Include::default(),
+    ))
+    .expect("search");
+    assert_eq!(a.hits.first().map(|h| h.path.as_str()), Some("notes/new.md"));
+}
+
+#[test]
+fn a_move_drops_the_old_path_and_embeds_the_new_one() {
+    let s = seeded(&[("notes/a.md", "# A\n\ngodwit\n")]);
+    let (e, i) = (FakeEmbedder::default(), MemoryIndex::default());
+    let b = Backend { embedder: &e, index: &i };
+    block_on(search::sync(&s, &b, 100)).expect("sync");
+    let v = block_on(dispatch_with(
+        &s,
+        &info(),
+        &caller(Scope::Write),
+        "kb_move",
+        &json!({"from": "notes/a.md", "to": "notes/b.md", "reason": "test"}),
+        Some(&b),
+    ))
+    .expect("move");
+    assert_eq!(v["index"], json!("updated"));
+    assert_eq!(paths(&i), vec!["notes/b.md".to_owned()]);
+}
+
+#[test]
+fn a_failed_reembed_never_fails_the_write() {
+    let s = seeded(&[("notes/a.md", "# A\n\nold\n")]);
+    let (e, i) = (FakeEmbedder::default(), MemoryIndex::default());
+    let b = Backend { embedder: &e, index: &i };
+    block_on(search::sync(&s, &b, 100)).expect("sync");
+    e.exhausted.set(true);
+    let v: Value = block_on(dispatch_with(
+        &s,
+        &info(),
+        &caller(Scope::Write),
+        "kb_write",
+        &json!({"path": "notes/new.md", "content": "# New\n", "reason": "test"}),
+        Some(&b),
+    ))
+    .expect("the write lands");
+    let note = v["index"].as_str().unwrap_or("");
+    assert!(note.starts_with("not updated"), "{note}");
+    let head = block_on(s.head()).expect("head");
+    assert_eq!(v["commit"], json!(head.as_str()));
+    let _ = CommitId::new(head.as_str());
+}

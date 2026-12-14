@@ -67,6 +67,15 @@ const ALL_TOOLS: [&str; 10] = [
     "kb_move",
 ];
 
+/// The tools as listed: kb_search (v0.3) comes right after kb_find. The
+/// lists above leave it out, because without an index it always refuses.
+fn listed(tools: &[&'static str]) -> Vec<&'static str> {
+    let mut v = tools.to_vec();
+    let at = v.iter().position(|t| *t == "kb_find").map_or(v.len(), |i| i + 1);
+    v.insert(at, "kb_search");
+    v
+}
+
 fn caller(scope: Scope) -> Caller {
     Caller::new(ME, scope, CLIENT, SESSION).expect("caller")
 }
@@ -310,12 +319,12 @@ fn caller_folder_must_be_one_segment() {
 
 #[test]
 fn read_grant_lists_only_read_tools() {
-    assert_eq!(names(&tool_definitions(Scope::Read)), READ_TOOLS.to_vec());
+    assert_eq!(names(&tool_definitions(Scope::Read)), listed(&READ_TOOLS));
 }
 
 #[test]
 fn write_grant_lists_all_tools() {
-    assert_eq!(names(&tool_definitions(Scope::Write)), ALL_TOOLS.to_vec());
+    assert_eq!(names(&tool_definitions(Scope::Write)), listed(&ALL_TOOLS));
 }
 
 #[test]
@@ -542,11 +551,16 @@ fn empty_reason_is_refused() {
 
 #[test]
 fn input_schemas_are_strict() {
-    let want: [(&str, &[&str], &[&str]); 10] = [
+    let want: [(&str, &[&str], &[&str]); 11] = [
         ("kb_status", &[], &[]),
         ("kb_router", &["area"], &[]),
         ("kb_read", &["path", "at", "section"], &["path"]),
         ("kb_find", &["text", "area", "at"], &["text", "area"]),
+        (
+            "kb_search",
+            &["query", "include_logs", "include_proposals"],
+            &["query"],
+        ),
         ("kb_outline", &["path", "at"], &["path"]),
         (
             "kb_append",
@@ -605,7 +619,7 @@ fn input_schemas_are_strict() {
         }
         assert!(!def.description.is_empty());
     }
-    let write = &defs[8].input_schema["properties"];
+    let write = &defs[9].input_schema["properties"];
     assert_eq!(write["allow_shrink"]["type"], json!("boolean"));
     assert_eq!(write["content"]["type"], json!("string"));
 }
