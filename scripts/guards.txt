@@ -761,3 +761,9 @@ kb-core break_search_proposals search_hides_another_persons_proposals
 kb-core break_read_proposals history_hides_another_persons_proposals
 kb-core break_history_private history_hides_another_persons_proposals
 kb-core break_history_other_personal history_hides_another_persons_proposals
+
+# Version 0.3 slice D: check 11, people and organisations.
+kb-checks break_check_entity_alias entity_shared_alias_warns
+kb-checks break_entity_alias_normalise entity_alias_differs_only_in_case_and_spaces_warns
+kb-checks break_check_entity_missing entity_link_without_file_warns
+kb-checks break_entity_layout entity_rules_skip_other_files

@@ -17,6 +17,7 @@ file that line names, by path. This file points. The notes hold the facts.
 - A word the assistant may not know, such as harvest note, bin, tray or the walk: [glossary](glossary.md)
 - How this base is built, what a router is, how to retire a note: [how it works](docs/how-it-works.md)
 - Organization rules: [rules](rules/README.md). Empty for one person.
+- People and organisations, anyone or any group by name: [people](people/README.md), [organisations](orgs/README.md)
 - Skills for everyone: [skills](skills/README.md). Empty in this example.
 
 ## Defaults

@@ -79,6 +79,8 @@ users/<login>/          one folder per person, even when there is only one
     about-me.md         who the person is, beyond the profile
     stack.md            the person's tools, machines, versions
     personal/           private notes
+people/<slug>.md        one person outside the base: Now, aliases, where they appear (optional)
+orgs/<slug>.md          one organisation, the same shape (optional)
 logs/<name>/YYYY-MM.md  run logs of agents and the like, one file for each month
 archive/                raw source documents, opened only when named
 docs/                   how the system itself works
@@ -93,6 +95,7 @@ Conventions:
 - **One entry for each decision.** In decisions.md, one heading that names the topic, then the date, the decision, the reason and the source, in about fifteen lines. Check 9 warns on an entry with more than 15 lines under its heading. Closed threads stay in open-threads.md, marked closed, so a question answered is not asked again.
 - **Headings name topics.** A heading that names a session or a date ("Session of 3 December") is a warning of check 9. A log is ordered by date on purpose, so logs, archive/, skills/ and a project's log/ folder are not checked for this.
 - **Run logs apart from notes.** `logs/<name>/YYYY-MM.md` (name: lowercase letters, month 01 to 12) holds the output of agents and similar writers. It is in no router and kb_router never reads it. kb_read opens it. Only kb_append changes it: it adds under the heading `## Entries`, and creates a missing month file with the title `# <name> log` and that heading. kb_edit, kb_replace_section, kb_write and kb_move refuse every path under logs/, as source and as destination. Logs have their own limits (see Size limits): check 9 warns above `log_warn_bytes` (64 KiB by default) and kb_append refuses a result above `log_max_bytes` (128 KiB by default). kb_find skips logs/ unless the area is logs/ or a folder inside it.
+- **People and organisations.** One file for each person or organisation the notes mention, `people/<slug>.md` or `orgs/<slug>.md`. It holds a `## Now` section, one line `Aliases: a, b, c` with the other spellings in Arabic and English, and links to the notes where the entity appears. The folders are optional and need no migration. Check 11 warns when two entity files share an alias, compared without case, and when a router names an entity that has no file. A person who signs in keeps their own folder under users/; a people/ file is about someone, not for them.
 - **Archive quarantine.** Raw documents go into archive/ and the router says never to open them unless the user names them. The write tools refuse archive/, except for renames.
 - **Plain path names.** Lowercase ASCII with hyphens between words. Names in other scripts go inside notes, never in a path.
 - **Two dates, kept apart.** A note records the date a fact was stated. It records the date it happened only if someone gave that date.
@@ -247,7 +250,7 @@ The defaults are chosen, not measured on a real base.
 
 ## Checks
 
-Ten mechanical checks run in CI on every push to the notes repository, and on demand. Each writes one line per finding into a report for that run. The table is in the order of the check numbers in the report, 1 to 10.
+Eleven mechanical checks run in CI on every push to the notes repository, and on demand. Each writes one line per finding into a report for that run. The table is in the order of the check numbers in the report, 1 to 11.
 
 | Check | Fails the push? | Catches |
 | --- | --- | --- |
@@ -261,6 +264,7 @@ Ten mechanical checks run in CI on every push to the notes repository, and on de
 | No text aimed at instructing the assistant inside notes | No, warns | A prompt injection planted in a note |
 | Names and logs: logs follow logs/<name>/YYYY-MM.md and stay under the log warn limit; decision entries stay within 15 lines; no heading names a session or a date; every project folder has overview.md, decisions.md and open-threads.md | No, warns | Notes named after a session, a stray log, a project missing a file |
 | Sizes, with the limits of `.kb/limits.toml`: a note above the warn limit; the root router or an area router above its limit; a settings file the server would refuse | Yes for a router or the settings file, warns for a note | A note that grew too large, a router every question pays for |
+| People and organisations: two files under people/ or orgs/ share an alias; a router names an entity that has no file | No, warns | One person filed twice under two spellings, a route to a person nobody wrote up |
 
 The last three follow the first tier of NVIDIA SkillEvaluator, an open source framework whose static checks look for schema problems, secrets, personal data and prompt injection before any agent runs ([documentation](https://docs.nvidia.com/skills/skillevaluator/)). Every skill in skills/, and the skill that ships with the template, is run through SkillEvaluator in CI before it is released.
 

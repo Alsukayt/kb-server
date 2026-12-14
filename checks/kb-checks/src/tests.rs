@@ -1,4 +1,4 @@
-//! Tests for the ten checks. Every fixture is a small invented notes
+//! Tests for the eleven checks. Every fixture is a small invented notes
 //! folder built in a temporary folder. Fake secrets are put together from
 //! parts at test time, so no string in this file looks like a real token.
 

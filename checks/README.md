@@ -1,4 +1,4 @@
-# The ten checks
+# The eleven checks
 
 The checks run on a folder that is a git clone of a notes repository.
 
@@ -17,7 +17,7 @@ One line per finding. Five fields, separated by one tab:
 
 | Field | Value |
 | --- | --- |
-| check | 1 to 10 |
+| check | 1 to 11 |
 | level | `fail` or `warn` |
 | path | the note, relative to the root of the notes. `.` for the folder itself |
 | line | the line number, or `-` when the finding has no line |
@@ -39,6 +39,7 @@ or message are replaced by `?`.
 | 7 | warn | No personal data outside folders marked sensitive. Markers and encrypted files agree. |
 | 8 | warn | No text aimed at instructing the assistant. |
 | 9 | warn | Names and logs, see below. |
+| 11 | warn | People and organisations, see below. |
 | 10 | fail for a router or the settings file, warn for a note | Sizes, with the limits in `.kb/limits.toml` (defaults when it is missing). A note above the warn limit warns. Logs are measured by check 9. The root router above its limit, or an area router (`projects/README.md`, `users/<login>/README.md`) above its limit, fails. A settings file the server would refuse fails: malformed, not UTF-8, mixed line endings, a folder, a link, or a file that cannot be read. CRLF on every line is read as LF. Sizes count CRLF as LF. archive/ and encrypted files are skipped. |
 
 ### Routers and how a path is recognised (checks 1 and 2)
@@ -102,6 +103,21 @@ the newest commit.
 - Check 10 skips encrypted files, so it cannot see the size of an encrypted
   note. This is a known limit. The server still holds every write to the
   limit, measured on the plaintext before encryption.
+
+### People and organisations (check 11)
+
+Version 0.3 adds check 11. Every finding warns. The folders are optional.
+
+- An entity file is `people/<slug>.md` or `orgs/<slug>.md`, directly in
+  the folder and not `README.md`. It holds a `## Now` section, one line
+  `Aliases: a, b, c` with the other spellings in Arabic and English, and
+  links to where the entity appears.
+- Two entity files that share an alias warn, once on each file, at the
+  aliases line, and name the other file. Aliases are compared without case,
+  with runs of spaces made one space. An Arabic comma also separates.
+- A path under `people/` or `orgs/` named in a router that has no file
+  warns. Check 1 judges the same path as a route.
+- archive/ is skipped.
 
 ### Names and logs (check 9)
 

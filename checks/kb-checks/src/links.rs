@@ -122,6 +122,14 @@ struct Named {
     bare: bool,
 }
 
+/// Router, line and path of every path named by a router. Used by check 11.
+pub fn router_named_paths(notes: &Notes) -> Vec<(String, usize, String)> {
+    named_paths(notes)
+        .into_iter()
+        .map(|n| (n.router, n.line, n.path))
+        .collect()
+}
+
 /// Paths named by routers, with the router and line that name them.
 fn named_paths(notes: &Notes) -> Vec<Named> {
     let mut out = Vec::new();
