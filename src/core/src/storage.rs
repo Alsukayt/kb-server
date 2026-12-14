@@ -256,6 +256,50 @@ impl fmt::Debug for ArchivedFile {
 /// The adapter error of a store that has no archive read.
 pub const NO_ARCHIVE: &str = "this storage cannot read an archive";
 
+/// The adapter error of a store that cannot list commits.
+pub const NO_HISTORY: &str = "this storage cannot list commits";
+
+/// What a commit listing asks for ([`Storage::history`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HistoryQuery<'a> {
+    /// A file or a folder, from the repository root, no leading slash. The
+    /// empty text means the whole base.
+    pub path: &'a str,
+    /// Only commits made at or after this time, `YYYY-MM-DDTHH:MM:SSZ`.
+    pub since: Option<&'a str>,
+    /// Only commits made at or before this time, `YYYY-MM-DDTHH:MM:SSZ`.
+    pub until: Option<&'a str>,
+    /// Commits asked for in one request, 1 to 100.
+    pub per_page: usize,
+    /// The most requests the listing may make.
+    pub max_pages: usize,
+}
+
+/// One commit of a listing. Its `Debug` output shows the id, the date and
+/// the length of the message, never the message.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CommitInfo {
+    /// The commit.
+    pub id: CommitId,
+    /// When it was made, `YYYY-MM-DDTHH:MM:SSZ`, UTC.
+    pub date: String,
+    /// The whole commit message.
+    pub message: String,
+}
+
+impl fmt::Debug for CommitInfo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut d = f.debug_struct("CommitInfo");
+        d.field("id", &self.id)
+            .field("date", &self.date)
+            .field("message_bytes", &self.message.len());
+        if cfg!(feature = "break_debug_redaction") {
+            d.field("message", &self.message);
+        }
+        d.finish()
+    }
+}
+
 /// The interface between the core and a storage provider.
 ///
 /// Every implementation must pass the guard suite in
@@ -351,6 +395,33 @@ pub trait Storage {
         })
     }
 
+    /// The commits reachable from `at` that changed `query.path`, newest
+    /// first, made within `query.since` and `query.until` (both ends
+    /// included). A commit changed a path when the path, or any file under
+    /// it, differs between the commit and its parent; the whole base
+    /// (`""`) lists every commit. Names match whole segments: `notes/a`
+    /// does not match `notes/a.md`. Only ids, dates and messages come back,
+    /// never a file or a diff.
+    ///
+    /// At most `query.max_pages` requests are made, `query.per_page`
+    /// commits each. A range that holds `per_page * max_pages` commits or
+    /// more is `OverBudget`, and then nothing is returned, never a part of
+    /// the list. `NotFound` when `at` does not exist.
+    ///
+    /// The default cannot list commits and answers an adapter error
+    /// ([`NO_HISTORY`]).
+    async fn history(
+        &self,
+        at: &CommitId,
+        query: &HistoryQuery<'_>,
+    ) -> Result<Vec<CommitInfo>, StorageError> {
+        let _ = (at, query);
+        Err(StorageError::Adapter {
+            what: NO_HISTORY,
+            status: None,
+        })
+    }
+
     /// Whether this store encrypts, for kb_status. `None` for a store that
     /// is not an [`EncryptingStore`](crate::encrypted::EncryptingStore).
     fn encryption(&self) -> Option<EncryptionStatus> {
@@ -360,7 +431,7 @@ pub trait Storage {
 
 #[cfg(test)]
 mod tests {
-    use super::{BlobSha, Change, FileAtCommit};
+    use super::{BlobSha, Change, CommitId, CommitInfo, FileAtCommit};
 
     const SECRET: &str = "distinctive note text 5c1e";
 
@@ -374,6 +445,19 @@ mod tests {
         assert!(!d.contains(SECRET), "{d}");
         assert!(d.contains(BlobSha::of("x").as_str()), "{d}");
         assert!(d.contains(&f.content.len().to_string()), "{d}");
+    }
+
+    #[test]
+    fn debug_of_commit_info_hides_the_message() {
+        let c = CommitInfo {
+            id: CommitId::new("a".repeat(40)),
+            date: "2026-12-14T08:15:00Z".to_owned(),
+            message: format!("kb write notes/a.md\n\nReason: {SECRET}\n"),
+        };
+        let d = format!("{c:?}");
+        assert!(!d.contains(SECRET), "{d}");
+        assert!(d.contains("2026-12-14T08:15:00Z"), "{d}");
+        assert!(d.contains(&c.message.len().to_string()), "{d}");
     }
 
     #[test]

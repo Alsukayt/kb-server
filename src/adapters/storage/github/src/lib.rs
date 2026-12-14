@@ -46,6 +46,8 @@ mod archive_tests;
 #[cfg(test)]
 mod curl;
 #[cfg(test)]
+mod history_tests;
+#[cfg(test)]
 mod sim;
 #[cfg(test)]
 mod tests;

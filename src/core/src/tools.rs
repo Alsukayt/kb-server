@@ -54,6 +54,7 @@
 use crate::caller::Caller;
 use crate::commit::CommitContext;
 use crate::find::{self, FindError, FindRefusal};
+use crate::history;
 use crate::markdown;
 use crate::path::{ReadPath, ReadRule};
 use crate::router;
@@ -489,6 +490,8 @@ pub enum ToolError {
     Storage(StorageError),
     /// kb_find refused the search.
     Find(FindRefusal),
+    /// kb_history refused the listing.
+    History(history::Refusal),
 }
 
 impl fmt::Display for ToolError {
@@ -508,6 +511,7 @@ impl fmt::Display for ToolError {
             ToolError::Write(e) => write!(f, "{e}"),
             ToolError::Storage(e) => write!(f, "{e}"),
             ToolError::Find(r) => write!(f, "{r}"),
+            ToolError::History(r) => write!(f, "{r}"),
         }
     }
 }

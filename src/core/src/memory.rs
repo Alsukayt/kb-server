@@ -187,6 +187,14 @@ impl MemoryStore {
         id
     }
 
+    /// Sets the time the next commit gets, `YYYY-MM-DDTHH:MM:SSZ`. Each
+    /// commit after it is one second later. For the tests.
+    ///
+    /// STUB: the commits carry no date yet.
+    pub fn set_time(&self, iso: &str) {
+        let _ = iso;
+    }
+
     /// How many commits the store holds, the root commit included.
     pub fn commit_count(&self) -> usize {
         self.state.borrow().commits.len()
@@ -408,6 +416,162 @@ mod tests {
             assert_eq!(s.read(&nope, "a.md").await, Err(StorageError::NotFound));
             assert_eq!(s.list(&h0, "nothing").await, Err(StorageError::NotFound));
             assert_eq!(s.list(&h0, "").await, Ok(vec![]));
+        });
+    }
+
+    fn query<'a>(
+        path: &'a str,
+        since: Option<&'a str>,
+        until: Option<&'a str>,
+    ) -> crate::storage::HistoryQuery<'a> {
+        crate::storage::HistoryQuery {
+            path,
+            since,
+            until,
+            per_page: 100,
+            max_pages: 2,
+        }
+    }
+
+    fn dates_of(list: &[crate::storage::CommitInfo]) -> Vec<&str> {
+        list.iter().map(|c| c.date.as_str()).collect()
+    }
+
+    #[test]
+    fn memory_commit_dates_are_set_and_count_up_by_a_second() {
+        block_on(async {
+            let s = MemoryStore::new();
+            s.set_time("2026-12-01T10:00:00Z");
+            let h0 = s.head().await.unwrap();
+            let h1 = s.commit(&h0, &[put("a.md", "1\n")], "one").await.unwrap();
+            s.commit(&h1, &[put("a.md", "2\n")], "two").await.unwrap();
+            let h = s.head().await.unwrap();
+            let list = s.history(&h, &query("a.md", None, None)).await.unwrap();
+            assert_eq!(
+                dates_of(&list),
+                ["2026-12-01T10:00:01Z", "2026-12-01T10:00:00Z"]
+            );
+            assert_eq!(list[1].message, "one");
+        });
+    }
+
+    #[test]
+    fn memory_history_filters_by_path_and_date() {
+        block_on(async {
+            let s = &MemoryStore::new();
+            let commit = |t: &'static str, path: &'static str, text: &'static str| {
+                s.set_time(t);
+                async move {
+                    let h = s.head().await.unwrap();
+                    s.commit(&h, &[put(path, text)], text).await.unwrap()
+                }
+            };
+            commit("2026-12-01T10:00:00Z", "notes/a.md", "a1\n").await;
+            commit("2026-12-02T10:00:00Z", "notes/b.md", "b1\n").await;
+            commit("2026-12-03T10:00:00Z", "notes/a.md", "a2\n").await;
+            let h = s.head().await.unwrap();
+            let all = |p, since, until| {
+                let h = &h;
+                async move { s.history(h, &query(p, since, until)).await.unwrap() }
+            };
+            let list = all("notes", None, None).await;
+            assert_eq!(
+                dates_of(&list),
+                [
+                    "2026-12-03T10:00:00Z",
+                    "2026-12-02T10:00:00Z",
+                    "2026-12-01T10:00:00Z"
+                ]
+            );
+            let list = all("notes/a.md", None, None).await;
+            assert_eq!(
+                dates_of(&list),
+                ["2026-12-03T10:00:00Z", "2026-12-01T10:00:00Z"]
+            );
+            let list = all("notes", Some("2026-12-02T10:00:00Z"), None).await;
+            assert_eq!(
+                dates_of(&list),
+                ["2026-12-03T10:00:00Z", "2026-12-02T10:00:00Z"]
+            );
+            let list = all("notes", None, Some("2026-12-02T10:00:00Z")).await;
+            assert_eq!(
+                dates_of(&list),
+                ["2026-12-02T10:00:00Z", "2026-12-01T10:00:00Z"]
+            );
+            let one = Some("2026-12-02T10:00:00Z");
+            assert_eq!(dates_of(&all("notes", one, one).await), ["2026-12-02T10:00:00Z"]);
+            let after = Some("2026-12-02T10:00:01Z");
+            assert!(all("notes", after, after).await.is_empty());
+        });
+    }
+
+    #[test]
+    fn memory_history_lists_only_commits_that_changed_the_path() {
+        block_on(async {
+            let s = MemoryStore::new();
+            let h0 = s.head().await.unwrap();
+            let h1 = s
+                .commit(&h0, &[put("notes/a.md", "same\n")], "first")
+                .await
+                .unwrap();
+            let h2 = s
+                .commit(&h1, &[put("notes/b.md", "other\n")], "second")
+                .await
+                .unwrap();
+            let h3 = s
+                .commit(&h2, &[put("notes/a.md", "same\n")], "no change to a")
+                .await
+                .unwrap();
+            let h4 = s
+                .commit(
+                    &h3,
+                    &[Change::Delete {
+                        path: "notes/b.md".to_owned(),
+                    }],
+                    "delete b",
+                )
+                .await
+                .unwrap();
+            let msgs = |list: Vec<crate::storage::CommitInfo>| -> Vec<String> {
+                list.into_iter().map(|c| c.message).collect()
+            };
+            let a = s.history(&h4, &query("notes/a.md", None, None)).await;
+            assert_eq!(msgs(a.unwrap()), ["first"]);
+            let b = s.history(&h4, &query("notes/b.md", None, None)).await;
+            assert_eq!(msgs(b.unwrap()), ["delete b", "second"]);
+            let all = s.history(&h4, &query("", None, None)).await.unwrap();
+            assert_eq!(all.len(), 5, "the root commit and four more");
+            let part = s.history(&h4, &query("notes/a", None, None)).await;
+            assert!(part.unwrap().is_empty());
+        });
+    }
+
+    #[test]
+    fn memory_history_refuses_at_the_page_limit_and_for_an_unknown_commit() {
+        block_on(async {
+            let s = MemoryStore::new();
+            let mut head = s.head().await.unwrap();
+            let q = crate::storage::HistoryQuery {
+                per_page: 2,
+                max_pages: 2,
+                ..query("notes", None, None)
+            };
+            for n in 0..3 {
+                let text = format!("{n}\n");
+                head = s
+                    .commit(&head, &[put("notes/a.md", &text)], "m")
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(s.history(&head, &q).await.unwrap().len(), 3);
+            head = s
+                .commit(&head, &[put("notes/a.md", "again\n")], "m")
+                .await
+                .unwrap();
+            assert_eq!(s.history(&head, &q).await, Err(StorageError::OverBudget));
+            let nope = crate::storage::CommitId::new("0".repeat(40));
+            let got = s.history(&nope, &query("", None, None)).await;
+            assert_eq!(got, Err(StorageError::NotFound));
         });
     }
 }

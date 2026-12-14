@@ -727,6 +727,14 @@ impl Sim {
         sim
     }
 
+    /// Sets the time the next commit gets, `YYYY-MM-DDTHH:MM:SSZ`. Each
+    /// commit after it is one second later.
+    ///
+    /// STUB: the commits carry no date yet.
+    pub fn set_time(&self, iso: &str) {
+        let _ = iso;
+    }
+
     pub fn hook(&self, hook: Hook) {
         self.0.borrow_mut().hooks.push(hook);
     }
