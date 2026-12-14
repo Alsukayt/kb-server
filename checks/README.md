@@ -240,7 +240,8 @@ The joiners and direction marks used in Arabic text are not flagged.
 
 Each check has a guard that scripts/remove-guards.* removes in turn. A test
 must notice. The guard lines are in scripts/guards.txt, under the crate name
-kb-checks.
+kb-checks. CI runs the guard removal in shards (KB_GUARD_SHARD and
+KB_GUARD_SHARDS, see CONTRIBUTING.md); every line still runs on every push.
 
 ## In a notes repository
 

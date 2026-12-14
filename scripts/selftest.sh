@@ -327,7 +327,7 @@ check "ci: the check job and the guard job each have a 60 minute timeout" ci_two
 ci_shards() {
   f="$root/.github/workflows/ci.yml"
   list=$(tr -d '\r' < "$f" | sed -nE 's/^[[:space:]]*shard: \[([0-9, ]+)\][[:space:]]*$/\1/p')
-  n=$(printf '%s' "$list" | tr ',' '\n' | sed '/^[[:space:]]*$/d' | wc -l)
+  n=$(printf '%s' "$list" | tr ',' '\n' | grep -c '[0-9]')
   [ "$n" -ge 2 ] && [ "$list" = "$(seq -s', ' 0 $((n - 1)))" ] &&
     grep -Eq "^[[:space:]]*KB_GUARD_SHARDS: \"?$n\"?[[:space:]]*$" "$f" &&
     grep -Fq 'KB_GUARD_SHARD: ${{ matrix.shard }}' "$f" &&

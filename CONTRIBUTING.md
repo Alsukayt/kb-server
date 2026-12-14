@@ -52,6 +52,14 @@ when the guard is removed. So a guard needs two things:
    guard removal script builds with that feature on and fails when no test
    notices.
 
+The guard removal runs `cargo test` once per line, so it is slow. CI splits
+it: the check job sets `KB_SKIP_GUARDS=1` (accepted only in CI) and six
+guard jobs each run `scripts/remove-guards.sh` with `KB_GUARD_SHARD` (0 to 5)
+and `KB_GUARD_SHARDS=6`. Line i of the guard list belongs to shard i mod 6,
+so every line runs on every push. On your machine `check.sh` and `check.ps1`
+run every guard. To run one shard yourself, set the two variables and run
+`scripts/remove-guards.sh` or `scripts/remove-guards.ps1`.
+
 Read the header of `scripts/guards.txt` for the line format. A pass criterion
 that a broken system would also satisfy measures nothing.
 
