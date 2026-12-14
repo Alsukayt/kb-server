@@ -88,7 +88,7 @@ fn server(ctx: Rc<ToolCtx>, scope: Scope) -> McpServer {
     };
     let listed: Vec<&str> = tool_definitions(shown).iter().map(|d| d.name).collect();
     let mut b = McpServer::builder(provider::SERVICE_NAME, env!("CARGO_PKG_VERSION"));
-    register!(b, listed, ctx, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9);
+    register!(b, listed, ctx, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10);
     b.build()
 }
 
