@@ -52,7 +52,7 @@ function Start-Wrangler([int]$port, [int]$inspector, [string]$name, [string]$env
     $log = Join-Path $LogDir "wrangler-$name.log"
     # --test-scheduled opens /__scheduled under wrangler dev only, so the
     # client test can run the cron sweep once.
-    $all = @('--port', "$port", '--inspector-port', "$inspector", '--persist-to', "`"$state`"", '--env-file', "`"$envFile`"", '--test-scheduled')
+    $all = @('--config', 'wrangler.local-test.toml', '--port', "$port", '--inspector-port', "$inspector", '--persist-to', "`"$state`"", '--env-file', "`"$envFile`"", '--test-scheduled')
     foreach ($v in $vars) { $all += @('--var', "`"$v`"") }
     $wargs = "/c npx wrangler dev --show-interactive-dev-session=false $($all -join ' ') > `"$log`" 2>&1"
     $p = Start-Process -FilePath 'cmd.exe' -ArgumentList $wargs -WorkingDirectory $worker -PassThru -WindowStyle Hidden
@@ -93,6 +93,19 @@ try {
     }
     Note "build: $(if ($built) { 'ok' } else { 'FAILED (see build.log)' })"
     if (-not $built) { exit 1 }
+
+    # The local test runs without the search bindings: Workers AI and
+    # Vectorize have no local mode and would need a Cloudflare login. The
+    # copy drops the block between the two search binding marker lines, so
+    # the test sees kb_search answer "not configured".
+    $toml = Get-Content (Join-Path $worker 'wrangler.toml')
+    $keep = $true
+    $copy = foreach ($line in $toml) {
+        if ($line -match '^# BEGIN search bindings') { $keep = $false }
+        if ($keep) { $line }
+        if ($line -match '^# END search bindings') { $keep = $true }
+    }
+    $copy | Set-Content -Encoding utf8 (Join-Path $worker 'wrangler.local-test.toml')
 
     # 2. Size, as Cloudflare counts it: wrangler's own bundle, uncompressed.
     $dist = Join-Path $worker 'dist'

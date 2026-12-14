@@ -67,12 +67,12 @@ pub use find::{FindPlan, FindRefusal};
 pub use limits::{Limits, LimitsError};
 pub use path::{NotePath, PathRule};
 pub use rules::{AbsoluteRules, Rules};
+pub use search::{Backend, Embedder, SearchError, VectorIndex};
 pub use server::{Secret, ServerInfo};
 pub use storage::{
     ArchiveLimits, ArchivedFile, BlobSha, Change, CommitId, Entry, EntryKind, FileAtCommit,
     Storage, StorageError,
 };
-pub use search::{Backend, Embedder, SearchError, VectorIndex};
 pub use tools::{
     ArgProblem, ToolDefinition, ToolError, ToolFailure, dispatch, dispatch_with, tool_definitions,
 };

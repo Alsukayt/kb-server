@@ -63,6 +63,21 @@ required = [
   "NOTES_TOKEN",
 ]
 
+# Search by meaning (kb_search): Workers AI makes the embeddings and a
+# Vectorize index keeps them. Create the index once before the first
+# deploy, as docs/SETUP.md says:
+#   npx wrangler vectorize create kb-search --dimensions=1024 --metric=cosine
+# A deploy fails while the index named here does not exist. Without these
+# bindings kb_search answers that search is not configured.
+# BEGIN search bindings
+[ai]
+binding = "AI"
+
+[[vectorize]]
+binding = "VECTORIZE"
+index_name = "kb-search"
+# END search bindings
+
 # Optional settings. An empty value counts as unset.
 [vars]
 NOTES_BRANCH = "main"
@@ -71,6 +86,9 @@ COMMIT_AUTHOR_NAME = ""
 COMMIT_AUTHOR_EMAIL = ""
 # "on" turns dynamic client registration on. Off by default.
 DYNAMIC_REGISTRATION = ""
+# "head" or a full commit id rebuilds the search index from git at that
+# commit, on the next hourly run. Each new value runs once.
+KB_SEARCH_REBUILD = ""
 
 # Workers Logs would keep every request's URL, query string included
 # (authorization codes and states travel there). The Worker writes its own
@@ -80,7 +98,8 @@ DYNAMIC_REGISTRATION = ""
 enabled = false
 
 # The login store sweep: once an hour it deletes expired sign ins, codes,
-# tokens and failure records (limits::SWEEP_CRON). Nothing else sweeps:
+# tokens and failure records (limits::SWEEP_CRON). The same trigger then
+# runs the search index sync, so search uses no cron trigger of its own. Nothing else sweeps:
 # the oauth-provider crate never calls its own sweep. Under wrangler dev
 # a cron runs only when called at /__scheduled (wrangler dev
 # --test-scheduled), which the scripted client test does.

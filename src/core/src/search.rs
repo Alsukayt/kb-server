@@ -122,7 +122,9 @@ impl UnitKind {
         {
             return Self::Log;
         }
-        if s.len() >= 4 && s[0].eq_ignore_ascii_case("users") && s[2].eq_ignore_ascii_case("proposals")
+        if s.len() >= 4
+            && s[0].eq_ignore_ascii_case("users")
+            && s[2].eq_ignore_ascii_case("proposals")
         {
             return Self::Proposal;
         }
@@ -159,7 +161,11 @@ impl Meta {
 
     /// Reads metadata back. `None` when a key is missing or wrong.
     pub fn from_json(v: &Value) -> Option<Self> {
-        let n = |k: &str| v.get(k).and_then(Value::as_u64).and_then(|x| usize::try_from(x).ok());
+        let n = |k: &str| {
+            v.get(k)
+                .and_then(Value::as_u64)
+                .and_then(|x| usize::try_from(x).ok())
+        };
         let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
         Some(Self {
             path: s("path")?,
@@ -333,9 +339,10 @@ impl IndexState {
                 )
             })
             .collect();
-        let pass = self.pass.as_ref().map(|p| {
-            json!({"target": p.target, "all": p.all, "todo": p.todo})
-        });
+        let pass = self
+            .pass
+            .as_ref()
+            .map(|p| json!({"target": p.target, "all": p.all, "todo": p.todo}));
         json!({
             "version": 1,
             "commit": self.commit,
@@ -536,7 +543,8 @@ async fn load<V: VectorIndex>(index: &V) -> Result<Option<IndexState>, SearchErr
     match index.load_state().await? {
         None => Ok(None),
         Some(t) => Ok(Some(
-            IndexState::from_text(&t).ok_or(SearchError::Failed("the index state is unreadable"))?,
+            IndexState::from_text(&t)
+                .ok_or(SearchError::Failed("the index state is unreadable"))?,
         )),
     }
 }
@@ -566,7 +574,9 @@ async fn apply<E: Embedder, V: VectorIndex>(
     let mut stale = Vec::new();
     for r in &ready {
         for (n, s) in r.sections.iter().enumerate() {
-            let v = it.next().ok_or(SearchError::Failed("the embedder answered a wrong count"))?;
+            let v = it
+                .next()
+                .ok_or(SearchError::Failed("the embedder answered a wrong count"))?;
             vectors.push(Vector {
                 id: vector_id(&r.path, n),
                 values: v,
@@ -698,7 +708,11 @@ async fn step<S: Storage, E: Embedder, V: VectorIndex>(
             gone.push(path);
             continue;
         }
-        if state.files.get(&path).is_some_and(|e| e.sha == file.sha.as_str()) {
+        if state
+            .files
+            .get(&path)
+            .is_some_and(|e| e.sha == file.sha.as_str())
+        {
             continue;
         }
         let sections = sections(&path, &file.content);
@@ -819,7 +833,12 @@ pub async fn reindex<S: Storage, E: Embedder, V: VectorIndex>(
         let mut marked = false;
         if !cfg!(feature = "break_search_reindex_sensitive") {
             for f in folders_above(&path) {
-                if store.read(at, &marker_path(&f)).await.map_err(storage)?.is_some() {
+                if store
+                    .read(at, &marker_path(&f))
+                    .await
+                    .map_err(storage)?
+                    .is_some()
+                {
                     marked = true;
                     break;
                 }

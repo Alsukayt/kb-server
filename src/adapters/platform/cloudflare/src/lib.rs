@@ -44,6 +44,7 @@ pub mod mcp;
 pub mod provider;
 pub mod revoke;
 pub mod routes;
+pub mod search;
 pub mod settings;
 pub mod signin;
 

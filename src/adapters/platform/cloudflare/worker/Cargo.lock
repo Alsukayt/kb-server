@@ -731,6 +731,7 @@ dependencies = [
  "futures",
  "getrandom 0.3.4",
  "getrandom 0.4.3",
+ "js-sys",
  "kb-core",
  "kb-platform-cloudflare",
  "kb-storage-github",
@@ -742,6 +743,7 @@ dependencies = [
  "url",
  "uuid",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "worker",
 ]
 

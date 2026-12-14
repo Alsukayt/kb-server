@@ -40,6 +40,9 @@ impl DurableObject for LoginStore {
     }
 
     async fn fetch(&self, mut req: Request) -> Result<Response> {
+        if req.path() == SEARCH_STATE_PATH {
+            return search_state(&self.state, req).await;
+        }
         let body = req.bytes().await?;
         let tables = SqlTables(self.state.storage().sql());
         match apply_json(&tables, &body) {
@@ -50,6 +53,32 @@ impl DurableObject for LoginStore {
             }
             Err(e) => Response::error(e, 500),
         }
+    }
+}
+
+/// The path of the search index state, answered only by the instance
+/// named kb_platform_cloudflare::search::STATE_OBJECT. It holds paths,
+/// blob shas and commits, never note text.
+pub const SEARCH_STATE_PATH: &str = "/search-state";
+
+const SEARCH_STATE_KEY: &str = "search/state";
+
+async fn search_state(state: &State, mut req: Request) -> Result<Response> {
+    let t = SqlTables(state.storage().sql());
+    match req.method() {
+        Method::Get => match t.get(SEARCH_STATE_KEY) {
+            Ok(Some(v)) => Response::ok(v),
+            Ok(None) => Response::error("Not found", 404),
+            Err(e) => Response::error(e, 500),
+        },
+        Method::Put => {
+            let body = req.text().await?;
+            match t.put(SEARCH_STATE_KEY, &body) {
+                Ok(()) => Response::ok("ok"),
+                Err(e) => Response::error(e, 500),
+            }
+        }
+        _ => Response::error("Method not allowed", 405),
     }
 }
 

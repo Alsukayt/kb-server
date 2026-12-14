@@ -71,7 +71,10 @@ const ALL_TOOLS: [&str; 10] = [
 /// lists above leave it out, because without an index it always refuses.
 fn listed(tools: &[&'static str]) -> Vec<&'static str> {
     let mut v = tools.to_vec();
-    let at = v.iter().position(|t| *t == "kb_find").map_or(v.len(), |i| i + 1);
+    let at = v
+        .iter()
+        .position(|t| *t == "kb_find")
+        .map_or(v.len(), |i| i + 1);
     v.insert(at, "kb_search");
     v
 }

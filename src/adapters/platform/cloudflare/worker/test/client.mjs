@@ -579,7 +579,7 @@ item(7, "Tokens, tools per scope, a tool call, a write landing as a commit", asy
     const sid = await session(ctx.read.access_token);
     const l = await mcp(ctx.read.access_token, "tools/list", {}, { session: sid });
     const names = (l.body?.result?.tools ?? []).map((t) => t.name).sort();
-    check(JSON.stringify(names) === JSON.stringify(["kb_find", "kb_outline", "kb_read", "kb_router", "kb_status"]), names.join(","));
+    check(JSON.stringify(names) === JSON.stringify(["kb_find", "kb_outline", "kb_read", "kb_router", "kb_search", "kb_status"]), names.join(","));
     return names.join(",");
   });
   await sub("7.write_grant_tools", async () => {
@@ -587,7 +587,7 @@ item(7, "Tokens, tools per scope, a tool call, a write landing as a commit", asy
     const l = await mcp(ctx.write.access_token, "tools/list", {}, { session: sid });
     const tools = l.body?.result?.tools ?? [];
     const names = tools.map((t) => t.name).sort();
-    check(names.length === 10, names.join(","));
+    check(names.length === 11, names.join(","));
     const w = tools.find((t) => t.name === "kb_write");
     check(w?.inputSchema?.additionalProperties === false && w.inputSchema.required?.includes("reason"), JSON.stringify(w?.inputSchema));
     return `${names.join(",")}, schemas from the core`;
@@ -706,7 +706,7 @@ item(9, "Refresh rotation and reuse revocation", async (sub) => {
     const sid = await session(n.body.access_token);
     const l = await mcp(n.body.access_token, "tools/list", {}, { session: sid });
     const names = (l.body?.result?.tools ?? []).map((t) => t.name).sort();
-    check(JSON.stringify(names) === JSON.stringify(["kb_find", "kb_outline", "kb_read", "kb_router", "kb_status"]), names.join(","));
+    check(JSON.stringify(names) === JSON.stringify(["kb_find", "kb_outline", "kb_read", "kb_router", "kb_search", "kb_status"]), names.join(","));
     return "scope=write on a read grant's refresh: still read, read tools only";
   });
   await sub("9.refresh_foreign_resource_refused", async () => {
@@ -1024,6 +1024,14 @@ item(17, "kb_find on both plans, within the subrequest budget", async (sub) => {
     const bare = (r) => r.text.replace(/"id":\d+/, "");
     check(a.isError && b.isError && bare(a) === bare(b), `${a.text.slice(0, 120)} / ${b.text.slice(0, 120)}`);
     return "another person's personal area answers like a missing area";
+  });
+  await sub("17.search_not_configured", async () => {
+    const t = await grant("read");
+    const sid = await session(t.access_token);
+    const r = await call(t.access_token, sid, "kb_search", { query: "invented" });
+    check(r.isError && r.text.includes("not configured") && r.text.includes("kb_find"), r.text.slice(0, 200));
+    check(r.subrequests <= BUDGET, `${r.subrequests} over ${BUDGET}`);
+    return `kb_search without the search bindings: not configured, ${r.subrequests} outbound requests`;
   });
 });
 

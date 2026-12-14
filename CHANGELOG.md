@@ -4,6 +4,20 @@ All notable changes are listed here, newest first. The versions follow
 semantic versioning. Before 1.0.0 a minor version may change the structure of
 a notes repository. A release that does so ships a migration and says so here.
 
+## Unreleased
+
+### Added
+
+- `kb_search(query, include_logs, include_proposals)`: search by meaning
+  over a Vectorize index of section embeddings from Workers AI
+  (`@cf/baai/bge-m3`). Read grants have it. Each hit names the path, the
+  heading, the line range, a score and a snippet read from git; the answer
+  names the indexed commit and whether it is behind the head. Folders
+  marked sensitive are never embedded, and vector metadata never holds
+  note text. Writes re-embed what they changed; the hourly trigger syncs
+  the rest; `KB_SEARCH_REBUILD` rebuilds from git. New bindings `AI` and
+  `VECTORIZE`: create the index first (docs/SETUP.md, step 8).
+
 ## 0.2.0 (14 December 2026)
 
 Version 0.2, for notes bases that grow large. A server at 0.2 works on a base

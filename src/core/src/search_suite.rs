@@ -18,7 +18,7 @@ use crate::caller::{Caller, Scope};
 use crate::guard_suite::context;
 use crate::search::fake::{FakeEmbedder, MemoryIndex};
 use crate::search::{
-    self, Backend, Include, META_KEYS, MAX_RESULTS, Meta, SYNC_LOOKS_PAID, SearchError,
+    self, Backend, Include, MAX_RESULTS, META_KEYS, Meta, SYNC_LOOKS_PAID, SearchError,
 };
 use crate::storage::{Change, CommitId, Storage};
 use crate::writes::{self, WriteRequest};
@@ -67,8 +67,13 @@ const ME: &str = "sample-user";
 
 /// A read caller with its own folder `users/sample-user`.
 pub fn reader() -> Caller {
-    Caller::new(ME, Scope::Read, "search-suite-client", "search-suite-session-0001")
-        .expect("caller")
+    Caller::new(
+        ME,
+        Scope::Read,
+        "search-suite-client",
+        "search-suite-session-0001",
+    )
+    .expect("caller")
 }
 
 /// A fresh fake embedder and index.
@@ -137,7 +142,10 @@ pub async fn search_never_embeds_a_sensitive_folder<S: Storage>(s: S) {
     )
     .await;
     let (e, i) = backend();
-    let b = Backend { embedder: &e, index: &i };
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
     sync_all(&s, &b).await;
     assert!(
         !e.seen.borrow().iter().any(|t| t.contains("marmalade")),
@@ -150,11 +158,17 @@ pub async fn search_never_embeds_a_sensitive_folder<S: Storage>(s: S) {
 pub async fn search_reindex_never_embeds_a_sensitive_folder<S: Storage>(s: S) {
     seed(
         &s,
-        &[("notes/open.md", "# Open\n\ntext\n"), ("vault/.sensitive", "")],
+        &[
+            ("notes/open.md", "# Open\n\ntext\n"),
+            ("vault/.sensitive", ""),
+        ],
     )
     .await;
     let (e, i) = backend();
-    let b = Backend { embedder: &e, index: &i };
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
     sync_all(&s, &b).await;
     let req = WriteRequest {
         path: "vault/new.md",
@@ -175,7 +189,10 @@ pub async fn search_reindex_never_embeds_a_sensitive_folder<S: Storage>(s: S) {
 pub async fn search_reindex_drops_a_folder_marked_later<S: Storage>(s: S) {
     seed(&s, &[("later/a.md", "# A\n\nfirst text\n")]).await;
     let (e, i) = backend();
-    let b = Backend { embedder: &e, index: &i };
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
     sync_all(&s, &b).await;
     assert_eq!(indexed_paths(&i), vec!["later/a.md".to_owned()]);
     let at = seed(&s, &[("later/.sensitive", "")]).await;
@@ -197,7 +214,10 @@ pub async fn search_metadata_holds_no_note_text<S: Storage>(s: S) {
     )
     .await;
     let (e, i) = backend();
-    let b = Backend { embedder: &e, index: &i };
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
     sync_all(&s, &b).await;
     let vectors = i.vectors.borrow();
     assert!(vectors.len() >= 2, "{}", vectors.len());
@@ -229,12 +249,19 @@ pub async fn search_skips_logs_unless_asked<S: Storage>(s: S) {
     )
     .await;
     let (e, i) = backend();
-    let b = Backend { embedder: &e, index: &i };
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
     sync_all(&s, &b).await;
     let a = search::search(&s, &b, &reader(), "heron migration", Include::default())
         .await
         .expect("search");
-    assert!(!paths(&a).iter().any(|p| p.starts_with("logs/")), "{:?}", paths(&a));
+    assert!(
+        !paths(&a).iter().any(|p| p.starts_with("logs/")),
+        "{:?}",
+        paths(&a)
+    );
     let inc = Include {
         logs: true,
         proposals: false,
@@ -259,12 +286,19 @@ pub async fn search_skips_proposals_unless_asked<S: Storage>(s: S) {
     )
     .await;
     let (e, i) = backend();
-    let b = Backend { embedder: &e, index: &i };
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
     sync_all(&s, &b).await;
     let a = search::search(&s, &b, &reader(), "ibis nesting", Include::default())
         .await
         .expect("search");
-    assert!(!paths(&a).iter().any(|p| p.contains("/proposals/")), "{:?}", paths(&a));
+    assert!(
+        !paths(&a).iter().any(|p| p.contains("/proposals/")),
+        "{:?}",
+        paths(&a)
+    );
     let inc = Include {
         logs: false,
         proposals: true,
@@ -289,7 +323,10 @@ pub async fn search_skips_archive<S: Storage>(s: S) {
     )
     .await;
     let (e, i) = backend();
-    let b = Backend { embedder: &e, index: &i };
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
     sync_all(&s, &b).await;
     assert_eq!(indexed_paths(&i), vec!["notes/n.md".to_owned()]);
 }
@@ -311,7 +348,10 @@ pub async fn search_hides_another_persons_personal_folder<S: Storage>(s: S) {
     )
     .await;
     let (e, i) = backend();
-    let b = Backend { embedder: &e, index: &i };
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
     sync_all(&s, &b).await;
     let a = search::search(&s, &b, &reader(), "osprey diary", Include::default())
         .await
@@ -323,7 +363,10 @@ pub async fn search_hides_another_persons_personal_folder<S: Storage>(s: S) {
 pub async fn search_reports_an_index_behind_the_head<S: Storage>(s: S) {
     let first = seed(&s, &[("notes/a.md", "# A\n\nplover\n")]).await;
     let (e, i) = backend();
-    let b = Backend { embedder: &e, index: &i };
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
     sync_all(&s, &b).await;
     let a = search::search(&s, &b, &reader(), "plover", Include::default())
         .await
@@ -352,13 +395,19 @@ pub async fn search_reports_an_index_behind_the_head<S: Storage>(s: S) {
 pub async fn search_refuses_clearly_when_exhausted<S: Storage>(s: S) {
     seed(&s, &[("notes/a.md", "# A\n\nplover\n")]).await;
     let (e, i) = backend();
-    let b = Backend { embedder: &e, index: &i };
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
     sync_all(&s, &b).await;
     e.exhausted.set(true);
     let got = search::search(&s, &b, &reader(), "plover", Include::default()).await;
     assert_eq!(got.as_ref().err(), Some(&SearchError::Exhausted), "{got:?}");
     let msg = SearchError::Exhausted.to_string();
-    assert!(msg.contains("kb_find") && msg.contains("kb_outline"), "{msg}");
+    assert!(
+        msg.contains("kb_find") && msg.contains("kb_outline"),
+        "{msg}"
+    );
     e.exhausted.set(false);
     i.exhausted.set(true);
     let got = search::search(&s, &b, &reader(), "plover", Include::default()).await;
@@ -376,7 +425,10 @@ pub async fn search_drops_removed_notes<S: Storage>(s: S) {
     )
     .await;
     let (e, i) = backend();
-    let b = Backend { embedder: &e, index: &i };
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
     sync_all(&s, &b).await;
     delete(&s, "notes/gone.md").await;
     sync_all(&s, &b).await;
@@ -386,12 +438,23 @@ pub async fn search_drops_removed_notes<S: Storage>(s: S) {
 /// At most MAX_RESULTS hits.
 pub async fn search_caps_its_answer<S: Storage>(s: S) {
     let notes: Vec<(String, String)> = (0..MAX_RESULTS + 5)
-        .map(|n| (format!("notes/n{n:02}.md"), "# Egret\n\negret egret\n".to_owned()))
+        .map(|n| {
+            (
+                format!("notes/n{n:02}.md"),
+                "# Egret\n\negret egret\n".to_owned(),
+            )
+        })
         .collect();
-    let files: Vec<(&str, &str)> = notes.iter().map(|(p, c)| (p.as_str(), c.as_str())).collect();
+    let files: Vec<(&str, &str)> = notes
+        .iter()
+        .map(|(p, c)| (p.as_str(), c.as_str()))
+        .collect();
     seed(&s, &files).await;
     let (e, i) = backend();
-    let b = Backend { embedder: &e, index: &i };
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
     sync_all(&s, &b).await;
     let a = search::search(&s, &b, &reader(), "egret", Include::default())
         .await
@@ -411,7 +474,10 @@ pub async fn search_finds_the_nearest_section<S: Storage>(s: S) {
     )
     .await;
     let (e, i) = backend();
-    let b = Backend { embedder: &e, index: &i };
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
     sync_all(&s, &b).await;
     let a = search::search(&s, &b, &reader(), "warehouse flooding", Include::default())
         .await

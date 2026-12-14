@@ -10,6 +10,7 @@ mod crypto;
 mod fetch;
 mod login;
 mod mcp;
+mod search;
 mod store;
 
 use kb_platform_cloudflare::html::{PAGE_HEADERS, error_page};
@@ -104,6 +105,53 @@ async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
         "{}",
         logline::line("CRON", "/sweep", status, took, subrequests())
     );
+    // The search index sync runs on the same trigger, with a fresh count
+    // of subrequests, so the five cron triggers of the Free plan are not
+    // spent on it.
+    SUBREQUESTS.with(|c| c.set(0));
+    let started = Date::now().as_millis();
+    let status = match sync_index(&env).await {
+        Ok(()) => 200,
+        Err(Skip::NotConfigured) => 204,
+        Err(Skip::Failed) => 500,
+    };
+    let took = Date::now().as_millis().saturating_sub(started);
+    console_log!(
+        "{}",
+        logline::line("CRON", "/search-sync", status, took, subrequests())
+    );
+}
+
+enum Skip {
+    NotConfigured,
+    Failed,
+}
+
+/// One scheduled run of the search index: a rebuild when the setting
+/// KB_SEARCH_REBUILD asks for a new one, else a sync towards the head.
+/// Reads the notes through the plain GitHub store, never the encrypting
+/// one, so no encrypted note can be decrypted on this path.
+async fn sync_index(env: &Env) -> std::result::Result<(), Skip> {
+    use kb_core::Storage;
+    use kb_platform_cloudflare::search::{REBUILD_SETTING, Rebuild, rebuild_request, sync_looks};
+    let s = Settings::load(|n| setting(env, n)).map_err(|_| Skip::NotConfigured)?;
+    let search = search::Search::from_env(env).ok_or(Skip::NotConfigured)?;
+    let store = login::notes(&s).ok_or(Skip::Failed)?;
+    let b = search.backend();
+    let max = sync_looks(s.find_plan);
+    let asked = setting(env, REBUILD_SETTING);
+    let result = match rebuild_request(asked.as_deref()).map_err(|_| Skip::Failed)? {
+        None => kb_core::search::sync(&store, &b, max).await,
+        Some(r) => {
+            let at = match r {
+                Rebuild::Head => store.head().await.map_err(|_| Skip::Failed)?,
+                Rebuild::At(c) => kb_core::CommitId::new(c),
+            };
+            let token = asked.unwrap_or_default();
+            kb_core::search::rebuild(&store, &b, &at, token.trim(), max).await
+        }
+    };
+    result.map(|_| ()).map_err(|_| Skip::Failed)
 }
 
 async fn sweep(env: &Env) -> std::result::Result<(), String> {
