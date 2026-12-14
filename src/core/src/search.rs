@@ -737,8 +737,25 @@ pub async fn sync<S: Storage, E: Embedder, V: VectorIndex>(
     b: &Backend<'_, E, V>,
     max: usize,
 ) -> Result<SyncReport, SearchError> {
-    let _ = store;
-    Err(SearchError::Failed("not built yet"))
+    let mut state = load(b.index).await?.unwrap_or_default();
+    let mut looks = 1;
+    let head = store.head().await.map_err(storage)?;
+    if state.pass.is_none() {
+        if state.commit.as_deref() == Some(head.as_str()) {
+            return Ok(SyncReport {
+                commit: state.commit,
+                done: true,
+                embedded: 0,
+            });
+        }
+        let all = walk(store, &head, &mut looks, max).await?;
+        state.pass = Some(Pass {
+            target: head.as_str().to_owned(),
+            todo: all.clone(),
+            all,
+        });
+    }
+    step(store, b, &mut state, looks, max).await
 }
 
 /// Rebuilds the index from git at `at`: deletes every vector the state
@@ -751,8 +768,31 @@ pub async fn rebuild<S: Storage, E: Embedder, V: VectorIndex>(
     token: &str,
     max: usize,
 ) -> Result<SyncReport, SearchError> {
-    let _ = store;
-    Err(SearchError::Failed("not built yet"))
+    let old = load(b.index).await?.unwrap_or_default();
+    if old.rebuilt_for.as_deref() == Some(token) {
+        return sync(store, b, max).await;
+    }
+    let ids: Vec<String> = old
+        .files
+        .iter()
+        .flat_map(|(p, e)| (0..e.sections).map(move |n| vector_id(p, n)))
+        .collect();
+    for chunk in ids.chunks(UPSERT_BATCH) {
+        b.index.delete(chunk).await?;
+    }
+    let mut looks = 0;
+    let all = walk(store, at, &mut looks, max).await?;
+    let mut state = IndexState {
+        commit: None,
+        files: BTreeMap::new(),
+        pass: Some(Pass {
+            target: at.as_str().to_owned(),
+            todo: all.clone(),
+            all,
+        }),
+        rebuilt_for: Some(token.to_owned()),
+    };
+    step(store, b, &mut state, looks, max).await
 }
 
 /// Re-embeds `paths` as they are at `at`, after a write through the
@@ -765,8 +805,46 @@ pub async fn reindex<S: Storage, E: Embedder, V: VectorIndex>(
     at: &CommitId,
     paths: &[&str],
 ) -> Result<usize, SearchError> {
-    let _ = store;
-    Err(SearchError::Failed("not built yet"))
+    let Some(mut state) = load(b.index).await? else {
+        return Ok(0);
+    };
+    let mut ready = Vec::new();
+    let mut gone = Vec::new();
+    for path in paths {
+        let path = (*path).to_owned();
+        if !path_indexable(&path) {
+            gone.push(path);
+            continue;
+        }
+        let mut marked = false;
+        if !cfg!(feature = "break_search_reindex_sensitive") {
+            for f in folders_above(&path) {
+                if store.read(at, &marker_path(&f)).await.map_err(storage)?.is_some() {
+                    marked = true;
+                    break;
+                }
+            }
+        }
+        if marked {
+            gone.push(path);
+            continue;
+        }
+        match store.read(at, &path).await.map_err(storage)? {
+            Some(f) if !sealed(&f.content) => {
+                let sections = sections(&path, &f.content);
+                ready.push(Ready {
+                    path,
+                    sha: f.sha.as_str().to_owned(),
+                    commit: at.as_str().to_owned(),
+                    sections,
+                });
+            }
+            _ => gone.push(path),
+        }
+    }
+    let n = apply(b, &mut state, ready, &gone).await?;
+    b.index.save_state(&state.to_text()).await?;
+    Ok(n)
 }
 
 /// What a search may include beyond notes.
@@ -885,8 +963,80 @@ pub async fn search<S: Storage, E: Embedder, V: VectorIndex>(
     query: &str,
     include: Include,
 ) -> Result<Answer, SearchError> {
-    let _ = store;
-    Err(SearchError::Failed("not built yet"))
+    check_query(query)?;
+    let state = load(b.index).await?.ok_or(SearchError::NotBuilt)?;
+    let head = store.head().await.map_err(storage)?;
+    let nearest = async {
+        let mut v = b.embedder.embed(&[query.to_owned()]).await?;
+        let v = v
+            .pop()
+            .ok_or(SearchError::Failed("the embedder answered nothing"))?;
+        b.index.query(&v, QUERY_TOP_K).await
+    };
+    let matches = match nearest.await {
+        Ok(m) => m,
+        Err(SearchError::Exhausted) if cfg!(feature = "break_search_exhausted") => Vec::new(),
+        Err(e) => return Err(e),
+    };
+    let cap = if cfg!(feature = "break_search_cap") {
+        usize::MAX
+    } else {
+        MAX_RESULTS
+    };
+    let mut files: BTreeMap<(String, String), Option<String>> = BTreeMap::new();
+    let mut hits = Vec::new();
+    let mut seen = BTreeSet::new();
+    for m in matches {
+        if hits.len() >= cap {
+            break;
+        }
+        let Some(meta) = Meta::from_json(&m.metadata) else {
+            continue;
+        };
+        if !shown(caller, &meta, include) || !seen.insert(m.id.clone()) {
+            continue;
+        }
+        let key = (meta.commit.clone(), meta.path.clone());
+        if !files.contains_key(&key) {
+            let at = CommitId::new(meta.commit.clone());
+            let content = match store.read(&at, &meta.path).await {
+                Ok(Some(f)) if !sealed(&f.content) => Some(f.content),
+                Ok(_) | Err(StorageError::NotFound) => None,
+                Err(e) => return Err(storage(e)),
+            };
+            files.insert(key.clone(), content);
+        }
+        let Some(Some(content)) = files.get(&key) else {
+            continue;
+        };
+        let lines = markdown::lines_of(content);
+        let Some(first) = lines.get(meta.first_line.saturating_sub(1)) else {
+            continue;
+        };
+        let has_heading = markdown::heading_level(first).is_some();
+        let heading = if has_heading {
+            first.trim().to_owned()
+        } else {
+            String::new()
+        };
+        hits.push(Hit {
+            snippet: snippet(&lines, meta.first_line, meta.last_line, has_heading),
+            path: meta.path,
+            heading,
+            first_line: meta.first_line,
+            last_line: meta.last_line,
+            score: m.score,
+            commit: meta.commit,
+        });
+    }
+    let behind = !cfg!(feature = "break_search_behind")
+        && (state.commit.as_deref() != Some(head.as_str()) || state.pass.is_some());
+    Ok(Answer {
+        hits,
+        indexed_commit: state.commit,
+        head: head.as_str().to_owned(),
+        behind_head: behind,
+    })
 }
 
 /// The answer when a server has no embedder or index.
