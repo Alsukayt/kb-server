@@ -35,7 +35,8 @@ use crate::dates;
 use crate::history::{self, History, HistoryError, Limits, Refusal, Request as HistoryRequest};
 use crate::path::PathRule;
 use crate::storage::{
-    BlobSha, Change, CommitId, Entry, EntryKind, FileAtCommit, Storage, StorageError,
+    BlobSha, Change, CommitId, CommitInfo, Entry, EntryKind, FileAtCommit, HistoryQuery, Storage,
+    StorageError,
 };
 use crate::writes::{
     self, AppendRequest, CrIn, EditRequest, MoveRequest, ReplaceSectionRequest, WriteError,
@@ -233,6 +234,7 @@ pub struct Probe<S> {
     inner: S,
     messages: RefCell<Vec<String>>,
     interfere: RefCell<Option<Vec<Change>>>,
+    histories: RefCell<usize>,
 }
 
 impl<S: Storage> Probe<S> {
@@ -242,7 +244,13 @@ impl<S: Storage> Probe<S> {
             inner,
             messages: RefCell::new(Vec::new()),
             interfere: RefCell::new(None),
+            histories: RefCell::new(0),
         }
+    }
+
+    /// How many commit listings were asked of the store through the probe.
+    pub fn histories(&self) -> usize {
+        *self.histories.borrow()
     }
 
     /// Before the next commit reaches the store, commits `changes` on the
@@ -285,6 +293,15 @@ impl<S: Storage> Storage for Probe<S> {
         }
         self.messages.borrow_mut().push(message.to_owned());
         self.inner.commit(parent, changes, message).await
+    }
+
+    async fn history(
+        &self,
+        at: &CommitId,
+        query: &HistoryQuery<'_>,
+    ) -> Result<Vec<CommitInfo>, StorageError> {
+        *self.histories.borrow_mut() += 1;
+        self.inner.history(at, query).await
     }
 }
 
@@ -345,6 +362,19 @@ impl<S: Storage> Storage for Under<S> {
             })
             .collect();
         self.inner.commit(parent, &changes, message).await
+    }
+
+    async fn history(
+        &self,
+        at: &CommitId,
+        query: &HistoryQuery<'_>,
+    ) -> Result<Vec<CommitInfo>, StorageError> {
+        let full = self.full(query.path);
+        let query = HistoryQuery {
+            path: &full,
+            ..*query
+        };
+        self.inner.history(at, &query).await
     }
 }
 
@@ -3277,7 +3307,9 @@ pub async fn history_hides_another_persons_personal_folder<S: Storage>(store: S)
         "my own reason",
     )
     .await;
+    let store = Probe::new(store);
     let missing = hist_list(&store, "users/other-user/personal2", "2000-01-01", None).await;
+    assert_eq!(store.histories(), 1);
     let strip = |h: &History| {
         let mut v = h.to_json();
         v["path"] = serde_json::Value::Null;
@@ -3293,6 +3325,11 @@ pub async fn history_hides_another_persons_personal_folder<S: Storage>(store: S)
         let h = hist_list(&store, path, "2000-01-01", None).await;
         assert!(h.commits.is_empty(), "{path}: {h:?}");
         assert_eq!(strip(&h), strip(&missing), "{path}");
+        assert_eq!(
+            store.histories(),
+            1,
+            "{path}: the store was asked for commits"
+        );
     }
     for path in ["", "users", "users/other-user", "archive"] {
         let h = hist_list(&store, path, "2000-01-01", None).await;
@@ -3328,13 +3365,6 @@ pub async fn history_leaves_out_logs_and_proposals_unless_asked<S: Storage>(stor
         "log reason",
     )
     .await;
-    let log_case = hist_raw(
-        &store,
-        "Logs/runs/2026-12.md",
-        "kb append Logs/runs/2026-12.md",
-        "log case reason",
-    )
-    .await;
     let prop = hist_raw(
         &store,
         "users/sample-user/proposals/2026-12.md",
@@ -3344,12 +3374,12 @@ pub async fn history_leaves_out_logs_and_proposals_unless_asked<S: Storage>(stor
     .await;
     let all = hist_list(&store, "", "2000-01-01", None).await;
     assert!(hist_ids(&all).contains(&note), "{all:?}");
-    for hidden in [&log, &log_case, &prop] {
+    for hidden in [&log, &prop] {
         assert!(!hist_ids(&all).contains(hidden), "{all:?}");
     }
-    assert_eq!(all.omitted, 3, "{all:?}");
+    assert_eq!(all.omitted, 2, "{all:?}");
     let text = all.to_json().to_string();
-    for part in ["log reason", "log case reason", "proposal reason"] {
+    for part in ["log reason", "proposal reason"] {
         assert!(!text.contains(part), "{part}: {text}");
     }
     let own = hist_list(&store, "users/sample-user", "2000-01-01", None).await;

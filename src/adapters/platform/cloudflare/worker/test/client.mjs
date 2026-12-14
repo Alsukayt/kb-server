@@ -579,7 +579,7 @@ item(7, "Tokens, tools per scope, a tool call, a write landing as a commit", asy
     const sid = await session(ctx.read.access_token);
     const l = await mcp(ctx.read.access_token, "tools/list", {}, { session: sid });
     const names = (l.body?.result?.tools ?? []).map((t) => t.name).sort();
-    check(JSON.stringify(names) === JSON.stringify(["kb_find", "kb_outline", "kb_read", "kb_router", "kb_status"]), names.join(","));
+    check(JSON.stringify(names) === JSON.stringify(["kb_find", "kb_history", "kb_outline", "kb_read", "kb_router", "kb_status"]), names.join(","));
     return names.join(",");
   });
   await sub("7.write_grant_tools", async () => {
@@ -587,7 +587,7 @@ item(7, "Tokens, tools per scope, a tool call, a write landing as a commit", asy
     const l = await mcp(ctx.write.access_token, "tools/list", {}, { session: sid });
     const tools = l.body?.result?.tools ?? [];
     const names = tools.map((t) => t.name).sort();
-    check(names.length === 10, names.join(","));
+    check(names.length === 11, names.join(","));
     const w = tools.find((t) => t.name === "kb_write");
     check(w?.inputSchema?.additionalProperties === false && w.inputSchema.required?.includes("reason"), JSON.stringify(w?.inputSchema));
     return `${names.join(",")}, schemas from the core`;
@@ -706,7 +706,7 @@ item(9, "Refresh rotation and reuse revocation", async (sub) => {
     const sid = await session(n.body.access_token);
     const l = await mcp(n.body.access_token, "tools/list", {}, { session: sid });
     const names = (l.body?.result?.tools ?? []).map((t) => t.name).sort();
-    check(JSON.stringify(names) === JSON.stringify(["kb_find", "kb_outline", "kb_read", "kb_router", "kb_status"]), names.join(","));
+    check(JSON.stringify(names) === JSON.stringify(["kb_find", "kb_history", "kb_outline", "kb_read", "kb_router", "kb_status"]), names.join(","));
     return "scope=write on a read grant's refresh: still read, read tools only";
   });
   await sub("9.refresh_foreign_resource_refused", async () => {
@@ -767,6 +767,7 @@ item(12, "Outbound requests per tool, cold, within two thirds of the free plan l
       ["kb_read", { path: "projects/alpha/overview.md" }],
       ["kb_find", { text: "invented", area: "projects" }],
       ["kb_outline", { path: "projects/alpha/overview.md" }],
+      ["kb_history", { path: "users/sample-user", since: "2020-01-01" }],
       ["kb_replace_section", { path: "users/sample-user/notes.md", heading: "## Log", text: "- replaced entry", expect_sha: notesSha, reason: "count requests" }],
       ["kb_append", { path: "users/sample-user/notes.md", heading: "## Log", text: "- counted", reason: "count requests" }],
       ["kb_edit", { path: "users/sample-user/to-edit.md", expect_sha: sha, passage: "The old line.", replacement: "The new line.", reason: "count requests" }],
@@ -1027,6 +1028,69 @@ item(17, "kb_find on both plans, within the subrequest budget", async (sub) => {
   });
 });
 
+item(18, "kb_history: one commit listing, reason and client, no note text, within the budget", async (sub) => {
+  const listed = (r) => r.value?.commits ?? [];
+  await sub("18.history_lists_commits_with_reason_and_client", async () => {
+    const t = await grant("read");
+    const sid = await session(t.access_token);
+    const before = sim.commitLists.length;
+    const r = await call(t.access_token, sid, "kb_history", { path: "users/sample-user", since: "2020-01-01" });
+    check(!r.isError, r.text.slice(0, 300));
+    check(sim.commitLists.length === before + 1, `${sim.commitLists.length - before} listing requests`);
+    const recorded = listed(r).filter((c) => c.reason !== null && c.client !== null);
+    check(recorded.length > 0, JSON.stringify(listed(r)).slice(0, 300));
+    check(recorded.every((c) => c.client === CLIENT_NAME || c.client === "unknown"), JSON.stringify(recorded.map((c) => c.client)));
+    check(recorded.some((c) => c.reason === "client test write"), JSON.stringify(recorded.map((c) => c.reason)));
+    check(listed(r).every((c) => /^[0-9a-f]{40}$/.test(c.sha) && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(c.date)), "a commit without an id or a date");
+    check(r.value?.commit === sim.repo.head && r.value?.rules_commit === sim.repo.head, "the commit it was read at");
+    check(JSON.stringify(r.value?.rules ?? "").includes("Never invent a fact"), "no rules in the answer");
+    check(r.subrequests <= BUDGET, `${r.subrequests} over ${BUDGET}`);
+    ctx.historyCounts = { read_grant: r.subrequests };
+    return `${listed(r).length} commits, ${recorded.length} with a reason and a client, ${r.subrequests} outbound requests`;
+  });
+  await sub("18.history_holds_no_note_text", async () => {
+    const t = await grant("read");
+    const sid = await session(t.access_token);
+    const r = await call(t.access_token, sid, "kb_history", { path: "users/sample-user", since: "2020-01-01" });
+    check(!r.isError, r.text.slice(0, 200));
+    for (const part of ["By the client test.", "- counted", "The new line.", "- replaced entry", "5d1c"]) check(!r.text.includes(part), `the answer holds ${part}`);
+    return "no text of any note the test wrote";
+  });
+  await sub("18.history_filters_by_date", async () => {
+    const t = await grant("read");
+    const sid = await session(t.access_token);
+    const none = await call(t.access_token, sid, "kb_history", { path: "users/sample-user", since: "2099-01-01" });
+    check(!none.isError && listed(none).length === 0, none.text.slice(0, 200));
+    const old = await call(t.access_token, sid, "kb_history", { path: "users/sample-user", since: "2000-01-01", until: "2000-01-02" });
+    check(!old.isError && listed(old).length === 0, old.text.slice(0, 200));
+    const bad = await call(t.access_token, sid, "kb_history", { path: "users/sample-user", since: "last week" });
+    check(bad.isError && bad.text.includes("YYYY-MM-DD"), bad.text.slice(0, 200));
+    return "a future since and a past until list nothing, a bad date is refused";
+  });
+  await sub("18.history_private_area_like_missing", async () => {
+    const t = await grant("read");
+    const sid = await session(t.access_token);
+    const before = sim.commitLists.length;
+    const a = await call(t.access_token, sid, "kb_history", { path: "users/other-user/personal", since: "2020-01-01" });
+    check(sim.commitLists.length === before, "the storage was asked for another person's personal folder");
+    const b = await call(t.access_token, sid, "kb_history", { path: "users/nobody-here/notes", since: "2020-01-01" });
+    const bare = (r) => r.text.replace(/"id":\d+/, "").replace(/users\/[a-z/-]+/, "P");
+    check(!a.isError && !b.isError && listed(a).length === 0 && listed(b).length === 0 && bare(a) === bare(b), `${a.text.slice(0, 120)} / ${b.text.slice(0, 120)}`);
+    return "another person's personal folder answers like a path with no history, no listing request";
+  });
+  await sub("18.history_dot_path_refused", async () => {
+    const t = await grant("read");
+    const sid = await session(t.access_token);
+    const before = sim.commitLists.length;
+    for (const p of ["../x", ".git", "users/.x"]) {
+      const r = await call(t.access_token, sid, "kb_history", { path: p, since: "2020-01-01" });
+      check(r.isError, `${p} was not refused`);
+    }
+    check(sim.commitLists.length === before, "a refused path reached the storage");
+    return "dot paths and a path outside the base are refused before the storage";
+  });
+});
+
 // ---------------------------------------------------------------- run
 
 const stop = await startSims(SEED);
@@ -1056,6 +1120,7 @@ const subPassed = results.reduce((n, r) => n + r.checks.filter((c) => c.pass).le
 console.log(`TOTAL ${passed}/${results.length} items, sub checks ${subPassed}/${subTotal}`);
 if (ctx.counts) console.log(`COUNTS ${JSON.stringify(ctx.counts)}`);
 if (ctx.findCounts) console.log(`COUNTS kb_find ${JSON.stringify(ctx.findCounts)}`);
+if (ctx.historyCounts) console.log(`COUNTS kb_history ${JSON.stringify(ctx.historyCounts)}`);
 fs.mkdirSync(path.dirname(RESULTS), { recursive: true });
 fs.writeFileSync(RESULTS, JSON.stringify({ at: new Date().toISOString(), passed, total: results.length, subPassed, subTotal, counts: ctx.counts ?? null, results }, null, 2));
 process.exit(passed === results.length ? 0 : 1);

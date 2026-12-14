@@ -68,6 +68,8 @@ pub struct SimCommit {
     pub message: String,
     /// The author sent in the create commit request, if any.
     pub author: Option<(String, String)>,
+    /// When the commit was made, `YYYY-MM-DDTHH:MM:SSZ`.
+    pub date: String,
 }
 
 /// A folder being edited while a tree is created.
@@ -183,6 +185,9 @@ pub struct State {
     pub download_read: usize,
     hooks: Vec<Hook>,
     clock: u64,
+    /// The Unix time the next commit gets, when a test set one. Each
+    /// commit after it is one second later.
+    next_time: Option<i64>,
 }
 
 /// The simulated API. Clones share one model.
@@ -211,6 +216,27 @@ fn ok(status: u16, body: &Value) -> Response {
         ],
         body: body.to_string(),
     }
+}
+
+/// Decodes `%XX` escapes. Anything else is kept.
+fn pct_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |c: u8| (c as char).to_digit(16);
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2]))
+        {
+            out.push((h * 16 + l) as u8);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn api(rest: &str) -> String {
@@ -254,6 +280,13 @@ impl State {
         author: Option<(String, String)>,
     ) -> String {
         self.clock += 1;
+        let made = match self.next_time {
+            Some(t) => {
+                self.next_time = Some(t + 1);
+                t
+            }
+            None => 1_800_000_000 + self.clock as i64,
+        };
         let mut text = format!("tree {tree}\n");
         for p in parents {
             text.push_str(&format!("parent {p}\n"));
@@ -271,6 +304,7 @@ impl State {
                 parents: parents.to_vec(),
                 message: message.to_owned(),
                 author,
+                date: kb_core::dates::iso_from_unix(made),
             },
         );
         sha
@@ -380,7 +414,7 @@ impl State {
             .author
             .clone()
             .unwrap_or(("Sim Writer".to_owned(), "sim@example.invalid".to_owned()));
-        let person = json!({"name": name, "email": email, "date": "2027-01-15T08:00:00Z"});
+        let person = json!({"name": name, "email": email, "date": c.date});
         json!({
             "sha": sha,
             "node_id": "C_sim0001",
@@ -397,6 +431,112 @@ impl State {
             "committer": person,
             "verification": {"verified": false, "reason": "unsigned", "signature": null, "payload": null, "verified_at": null},
         })
+    }
+
+    /// Every file of a commit, path to mode and blob sha.
+    fn flat_shas(&self, commit: &str) -> BTreeMap<String, (String, String)> {
+        let mut flat = Vec::new();
+        self.flatten(&self.commits[commit].tree, "", &mut flat);
+        flat.iter()
+            .filter(|e| e["type"] != "tree")
+            .map(|e| {
+                let get = |k: &str| e[k].as_str().unwrap_or_default().to_owned();
+                (get("path"), (get("mode"), get("sha")))
+            })
+            .collect()
+    }
+
+    /// `GET commits`: the first parent chain from `sha`, newest first,
+    /// the commits that changed `path` within `since` and `until`, one
+    /// page. Each item has the fields GitHub documents, some of them
+    /// the adapter does not use.
+    fn commit_list(&self, query: &str) -> Response {
+        let q: Vec<(String, String)> = query
+            .split('&')
+            .filter(|p| !p.is_empty())
+            .map(|p| {
+                let (k, v) = p.split_once('=').unwrap_or((p, ""));
+                (k.to_owned(), pct_decode(v))
+            })
+            .collect();
+        let get = |k: &str| q.iter().find(|(a, _)| a == k).map(|(_, v)| v.clone());
+        let start = match get("sha") {
+            Some(s) => s,
+            None => self.head.clone().unwrap_or_default(),
+        };
+        if !self.commits.contains_key(&start) {
+            return error(404, "No commit found for SHA");
+        }
+        let number = |k: &str, default: usize| {
+            get(k)
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(default)
+        };
+        let per_page = number("per_page", 30).clamp(1, 100);
+        let page = number("page", 1).max(1);
+        let path = get("path").unwrap_or_default();
+        let (since, until) = (get("since"), get("until"));
+        let under = |p: &str| {
+            path.is_empty()
+                || p == path
+                || p.strip_prefix(path.as_str())
+                    .is_some_and(|r| r.starts_with('/'))
+        };
+        let mut found = Vec::new();
+        let mut next = Some(start);
+        while let Some(sha) = next {
+            let c = &self.commits[&sha];
+            let parent = c.parents.first().cloned();
+            let changed = path.is_empty() || {
+                let here = self.flat_shas(&sha);
+                let before = parent
+                    .as_deref()
+                    .map(|p| self.flat_shas(p))
+                    .unwrap_or_default();
+                let cut = |m: &BTreeMap<String, (String, String)>| {
+                    m.iter()
+                        .filter(|(p, _)| under(p))
+                        .map(|(p, v)| (p.clone(), v.clone()))
+                        .collect::<Vec<_>>()
+                };
+                cut(&here) != cut(&before)
+            };
+            let late = since.as_deref().is_none_or(|s| c.date.as_str() >= s);
+            let early = until.as_deref().is_none_or(|u| c.date.as_str() <= u);
+            if changed && late && early {
+                found.push(sha.clone());
+            }
+            next = parent;
+        }
+        let items: Vec<Value> = found
+            .iter()
+            .skip((page - 1) * per_page)
+            .take(per_page)
+            .map(|sha| {
+                let mut v = self.commit_json(sha);
+                let commit = v.clone();
+                v["commit"] = json!({
+                    "author": commit["author"],
+                    "committer": commit["committer"],
+                    "message": commit["message"],
+                    "tree": commit["tree"],
+                    "url": commit["url"],
+                    "comment_count": 0,
+                    "verification": commit["verification"],
+                });
+                v["author"] = json!({"login": "sim-user", "id": 1, "type": "User"});
+                v["committer"] = json!({"login": "sim-user", "id": 1, "type": "User"});
+                v["comments_url"] = json!(api(&format!("commits/{sha}/comments")));
+                for k in ["message", "tree", "verification", "node_id"] {
+                    if let Some(m) = v.as_object_mut() {
+                        m.remove(k);
+                    }
+                }
+                v["node_id"] = json!("C_sim0001");
+                v
+            })
+            .collect();
+        ok(200, &Value::Array(items))
     }
 
     /// Applies the entries of a create tree request to `root`. A text
@@ -512,6 +652,7 @@ impl State {
                 }
                 ok(200, &self.ref_json(&head))
             }
+            (Method::Get, ["commits"]) => self.commit_list(query),
             (Method::Get, ["git", "commits", sha]) => {
                 if !self.commits.contains_key(*sha) {
                     return error(404, "Not Found");
@@ -710,6 +851,7 @@ impl Sim {
             download_read: 0,
             hooks: Vec::new(),
             clock: 0,
+            next_time: None,
         };
         let empty = s.write_tree(Vec::new());
         assert_eq!(empty, "4b825dc642cb6eb9a060e54bf8d69288fbee4904");
@@ -729,10 +871,9 @@ impl Sim {
 
     /// Sets the time the next commit gets, `YYYY-MM-DDTHH:MM:SSZ`. Each
     /// commit after it is one second later.
-    ///
-    /// STUB: the commits carry no date yet.
     pub fn set_time(&self, iso: &str) {
-        let _ = iso;
+        let t = kb_core::dates::unix_from_iso(iso).expect("a time as YYYY-MM-DDTHH:MM:SSZ");
+        self.0.borrow_mut().next_time = Some(t);
     }
 
     pub fn hook(&self, hook: Hook) {
