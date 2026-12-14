@@ -130,20 +130,20 @@ pub fn matches_from(answer: &Value) -> Vec<Match> {
 /// here and never passed on: it may echo input.
 ///
 /// Workers AI answers a used up daily allowance with error 4006 and words
-/// about the daily free allocation of Neurons. The Vectorize pages do not
-/// say what the Free plan answers past its allowance; words about a quota
-/// or a limit are taken as used up, the safer reading for the user, since
-/// the refusal then points to kb_find and kb_outline.
+/// about the daily free allocation of Neurons, and a rate limit with 429
+/// or "too many requests". The Vectorize pages give no error text for the
+/// Free plan past its allowance; the word "quota" is taken as used up.
+/// Broad words such as "limit" or "exceeded" are not, since a request past
+/// a size limit is a fault, not an allowance. Either way search refuses.
 pub fn classify(message: &str) -> SearchError {
     let m = message.to_ascii_lowercase();
     let used_up = [
         "4006",
-        "neuron",
-        "allocation",
-        "quota",
-        "limit",
-        "exceeded",
+        "daily free allocation",
+        "neurons",
         "429",
+        "too many requests",
+        "quota",
     ];
     if used_up.iter().any(|w| m.contains(w)) {
         SearchError::Exhausted

@@ -244,6 +244,14 @@ break_search_behind = ["guard-removal"]
 break_search_exhausted = ["guard-removal"]
 break_search_removed = ["guard-removal"]
 break_search_cap = ["guard-removal"]
+# Review of slice A.
+break_search_head_marker = ["guard-removal"]
+break_search_head_read = ["guard-removal"]
+break_search_state_first = ["guard-removal"]
+break_search_rebuild_sweep = ["guard-removal"]
+break_search_reindex_pass = ["guard-removal"]
+break_search_plain_store = ["guard-removal"]
+break_search_gone_first = ["guard-removal"]
 
 [dependencies]
 # Git blob sha1, so blob shas match what git and GitHub report. No

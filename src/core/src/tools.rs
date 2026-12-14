@@ -692,8 +692,22 @@ pub async fn dispatch_with_plain<S: Storage, P: Storage, E: Embedder, V: VectorI
     args: &Value,
     search: Option<&Backend<'_, E, V>>,
 ) -> Result<Value, ToolFailure> {
-    let _ = plain;
-    dispatch_with(store, server, caller, name, args, search).await
+    let Some(spec) = find(name, caller) else {
+        return Err(failure(store, caller, ToolError::UnknownTool).await);
+    };
+    let status = spec.name == "kb_status";
+    let result = match Args::check(spec, args) {
+        Ok(a) => run(store, plain, server, caller, spec, &a, search).await,
+        Err(p) => Err(p.into()),
+    };
+    match result {
+        Ok(v) => Ok(v),
+        Err(e) if status && !cfg!(feature = "break_status_rules_on_error") => Err(ToolFailure {
+            error: e,
+            absolute_rules: None,
+        }),
+        Err(e) => Err(failure(store, caller, e).await),
+    }
 }
 
 /// [`dispatch`] on a server with search: kb_search answers from `search`,
@@ -708,22 +722,7 @@ pub async fn dispatch_with<S: Storage, E: Embedder, V: VectorIndex>(
     args: &Value,
     search: Option<&Backend<'_, E, V>>,
 ) -> Result<Value, ToolFailure> {
-    let Some(spec) = find(name, caller) else {
-        return Err(failure(store, caller, ToolError::UnknownTool).await);
-    };
-    let status = spec.name == "kb_status";
-    let result = match Args::check(spec, args) {
-        Ok(a) => run(store, server, caller, spec, &a, search).await,
-        Err(p) => Err(p.into()),
-    };
-    match result {
-        Ok(v) => Ok(v),
-        Err(e) if status && !cfg!(feature = "break_status_rules_on_error") => Err(ToolFailure {
-            error: e,
-            absolute_rules: None,
-        }),
-        Err(e) => Err(failure(store, caller, e).await),
-    }
+    dispatch_with_plain(store, store, server, caller, name, args, search).await
 }
 
 /// A failure carrying the short absolute rules at the head. When the head
@@ -748,8 +747,9 @@ async fn failure<S: Storage>(store: &S, caller: &Caller, error: ToolError) -> To
     }
 }
 
-async fn run<S: Storage, E: Embedder, V: VectorIndex>(
+async fn run<S: Storage, P: Storage, E: Embedder, V: VectorIndex>(
     store: &S,
+    plain: &P,
     server: &ServerInfo,
     caller: &Caller,
     spec: &ToolSpec,
@@ -789,7 +789,7 @@ async fn run<S: Storage, E: Embedder, V: VectorIndex>(
             };
             let out = writes::append(store, &context(caller, args), req).await;
             let v = written(store, caller, out).await;
-            indexed(store, search, v, &[args.text("path")]).await
+            indexed(store, plain, search, v, &[args.text("path")]).await
         }
         "kb_edit" => {
             refuse_protected(caller, args.text("path"))?;
@@ -802,7 +802,7 @@ async fn run<S: Storage, E: Embedder, V: VectorIndex>(
             };
             let out = writes::edit(store, &context(caller, args), req).await;
             let v = written(store, caller, out).await;
-            indexed(store, search, v, &[args.text("path")]).await
+            indexed(store, plain, search, v, &[args.text("path")]).await
         }
         "kb_replace_section" => {
             refuse_protected(caller, args.text("path"))?;
@@ -816,7 +816,7 @@ async fn run<S: Storage, E: Embedder, V: VectorIndex>(
             };
             let out = writes::replace_section(store, &context(caller, args), req).await;
             let v = written(store, caller, out).await;
-            indexed(store, search, v, &[args.text("path")]).await
+            indexed(store, plain, search, v, &[args.text("path")]).await
         }
         "kb_write" => {
             refuse_protected(caller, args.text("path"))?;
@@ -829,7 +829,7 @@ async fn run<S: Storage, E: Embedder, V: VectorIndex>(
             };
             let out = writes::write(store, &context(caller, args), req).await;
             let v = written(store, caller, out).await;
-            indexed(store, search, v, &[args.text("path")]).await
+            indexed(store, plain, search, v, &[args.text("path")]).await
         }
         "kb_move" => {
             if !caller.may_write(args.text("from")) && !cfg!(feature = "break_protect_move_source")
@@ -848,7 +848,14 @@ async fn run<S: Storage, E: Embedder, V: VectorIndex>(
             };
             let out = writes::move_note(store, &context(caller, args), req).await;
             let v = written(store, caller, out).await;
-            indexed(store, search, v, &[args.text("from"), args.text("to")]).await
+            indexed(
+                store,
+                plain,
+                search,
+                v,
+                &[args.text("from"), args.text("to")],
+            )
+            .await
         }
         _ => Err(ToolError::UnknownTool),
     }
@@ -1188,8 +1195,9 @@ async fn search_tool<S: Storage, E: Embedder, V: VectorIndex>(
 /// After a write landed: re-embeds the paths it changed and says how that
 /// went under `index`. A failure never undoes the write; the scheduled
 /// sync repairs the index later.
-async fn indexed<S: Storage, E: Embedder, V: VectorIndex>(
+async fn indexed<S: Storage, P: Storage, E: Embedder, V: VectorIndex>(
     store: &S,
+    plain: &P,
     search: Option<&Backend<'_, E, V>>,
     v: Result<Value, ToolError>,
     paths: &[&str],
@@ -1201,7 +1209,14 @@ async fn indexed<S: Storage, E: Embedder, V: VectorIndex>(
     let Some(commit) = v.get("commit").and_then(Value::as_str).map(CommitId::new) else {
         return Ok(v);
     };
-    let note = match search::reindex(store, b, &commit, paths).await {
+    // Through the plain store, so the sealed backstop in reindex sees text
+    // still encrypted rather than text the encrypting store opened.
+    let result = if cfg!(feature = "break_search_plain_store") {
+        search::reindex(store, b, &commit, paths).await
+    } else {
+        search::reindex(plain, b, &commit, paths).await
+    };
+    let note = match result {
         Ok(_) => "updated".to_owned(),
         Err(e) => format!("not updated, the scheduled sync retries: {e}"),
     };

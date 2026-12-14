@@ -9,7 +9,7 @@ use crate::search::Search;
 use crate::store::storage;
 use kb_core::encrypted::backup_digest;
 use kb_core::tools::TOOLS;
-use kb_core::{Caller, Scope, ServerInfo, dispatch_with, tool_definitions};
+use kb_core::{Caller, Scope, ServerInfo, dispatch_with, dispatch_with_plain, tool_definitions};
 use kb_core::{EncryptingStore, KeyState};
 use kb_platform_cloudflare::grant::Grant;
 use kb_platform_cloudflare::limits::MAX_BODY_BYTES;
@@ -59,7 +59,16 @@ impl ToolCtx {
         let answer = if cfg!(feature = "break_encrypting_store") {
             dispatch_with(self.store.inner(), &self.info, &self.caller, name, &args, b).await
         } else {
-            dispatch_with(&self.store, &self.info, &self.caller, name, &args, b).await
+            dispatch_with_plain(
+                &self.store,
+                self.store.inner(),
+                &self.info,
+                &self.caller,
+                name,
+                &args,
+                b,
+            )
+            .await
         };
         match answer {
             Ok(v) => ToolResult::text(v.to_string()),

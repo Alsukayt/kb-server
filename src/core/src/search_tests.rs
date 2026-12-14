@@ -522,10 +522,11 @@ fn a_partial_apply_then_a_rebuild_leaves_no_orphan() {
         index: &i,
     };
     block_on(search::sync(&s, &b, 100)).expect("sync");
-    let at = commit_files(
-        &s,
-        &[("notes/a.md", "# A\n\none\n\n## B\n\ntwo\n\n## C\n\nthree\n")],
-    );
+    // More sections than the sweep of a rebuild clears.
+    let long: String = (0..search::SWEEP_SECTIONS + 6)
+        .map(|n| format!("## S{n}\n\nword{n}\n\n"))
+        .collect();
+    let at = commit_files(&s, &[("notes/a.md", &format!("# A\n\none\n\n{long}"))]);
     i.fail_save.set(true);
     let _ = block_on(search::reindex(&s, &b, &at, &["notes/a.md"]));
     i.fail_save.set(false);
@@ -564,7 +565,7 @@ fn a_reindex_during_a_sync_pass_is_not_overwritten() {
         embedder: &e,
         index: &i,
     };
-    let r = block_on(search::sync(&s, &b, 8)).expect("sync");
+    let r = block_on(search::sync(&s, &b, 10)).expect("sync");
     assert!(!r.done, "{r:?}");
     let at = commit_files(
         &s,

@@ -81,6 +81,15 @@ pub const SYNC_LOOKS_FREE: usize = 30;
 /// The same on the Workers Paid plan. Invented.
 pub const SYNC_LOOKS_PAID: usize = 2_000;
 
+/// How many section ids an embed of a file clears past its new count,
+/// when the state knows fewer. Ids a lost or older state forgot are swept
+/// this way by the next rebuild. Invented.
+pub const SWEEP_SECTIONS: usize = 64;
+
+/// Index calls one apply makes besides the embedder: delete the gone
+/// paths, save the state, upsert, delete the extra ids, save the state.
+const APPLY_CALLS: usize = 5;
+
 /// The keys of vector metadata, all of them. Nothing else is ever stored.
 pub const META_KEYS: [&str; 5] = ["path", "first_line", "last_line", "commit", "kind"];
 
@@ -551,12 +560,47 @@ async fn load<V: VectorIndex>(index: &V) -> Result<Option<IndexState>, SearchErr
 
 /// Embeds and stores `ready`, deletes the vectors of `gone` and the extra
 /// vectors of files that now have fewer sections, and updates the state.
+///
+/// Order, so a failure part way never leaves a vector the state forgets:
+/// the vectors of `gone` go first; then the state is saved with, for each
+/// file to embed, the larger of its old and new section counts and no sha
+/// (so the next sync embeds it again); then the upsert, then the extra
+/// ids. The caller saves the final state.
 async fn apply<E: Embedder, V: VectorIndex>(
     b: &Backend<'_, E, V>,
     state: &mut IndexState,
     ready: Vec<Ready>,
     gone: &[String],
 ) -> Result<usize, SearchError> {
+    let mut gone_ids = Vec::new();
+    for p in gone {
+        if let Some(old) = state.files.get(p) {
+            gone_ids.extend((0..old.sections).map(|n| vector_id(p, n)));
+        }
+    }
+    let gone_first = !cfg!(feature = "break_search_gone_first");
+    if gone_first {
+        for chunk in gone_ids.chunks(UPSERT_BATCH) {
+            b.index.delete(chunk).await?;
+        }
+        for p in gone {
+            state.files.remove(p);
+        }
+    }
+    if !ready.is_empty() && !cfg!(feature = "break_search_state_first") {
+        for r in &ready {
+            let old = state.files.get(&r.path).map_or(0, |e| e.sections);
+            state.files.insert(
+                r.path.clone(),
+                FileEntry {
+                    sha: String::new(),
+                    sections: old.max(r.sections.len()),
+                    commit: r.commit.clone(),
+                },
+            );
+        }
+        b.index.save_state(&state.to_text()).await?;
+    }
     let texts: Vec<String> = ready
         .iter()
         .flat_map(|r| r.sections.iter().map(|s| s.text.clone()))
@@ -569,6 +613,11 @@ async fn apply<E: Embedder, V: VectorIndex>(
         }
         values.extend(got);
     }
+    let sweep = if cfg!(feature = "break_search_rebuild_sweep") {
+        0
+    } else {
+        SWEEP_SECTIONS
+    };
     let mut vectors = Vec::with_capacity(values.len());
     let mut it = values.into_iter();
     let mut stale = Vec::new();
@@ -583,20 +632,17 @@ async fn apply<E: Embedder, V: VectorIndex>(
                 metadata: metadata(&r.path, s, &r.commit),
             });
         }
-        if let Some(old) = state.files.get(&r.path) {
-            stale.extend((r.sections.len()..old.sections).map(|n| vector_id(&r.path, n)));
-        }
+        let old = state.files.get(&r.path).map_or(0, |e| e.sections);
+        stale.extend((r.sections.len()..old.max(sweep)).map(|n| vector_id(&r.path, n)));
     }
-    for p in gone {
-        if let Some(old) = state.files.get(p) {
-            stale.extend((0..old.sections).map(|n| vector_id(p, n)));
-        }
+    if !gone_first {
+        stale.extend(gone_ids);
     }
     for chunk in vectors.chunks(UPSERT_BATCH) {
         b.index.upsert(chunk).await?;
     }
-    if !stale.is_empty() {
-        b.index.delete(&stale).await?;
+    for chunk in stale.chunks(UPSERT_BATCH) {
+        b.index.delete(chunk).await?;
     }
     for p in gone {
         state.files.remove(p);
@@ -692,8 +738,8 @@ async fn step<S: Storage, E: Embedder, V: VectorIndex>(
     let mut gone = Vec::new();
     let mut pending_sections: usize = 0;
     while let Some(path) = todo.first().cloned() {
-        // Room for the embedder calls, one upsert, one delete, the state.
-        let calls = pending_sections.div_ceil(EMBED_BATCH) + 3;
+        // Room for the embedder calls and the index calls of apply.
+        let calls = pending_sections.div_ceil(EMBED_BATCH) + APPLY_CALLS;
         if looks + 1 + calls > max {
             break;
         }
@@ -861,6 +907,16 @@ pub async fn reindex<S: Storage, E: Embedder, V: VectorIndex>(
             _ => gone.push(path),
         }
     }
+    // A sync pass in progress walks an older commit: it must not embed
+    // these paths again with older text, nor drop a new one at its end.
+    if !cfg!(feature = "break_search_reindex_pass")
+        && let Some(pass) = state.pass.as_mut()
+    {
+        let touched: BTreeSet<&str> = paths.iter().copied().collect();
+        pass.todo.retain(|p| !touched.contains(p.as_str()));
+        pass.all.retain(|p| !touched.contains(p.as_str()));
+        pass.all.extend(ready.iter().map(|r| r.path.clone()));
+    }
     let n = apply(b, &mut state, ready, &gone).await?;
     b.index.save_state(&state.to_text()).await?;
     Ok(n)
@@ -1003,6 +1059,7 @@ pub async fn search<S: Storage, E: Embedder, V: VectorIndex>(
         MAX_RESULTS
     };
     let mut files: BTreeMap<(String, String), Option<String>> = BTreeMap::new();
+    let mut marked: BTreeMap<String, bool> = BTreeMap::new();
     let mut hits = Vec::new();
     let mut seen = BTreeSet::new();
     for m in matches {
@@ -1015,9 +1072,22 @@ pub async fn search<S: Storage, E: Embedder, V: VectorIndex>(
         if !shown(caller, &meta, include) || !seen.insert(m.id.clone()) {
             continue;
         }
-        let key = (meta.commit.clone(), meta.path.clone());
+        // The index may be older than the head: a folder marked or a file
+        // sealed or removed since is never shown, and the text comes from
+        // the head, never from the commit the vector was made at.
+        if !cfg!(feature = "break_search_head_marker")
+            && marked_at(store, &head, &meta.path, &mut marked).await?
+        {
+            continue;
+        }
+        let read_at = if cfg!(feature = "break_search_head_read") {
+            meta.commit.clone()
+        } else {
+            head.as_str().to_owned()
+        };
+        let key = (read_at.clone(), meta.path.clone());
         if !files.contains_key(&key) {
-            let at = CommitId::new(meta.commit.clone());
+            let at = CommitId::new(read_at.clone());
             let content = match store.read(&at, &meta.path).await {
                 Ok(Some(f)) if !sealed(&f.content) => Some(f.content),
                 Ok(_) | Err(StorageError::NotFound) => None,
@@ -1045,7 +1115,7 @@ pub async fn search<S: Storage, E: Embedder, V: VectorIndex>(
             first_line: meta.first_line,
             last_line: meta.last_line,
             score: m.score,
-            commit: meta.commit,
+            commit: read_at,
         });
     }
     let behind = !cfg!(feature = "break_search_behind")
@@ -1056,6 +1126,34 @@ pub async fn search<S: Storage, E: Embedder, V: VectorIndex>(
         head: head.as_str().to_owned(),
         behind_head: behind,
     })
+}
+
+/// True when a folder above `path` holds a marker at `at`. Answers are
+/// kept in `seen` by folder.
+async fn marked_at<S: Storage>(
+    store: &S,
+    at: &CommitId,
+    path: &str,
+    seen: &mut BTreeMap<String, bool>,
+) -> Result<bool, SearchError> {
+    for f in folders_above(path) {
+        let m = match seen.get(&f) {
+            Some(m) => *m,
+            None => {
+                let m = match store.read(at, &marker_path(&f)).await {
+                    Ok(x) => x.is_some(),
+                    Err(StorageError::NotFound) => false,
+                    Err(e) => return Err(storage(e)),
+                };
+                seen.insert(f, m);
+                m
+            }
+        };
+        if m {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The answer when a server has no embedder or index.
@@ -1141,7 +1239,17 @@ pub mod fake {
         }
     }
 
-    /// An index in memory, cosine similarity.
+    /// The most ids per upsert or delete, as Vectorize from a Worker.
+    pub const MAX_BATCH: usize = super::UPSERT_BATCH;
+    /// The most nearest vectors one query may ask for with metadata.
+    pub const MAX_TOP_K: usize = 50;
+    /// The most bytes of one vector's metadata.
+    pub const MAX_METADATA_BYTES: usize = 10 * 1024;
+    /// The most bytes of one vector id.
+    pub const MAX_ID_BYTES: usize = 64;
+
+    /// An index in memory, cosine similarity. It refuses what Vectorize
+    /// refuses, so a core change past those limits fails the tests.
     #[derive(Default)]
     pub struct MemoryIndex {
         /// Every vector, by id.
@@ -1156,6 +1264,17 @@ pub mod fake {
 
     impl VectorIndex for MemoryIndex {
         async fn upsert(&self, vectors: &[Vector]) -> Result<(), SearchError> {
+            if vectors.len() > MAX_BATCH {
+                return Err(SearchError::Failed("too many vectors in one upsert"));
+            }
+            for v in vectors {
+                if v.id.len() > MAX_ID_BYTES {
+                    return Err(SearchError::Failed("a vector id is too long"));
+                }
+                if v.metadata.to_string().len() > MAX_METADATA_BYTES {
+                    return Err(SearchError::Failed("vector metadata is too large"));
+                }
+            }
             let mut m = self.vectors.borrow_mut();
             for v in vectors {
                 m.insert(v.id.clone(), v.clone());
@@ -1163,6 +1282,9 @@ pub mod fake {
             Ok(())
         }
         async fn delete(&self, ids: &[String]) -> Result<(), SearchError> {
+            if ids.len() > MAX_BATCH {
+                return Err(SearchError::Failed("too many ids in one delete"));
+            }
             let mut m = self.vectors.borrow_mut();
             for id in ids {
                 m.remove(id);
@@ -1170,6 +1292,9 @@ pub mod fake {
             Ok(())
         }
         async fn query(&self, vector: &[f32], top_k: usize) -> Result<Vec<Match>, SearchError> {
+            if top_k > MAX_TOP_K {
+                return Err(SearchError::Failed("topK past the limit with metadata"));
+            }
             if self.exhausted.get() {
                 return Err(SearchError::Exhausted);
             }

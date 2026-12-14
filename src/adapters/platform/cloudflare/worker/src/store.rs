@@ -28,19 +28,23 @@ const OBJECT_NAME: &str = "login";
 #[durable_object]
 pub struct LoginStore {
     state: State,
+    env: Env,
 }
 
 impl DurableObject for LoginStore {
-    fn new(state: State, _env: Env) -> Self {
+    fn new(state: State, env: Env) -> Self {
         let _ = state.storage().sql().exec(
             "CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL)",
             None,
         );
-        Self { state }
+        Self { state, env }
     }
 
     async fn fetch(&self, mut req: Request) -> Result<Response> {
         if req.path() == SEARCH_STATE_PATH {
+            if !self.is_search_state_object() {
+                return Response::error("Not found", 404);
+            }
             return search_state(&self.state, req).await;
         }
         let body = req.bytes().await?;
@@ -53,6 +57,20 @@ impl DurableObject for LoginStore {
             }
             Err(e) => Response::error(e, 500),
         }
+    }
+}
+
+impl LoginStore {
+    /// True only on the instance named for the search state. Any failure
+    /// to tell answers false.
+    fn is_search_state_object(&self) -> bool {
+        let Ok(ns) = self.env.durable_object(BINDING) else {
+            return false;
+        };
+        let Ok(want) = ns.id_from_name(kb_platform_cloudflare::search::STATE_OBJECT) else {
+            return false;
+        };
+        self.state.id() == want
     }
 }
 
