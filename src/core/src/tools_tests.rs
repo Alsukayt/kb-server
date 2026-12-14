@@ -564,7 +564,7 @@ fn empty_reason_is_refused() {
 
 #[test]
 fn input_schemas_are_strict() {
-    let want: [(&str, &[&str], &[&str]); 11] = [
+    let want: [(&str, &[&str], &[&str]); 12] = [
         ("kb_status", &[], &[]),
         ("kb_router", &["area"], &[]),
         ("kb_read", &["path", "at", "section"], &["path"]),
@@ -637,7 +637,7 @@ fn input_schemas_are_strict() {
         }
         assert!(!def.description.is_empty());
     }
-    let write = &defs[9].input_schema["properties"];
+    let write = &defs[10].input_schema["properties"];
     assert_eq!(write["allow_shrink"]["type"], json!("boolean"));
     assert_eq!(write["content"]["type"], json!("string"));
 }
