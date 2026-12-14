@@ -3378,8 +3378,8 @@ pub async fn history_hides_another_persons_proposals<S: Storage>(store: S) {
     .await;
     let upper = hist_raw(
         &store,
-        "Users/Other-User/Proposals/2026-11.md",
-        "kb append Users/Other-User/Proposals/2026-11.md",
+        "users/third-user/proposals/2026-11.md",
+        "kb append users/third-user/proposals/2026-11.md",
         "their proposal 7c2",
     )
     .await;
@@ -3395,7 +3395,7 @@ pub async fn history_hides_another_persons_proposals<S: Storage>(store: S) {
         "users/other-user/proposals",
         "users/other-user/proposals/2026-12.md",
         "Users/Other-User/Proposals",
-        "USERS/other-user/PROPOSALS/2026-11.md",
+        "USERS/Third-User/PROPOSALS/2026-11.md",
         "users/Sample-User/proposals",
     ] {
         let h = hist_list(&store, path, "2000-01-01", None).await;

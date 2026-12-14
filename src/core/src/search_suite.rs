@@ -372,7 +372,7 @@ pub async fn search_hides_another_persons_proposals<S: Storage>(s: S) {
                 "# Proposals\n\n## Open\n\n- egret egret colony\n",
             ),
             (
-                "Users/Other-User/Proposals/2026-11.md",
+                "users/third-user/proposals/2026-11.md",
                 "# Proposals\n\n## Open\n\n- egret egret colony\n",
             ),
             (
