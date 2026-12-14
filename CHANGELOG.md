@@ -4,7 +4,7 @@ All notable changes are listed here, newest first. The versions follow
 semantic versioning. Before 1.0.0 a minor version may change the structure of
 a notes repository. A release that does so ships a migration and says so here.
 
-## Unreleased
+## 0.2.0 (14 December 2026)
 
 Version 0.2, for notes bases that grow large. A server at 0.2 works on a base
 at schema version 1. To get `.kb/limits.toml` and schema version 2, run

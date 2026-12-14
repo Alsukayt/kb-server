@@ -699,7 +699,7 @@ dependencies = [
 
 [[package]]
 name = "kb-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "serde_json",
@@ -708,7 +708,7 @@ dependencies = [
 
 [[package]]
 name = "kb-platform-cloudflare"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -724,7 +724,7 @@ dependencies = [
 
 [[package]]
 name = "kb-server-worker"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -747,7 +747,7 @@ dependencies = [
 
 [[package]]
 name = "kb-storage-github"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "kb-core",
  "miniz_oxide",
