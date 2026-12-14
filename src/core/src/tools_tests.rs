@@ -3474,3 +3474,69 @@ fn router_ignores_proposals() {
         assert!(!v.to_string().contains("proposals/"), "{args}: {v}");
     }
 }
+
+/// Another person's proposals, in several letter cases, and the caller's
+/// own.
+fn seeded_proposals() -> MemoryStore {
+    let s = seeded();
+    seed_files(
+        &s,
+        &[
+            ("users/other-user/proposals/2026-12.md", OTHER_PRIVATE),
+            ("Users/other-user/Proposals/2026-11.md", OTHER_PRIVATE),
+            ("USERS/other-user/PROPOSALS/2026-10.md", OTHER_PRIVATE),
+            ("users/Sample-User/proposals/2026-09.md", OTHER_PRIVATE),
+            ("users/sample-user/proposals/2026-12.md", OWN_PRIVATE),
+        ],
+    );
+    s
+}
+
+#[test]
+fn read_of_other_proposals_answers_like_missing() {
+    let s = seeded_proposals();
+    let h = head(&s);
+    let paths = [
+        "users/other-user/proposals/2026-12.md",
+        "Users/other-user/Proposals/2026-11.md",
+        "USERS/other-user/PROPOSALS/2026-10.md",
+        "users/Sample-User/proposals/2026-09.md",
+    ];
+    all_answer_like_missing(&s, &paths, None, ToolError::FileNotFound);
+    all_answer_like_missing(&s, &paths, Some(h.as_str()), ToolError::FileNotFound);
+    let own = ok(call(
+        &s,
+        &reader(),
+        "kb_read",
+        json!({ "path": "users/sample-user/proposals/2026-12.md" }),
+    ));
+    assert!(own.to_string().contains("OWN-PRIVATE-7c1"));
+}
+
+#[test]
+fn outline_of_other_proposals_answers_like_missing() {
+    let s = seeded_proposals();
+    for c in [reader(), writer()] {
+        let missing = failed(call(
+            &s,
+            &c,
+            "kb_outline",
+            json!({ "path": READABLE_MISSING }),
+        ));
+        for path in [
+            "users/other-user/proposals/2026-12.md",
+            "Users/other-user/Proposals/2026-11.md",
+        ] {
+            let got = failed(call(&s, &c, "kb_outline", json!({ "path": path })));
+            assert_eq!(got.to_json(), missing.to_json(), "{path}");
+            assert!(!got.to_json().to_string().contains("OTHER-PRIVATE"));
+        }
+    }
+    let own = ok(call(
+        &s,
+        &reader(),
+        "kb_outline",
+        json!({ "path": "users/sample-user/proposals/2026-12.md" }),
+    ));
+    assert_eq!(own["path"], json!("users/sample-user/proposals/2026-12.md"));
+}

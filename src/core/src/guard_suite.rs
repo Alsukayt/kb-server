@@ -170,6 +170,7 @@ macro_rules! guard_suite {
             propose_starts_a_new_file_each_month,
             propose_refuses_headings_and_now_in_the_fact,
             propose_refuses_crlf_and_empty_fact,
+            propose_refuses_control_and_format_characters_in_the_fact,
             propose_validates_the_source,
             propose_validates_the_target,
             propose_validates_the_dates,
@@ -3008,6 +3009,35 @@ pub async fn propose_refuses_crlf_and_empty_fact<S: Storage>(store: S) {
         refused(got, &WriteError::EmptyText);
     }
     assert_eq!(head(&s).await, before);
+}
+
+/// The fact holds no control character other than a line feed, no line
+/// or paragraph separator and no format character, like the source.
+pub async fn propose_refuses_control_and_format_characters_in_the_fact<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    let before = head(&s).await;
+    for fact in [
+        "a\tb",
+        "a\u{0}b",
+        "a\u{1b}[31mb",
+        "a\u{7f}b",
+        "a\u{85}b",
+        "a\u{2028}b",
+        "a\u{2029}b",
+        "a\u{202e}b",
+        "a\u{200b}b",
+        "a\u{feff}b",
+    ] {
+        assert_eq!(
+            propose_refusal(&s, propose_req(fact, TARGET)).await,
+            "ProposalFactCharacter",
+            "{fact:?}"
+        );
+    }
+    assert_eq!(head(&s).await, before);
+    propose(&s, &context(), propose_req("line one\nline two", TARGET))
+        .await
+        .expect("a fact of several lines is accepted");
 }
 
 /// The source is one line of plain text: not empty, at most 300 bytes, no

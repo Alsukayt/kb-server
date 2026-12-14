@@ -1427,3 +1427,45 @@ fn size_limit_measures_plaintext_through_the_encrypting_store() {
         }
     );
 }
+
+#[test]
+fn kb_propose_into_an_encrypted_users_folder_stores_only_ciphertext() {
+    let s = wrap_listed(
+        memory(&[
+            ("users/sample-user/.sensitive", ""),
+            ("users/sample-user/README.md", "# Me\n"),
+        ]),
+        confirmed(master(1)),
+        "users/sample-user",
+    );
+    let w = Caller::new("sample-user", Scope::Write, "c", "s").unwrap();
+    let info = ServerInfo {
+        build: "test".to_owned(),
+        credential: None,
+        find_plan: Default::default(),
+        today: Some("2026-12-14".to_owned()),
+    };
+    block_on(dispatch(
+        &s,
+        &info,
+        &w,
+        "kb_propose",
+        &json!({
+            "fact": SECRET_TEXT,
+            "source": "invented conversation",
+            "stated": "2026-12-14",
+            "target": "projects/alpha/overview.md",
+            "reason": "test",
+        }),
+    ))
+    .expect("propose");
+    let path = "users/sample-user/proposals/2026-12.md";
+    let stored = raw(&s, path).expect("proposals file");
+    assert!(matches!(seal::parse_file(&stored), FileForm::Sealed(_)));
+    for t in [SECRET_TEXT, "invented conversation", "projects/alpha"] {
+        assert!(!stored.contains(t), "{t}");
+    }
+    let got = block_on(dispatch(&s, &info, &w, "kb_read", &json!({"path": path}))).expect("read");
+    let content = got["content"].as_str().expect("content");
+    assert!(content.contains(SECRET_TEXT), "{content}");
+}

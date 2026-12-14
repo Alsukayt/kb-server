@@ -80,6 +80,9 @@ pub enum WriteError {
     ProposalHeadingInText,
     /// The fact of a proposal holds a line that is only the word Now.
     ProposalNow,
+    /// The fact of a proposal holds a control character other than a line
+    /// feed, a line or paragraph separator, or a format character.
+    ProposalFactCharacter,
     /// The source of a proposal is empty, too long, or not one line of
     /// plain text.
     ProposalSource,
@@ -191,6 +194,9 @@ impl fmt::Display for WriteError {
             WriteError::ProposalNow => {
                 f.write_str("the fact must not hold a line that is only the word Now")
             }
+            WriteError::ProposalFactCharacter => f.write_str(
+                "the fact must be plain text: no control character other than a line feed, no line or paragraph separator, no format character",
+            ),
             WriteError::ProposalSource => f.write_str(
                 "the source must be one line of plain text, 1 to 300 bytes: the conversation or the file the fact came from",
             ),
@@ -283,6 +289,7 @@ impl fmt::Debug for WriteError {
             WriteError::ProposalStatusOnly => f.write_str("ProposalStatusOnly"),
             WriteError::ProposalHeadingInText => f.write_str("ProposalHeadingInText"),
             WriteError::ProposalNow => f.write_str("ProposalNow"),
+            WriteError::ProposalFactCharacter => f.write_str("ProposalFactCharacter"),
             WriteError::ProposalSource => f.write_str("ProposalSource"),
             WriteError::ProposalTarget => f.write_str("ProposalTarget"),
             WriteError::ProposalDate => f.write_str("ProposalDate"),

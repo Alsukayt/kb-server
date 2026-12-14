@@ -721,3 +721,45 @@ fn find_skips_proposals_unless_the_area_is_proposals() {
         );
     }
 }
+
+#[test]
+fn find_refuses_another_persons_proposals() {
+    let files = vec![
+        (
+            "users/sample-user/proposals/2026-12.md".to_owned(),
+            format!("# Proposals\n\n{NEEDLE} OWN-PROP-5e2\n"),
+        ),
+        (
+            "users/other-user/proposals/2026-12.md".to_owned(),
+            format!("# Proposals\n\n{NEEDLE} OTHER-PROP-5e2\n"),
+        ),
+        (
+            "Users/other-user/Proposals/2026-11.md".to_owned(),
+            format!("# Proposals\n\n{NEEDLE} OTHER-PROP-5e2 caps\n"),
+        ),
+    ];
+    let s = store_with(&files);
+    for plan in PLANS {
+        let missing = error(
+            &s,
+            plan,
+            json!({ "text": NEEDLE, "area": "projects/nothing" }),
+        );
+        for area in [
+            "users/other-user/proposals",
+            "Users/other-user/Proposals",
+            "USERS/other-user/PROPOSALS",
+            "users/Sample-User/proposals",
+        ] {
+            let got = error(&s, plan, json!({ "text": NEEDLE, "area": area }));
+            assert_eq!(got, missing, "{plan:?} {area}");
+            assert!(!got.contains("OTHER-PROP-5e2"), "{plan:?} {area}");
+        }
+        let v = ok(&s, plan, "users/sample-user/proposals");
+        assert_eq!(
+            paths(&v),
+            vec!["users/sample-user/proposals/2026-12.md"],
+            "{plan:?}"
+        );
+    }
+}
