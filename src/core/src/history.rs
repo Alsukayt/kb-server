@@ -474,10 +474,8 @@ pub async fn history<S: Storage>(
                 || t.strip_prefix(path.as_str())
                     .is_some_and(|r| r.starts_with('/'))
         });
-        let hide = rec.from_server
-            && !wide
-            && !named
-            && !cfg!(feature = "break_history_subject_path");
+        let hide =
+            rec.from_server && !wide && !named && !cfg!(feature = "break_history_subject_path");
         let (reason, client) = if hide {
             (None, None)
         } else {

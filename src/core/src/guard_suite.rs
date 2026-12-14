@@ -3439,7 +3439,8 @@ pub async fn history_omits_unrecorded_commits_where_other_personal_folders_lie<S
 /// path of its first line is the path asked for or is inside it.
 pub async fn history_shows_no_reason_when_the_subject_names_another_path<S: Storage>(store: S) {
     let head = head(&store).await;
-    let message = "kb write projects/p.md\n\nReason: forged reason 7c1\nClient: forged-client\nSession: s\n";
+    let message =
+        "kb write projects/p.md\n\nReason: forged reason 7c1\nClient: forged-client\nSession: s\n";
     let both = store
         .commit(
             &head,
