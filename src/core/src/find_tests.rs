@@ -698,7 +698,9 @@ fn find_skips_proposals_unless_the_area_is_proposals() {
         ),
         (
             "users/sample-user/proposals/2026-12.md".to_owned(),
-            format!("# Proposals\n\n## Entries\n\n- id: p-0123456789ab\n  fact:\n    {NEEDLE} PROP-5e2\n"),
+            format!(
+                "# Proposals\n\n## Entries\n\n- id: p-0123456789ab\n  fact:\n    {NEEDLE} PROP-5e2\n"
+            ),
         ),
     ];
     let s = store_with(&files);
@@ -706,7 +708,10 @@ fn find_skips_proposals_unless_the_area_is_proposals() {
         for area in ["", "users", "users/sample-user"] {
             let v = ok(&s, plan, area);
             assert!(!v.to_string().contains("PROP-5e2"), "{plan:?} {area}: {v}");
-            assert!(!paths(&v).iter().any(|p| p.contains("proposals")), "{plan:?} {area}");
+            assert!(
+                !paths(&v).iter().any(|p| p.contains("proposals")),
+                "{plan:?} {area}"
+            );
         }
         let v = ok(&s, plan, "users/sample-user/proposals");
         assert_eq!(

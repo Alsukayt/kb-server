@@ -2921,7 +2921,11 @@ pub async fn propose_creates_the_month_file<S: Storage>(store: S) {
     let p = proposed(&s, propose_req(FACT, TARGET)).await;
     assert!(p.id.starts_with("p-"), "{}", p.id);
     assert_eq!(p.id.len(), 14, "{}", p.id);
-    assert!(p.id[2..].bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+    assert!(
+        p.id[2..]
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    );
     let first = format!(
         "# Proposals\n\n## Entries\n\n{}",
         entry_of(&p.id, &format!("    {FACT}\n"))
@@ -2956,7 +2960,10 @@ pub async fn propose_starts_a_new_file_each_month<S: Storage>(store: S) {
     let jan = at_head(&s, "users/sample-user/proposals/2027-01.md")
         .await
         .expect("new month file");
-    assert!(jan.starts_with("# Proposals\n\n## Entries\n\n- id: "), "{jan}");
+    assert!(
+        jan.starts_with("# Proposals\n\n## Entries\n\n- id: "),
+        "{jan}"
+    );
 }
 
 /// The fact holds no heading line, ATX or setext, and no line that is
@@ -3009,10 +3016,22 @@ pub async fn propose_validates_the_source<S: Storage>(store: S) {
     let s = Probe::new(store);
     let before = head(&s).await;
     let long = "s".repeat(301);
-    for source in ["", "  ", "a\nb", "a\r", "a\u{2028}b", "a\u{202e}b", long.as_str()] {
+    for source in [
+        "",
+        "  ",
+        "a\nb",
+        "a\r",
+        "a\u{2028}b",
+        "a\u{202e}b",
+        long.as_str(),
+    ] {
         let mut req = propose_req(FACT, TARGET);
         req.source = source;
-        assert_eq!(propose_refusal(&s, req).await, "ProposalSource", "{source:?}");
+        assert_eq!(
+            propose_refusal(&s, req).await,
+            "ProposalSource",
+            "{source:?}"
+        );
     }
     assert_eq!(head(&s).await, before);
     let ok = "s".repeat(300);
@@ -3050,7 +3069,14 @@ pub async fn propose_validates_the_target<S: Storage>(store: S) {
 pub async fn propose_validates_the_dates<S: Storage>(store: S) {
     let s = Probe::new(store);
     let before = head(&s).await;
-    for stated in ["", "2026-12-15", "2026-13-01", "2026-12-32", "13-12-2026", "2026-12-1"] {
+    for stated in [
+        "",
+        "2026-12-15",
+        "2026-13-01",
+        "2026-12-32",
+        "13-12-2026",
+        "2026-12-1",
+    ] {
         let mut req = propose_req(FACT, TARGET);
         req.stated = stated;
         assert_eq!(propose_refusal(&s, req).await, "ProposalDate", "{stated:?}");
@@ -3074,7 +3100,11 @@ pub async fn propose_refuses_a_bad_folder<S: Storage>(store: S) {
     for folder in ["", "a/b", "..", "Other", "archive"] {
         let mut req = propose_req(FACT, TARGET);
         req.folder = folder;
-        assert_eq!(propose_refusal(&s, req).await, "ProposalFolder", "{folder:?}");
+        assert_eq!(
+            propose_refusal(&s, req).await,
+            "ProposalFolder",
+            "{folder:?}"
+        );
     }
     assert_eq!(head(&s).await, before);
 }
@@ -3161,12 +3191,27 @@ pub async fn proposals_edit_changes_only_the_status<S: Storage>(store: S) {
     let p_status = format!("- id: {}\n  status: proposed", p.id);
     let q_status = format!("- id: {}\n  status: proposed", q.id);
     let bad: Vec<(String, String)> = vec![
-        (format!("    {FACT}"), "    The sample tool is named Pen.".to_owned()),
-        (p_status.clone(), format!("- id: {}\n  status: accepted", p.id)),
-        (p_status.clone(), format!("- id: {}\n  status: accepted zz", p.id)),
+        (
+            format!("    {FACT}"),
+            "    The sample tool is named Pen.".to_owned(),
+        ),
+        (
+            p_status.clone(),
+            format!("- id: {}\n  status: accepted", p.id),
+        ),
+        (
+            p_status.clone(),
+            format!("- id: {}\n  status: accepted zz", p.id),
+        ),
         (p_status.clone(), format!("- id: {}\n  status: done", p.id)),
-        (p_status.clone(), format!("- id: {}\n  status: rejected\n  extra: x", p.id)),
-        (p_status.clone(), format!("- id: p-000000000000\n  status: rejected")),
+        (
+            p_status.clone(),
+            format!("- id: {}\n  status: rejected\n  extra: x", p.id),
+        ),
+        (
+            p_status.clone(),
+            "- id: p-000000000000\n  status: rejected".to_owned(),
+        ),
         (
             format!("{p_status}\n  stated: 2026-12-13"),
             format!("- id: {}\n  status: rejected\n  stated: 2026-12-01", p.id),
@@ -3174,7 +3219,12 @@ pub async fn proposals_edit_changes_only_the_status<S: Storage>(store: S) {
         (format!("\n- id: {}", q.id), "\n".to_owned()),
     ];
     for (passage, replacement) in &bad {
-        let got = writes::edit(&s, &context(), edit_req(PROPOSALS, &sha, passage, replacement)).await;
+        let got = writes::edit(
+            &s,
+            &context(),
+            edit_req(PROPOSALS, &sha, passage, replacement),
+        )
+        .await;
         refused_as(got, "ProposalStatusOnly");
     }
     assert_eq!(head(&s).await, before);
@@ -3187,15 +3237,13 @@ pub async fn proposals_edit_changes_only_the_status<S: Storage>(store: S) {
     assert!(got.is_ok(), "{got:?}");
     let text = at_head(&s, PROPOSALS).await.expect("file");
     assert!(text.contains(&format!("{}\n{accepted}\n", p.id)), "{text}");
-    assert!(text.contains(&format!("{}\n  status: rejected\n", q.id)), "{text}");
+    assert!(
+        text.contains(&format!("{}\n  status: rejected\n", q.id)),
+        "{text}"
+    );
     // An accepted or rejected entry never goes back.
     let sha = sha_at_head(&s, PROPOSALS).await;
-    let got = writes::edit(
-        &s,
-        &context(),
-        edit_req(PROPOSALS, &sha, &to, &q_status),
-    )
-    .await;
+    let got = writes::edit(&s, &context(), edit_req(PROPOSALS, &sha, &to, &q_status)).await;
     refused_as(got, "ProposalStatusOnly");
     let again = format!("- id: {}\n{accepted}", q.id);
     let got = writes::edit(&s, &context(), edit_req(PROPOSALS, &sha, &to, &again)).await;

@@ -3362,13 +3362,21 @@ const MY_PROPOSALS: &str = "users/sample-user/proposals/2026-12.md";
 #[test]
 fn propose_writes_only_into_the_callers_folder() {
     let s = seeded();
-    let v = ok(call(&s, &writer(), "kb_propose", valid_args("kb_propose", "")));
+    let v = ok(call(
+        &s,
+        &writer(),
+        "kb_propose",
+        valid_args("kb_propose", ""),
+    ));
     assert_eq!(v["path"], json!(MY_PROPOSALS));
     let id = v["id"].as_str().expect("id");
     assert!(id.starts_with("p-"), "{id}");
     assert_eq!(v["rules"], standard_rules());
     let text = at_head(&s, MY_PROPOSALS).expect("proposals file");
-    assert!(text.contains(&format!("- id: {id}\n  status: proposed\n")), "{text}");
+    assert!(
+        text.contains(&format!("- id: {id}\n  status: proposed\n")),
+        "{text}"
+    );
     assert!(text.contains(&format!("  client: {CLIENT}\n")), "{text}");
     assert_eq!(at_head(&s, "users/other-user/proposals/2026-12.md"), None);
     let before = head(&s);
@@ -3395,11 +3403,19 @@ fn propose_writes_only_into_the_callers_folder() {
 fn propose_target_must_be_writable_by_the_caller() {
     let s = seeded();
     let before = head(&s);
-    for target in ["users/other-user/notes.md", "rules/org.md", "Users/other-user/x.md"] {
+    for target in [
+        "users/other-user/notes.md",
+        "rules/org.md",
+        "Users/other-user/x.md",
+    ] {
         let mut args = valid_args("kb_propose", "");
         args["target"] = json!(target);
         let f = failed(call(&s, &writer(), "kb_propose", args));
-        assert_eq!(format!("{:?}", f.error), "Write(ProposalTarget)", "{target}");
+        assert_eq!(
+            format!("{:?}", f.error),
+            "Write(ProposalTarget)",
+            "{target}"
+        );
         assert_eq!(f.to_json()["absolute_rules"], standard_absolute());
     }
     assert_eq!(head(&s), before);
@@ -3413,7 +3429,12 @@ fn read_grant_never_sees_propose() {
     assert!(!names(&tool_definitions(Scope::Read)).contains(&"kb_propose"));
     assert!(names(&tool_definitions(Scope::Write)).contains(&"kb_propose"));
     let before = head(&s);
-    let f = failed(call(&s, &reader(), "kb_propose", valid_args("kb_propose", "")));
+    let f = failed(call(
+        &s,
+        &reader(),
+        "kb_propose",
+        valid_args("kb_propose", ""),
+    ));
     assert_eq!(f.error, ToolError::UnknownTool);
     assert_eq!(head(&s), before);
 }
@@ -3443,7 +3464,11 @@ fn router_ignores_proposals() {
             "# Proposals\n\n## Entries\n\n- id: p-0123456789ab\n  fact:\n    PROPOSAL-7c1\n",
         )],
     );
-    for args in [json!({}), json!({ "area": "users/sample-user" }), json!({ "area": "root" })] {
+    for args in [
+        json!({}),
+        json!({ "area": "users/sample-user" }),
+        json!({ "area": "root" }),
+    ] {
         let v = ok(call(&s, &writer(), "kb_router", args.clone()));
         assert!(!v.to_string().contains("PROPOSAL-7c1"), "{args}: {v}");
         assert!(!v.to_string().contains("proposals/"), "{args}: {v}");

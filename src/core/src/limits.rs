@@ -458,7 +458,11 @@ mod tests {
             assert_eq!(kind_of(p), Kind::Log, "{p}");
             assert_eq!(Limits::default().max_for(p), DEFAULT.log_max_bytes, "{p}");
         }
-        for p in ["users/sample-user/proposals.md", "projects/proposals/a.md", "proposals/a.md"] {
+        for p in [
+            "users/sample-user/proposals.md",
+            "projects/proposals/a.md",
+            "proposals/a.md",
+        ] {
             assert_eq!(kind_of(p), Kind::Note, "{p}");
         }
     }

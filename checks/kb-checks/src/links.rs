@@ -188,8 +188,8 @@ pub fn check_unnamed_notes(notes: &Notes, report: &mut Report) {
         let p = n.path.as_str();
         let in_scope = p.starts_with("projects/") || p.starts_with("users/");
         // Proposals are not notes: no router names them.
-        let proposal = kb_core::path::is_proposals_path(p)
-            && !cfg!(feature = "break_check_proposals_routing");
+        let proposal =
+            kb_core::path::is_proposals_path(p) && !cfg!(feature = "break_check_proposals_routing");
         if in_scope && !proposal && !skipped_as_archive(p) && !is_router(p) && !named.contains(p) {
             report.push(2, Level::Warn, p, 0, "note is not named in any router");
         }

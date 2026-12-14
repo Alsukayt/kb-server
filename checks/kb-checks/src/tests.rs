@@ -2066,7 +2066,10 @@ fn proposals_hold_to_the_log_limits() {
     let fx = Fx::new(&[("users/ann/proposals/2026-12.md", &big)]);
     let l = fx.lines(9);
     assert_eq!(l.len(), 1, "{l:?}");
-    assert!(l[0].starts_with("9\twarn\tusers/ann/proposals/2026-12.md\t-\t"), "{l:?}");
+    assert!(
+        l[0].starts_with("9\twarn\tusers/ann/proposals/2026-12.md\t-\t"),
+        "{l:?}"
+    );
 }
 
 /// A file in a proposals folder is users/<login>/proposals/YYYY-MM.md.
@@ -2075,6 +2078,8 @@ fn proposals_file_with_another_name_warns() {
     let fx = Fx::new(&[("users/ann/proposals/notes.md", PROPOSAL_FILE)]);
     assert_eq!(
         fx.lines(9),
-        vec!["9\twarn\tusers/ann/proposals/notes.md\t-\ta proposals file is not users/<login>/proposals/YYYY-MM.md"]
+        vec![
+            "9\twarn\tusers/ann/proposals/notes.md\t-\ta proposals file is not users/<login>/proposals/YYYY-MM.md"
+        ]
     );
 }

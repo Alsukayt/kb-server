@@ -170,9 +170,9 @@ fn check_target(target: &str) -> Result<(), WriteError> {
 
 fn check_source(source: &str) -> Result<&str, WriteError> {
     let s = source.trim();
-    let plain = !source.chars().any(|c| {
-        c.is_control() || commit::is_separator(c) || commit::is_format(c)
-    });
+    let plain = !source
+        .chars()
+        .any(|c| c.is_control() || commit::is_separator(c) || commit::is_format(c));
     let fits = !s.is_empty() && s.len() <= MAX_SOURCE_BYTES;
     if (plain && fits) || cfg!(feature = "break_proposal_source") {
         Ok(s)
@@ -219,7 +219,11 @@ pub async fn propose<S: Storage>(
         Some(f) => f.content.clone(),
         None => new_proposals_file(),
     };
-    writes::refuse_cr(&file, CrIn::File, cfg!(feature = "break_proposal_crlf_file"))?;
+    writes::refuse_cr(
+        &file,
+        CrIn::File,
+        cfg!(feature = "break_proposal_crlf_file"),
+    )?;
 
     let client = ctx.client.trim();
     let seed = format!(
@@ -273,8 +277,14 @@ pub async fn propose<S: Storage>(
         path: file_path.as_str().to_owned(),
         content,
     }];
-    let commit =
-        commit::commit(store, &head, Action::Propose(file_path.as_str()), changes, ctx).await?;
+    let commit = commit::commit(
+        store,
+        &head,
+        Action::Propose(file_path.as_str()),
+        changes,
+        ctx,
+    )
+    .await?;
     Ok(Proposed {
         outcome: WriteOutcome {
             commit,

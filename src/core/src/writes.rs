@@ -561,7 +561,9 @@ fn refuse_proposal_edit(old: &str, new: &str) -> Result<(), WriteError> {
     }
     let a: Vec<&str> = old.split('\n').collect();
     let b: Vec<&str> = new.split('\n').collect();
-    let changed: Vec<usize> = (0..a.len().min(b.len())).filter(|i| a[*i] != b[*i]).collect();
+    let changed: Vec<usize> = (0..a.len().min(b.len()))
+        .filter(|i| a[*i] != b[*i])
+        .collect();
     let one = a.len() == b.len() && changed.len() == 1;
     let status_ok = changed.first().is_some_and(|i| {
         (a[*i] == STATUS_PROPOSED || cfg!(feature = "break_proposal_status_from"))

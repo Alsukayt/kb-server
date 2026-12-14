@@ -274,7 +274,11 @@ fn another_persons_private_folder_answers_as_missing() {
 #[test]
 fn every_note_outside_the_archive_has_title_and_updated() {
     for (rel, text) in example_files() {
-        if !rel.ends_with(".md") || rel.starts_with("archive/") {
+        // Proposals are not notes: a month file has no frontmatter.
+        if !rel.ends_with(".md")
+            || rel.starts_with("archive/")
+            || kb_core::path::is_proposals_path(&rel)
+        {
             continue;
         }
         let mut lines = text.lines();
