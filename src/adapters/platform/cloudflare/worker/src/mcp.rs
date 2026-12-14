@@ -5,10 +5,11 @@ use crate::crypto::{self, WebCipher};
 use crate::fetch::GitHubTransport;
 use crate::json;
 use crate::login::{body_capped, notes};
+use crate::search::Search;
 use crate::store::storage;
 use kb_core::encrypted::backup_digest;
 use kb_core::tools::TOOLS;
-use kb_core::{Caller, Scope, ServerInfo, dispatch, tool_definitions};
+use kb_core::{Caller, Scope, ServerInfo, dispatch_with, dispatch_with_plain, tool_definitions};
 use kb_core::{EncryptingStore, KeyState};
 use kb_platform_cloudflare::grant::Grant;
 use kb_platform_cloudflare::limits::MAX_BODY_BYTES;
@@ -48,14 +49,26 @@ struct ToolCtx {
     store: EncryptingStore<GitHubStore<GitHubTransport>, WebCipher>,
     info: ServerInfo,
     caller: Caller,
+    search: Option<Search>,
 }
 
 impl ToolCtx {
     async fn run(&self, name: &str, args: Value) -> ToolResult {
+        let backend = self.search.as_ref().map(Search::backend);
+        let b = backend.as_ref();
         let answer = if cfg!(feature = "break_encrypting_store") {
-            dispatch(self.store.inner(), &self.info, &self.caller, name, &args).await
+            dispatch_with(self.store.inner(), &self.info, &self.caller, name, &args, b).await
         } else {
-            dispatch(&self.store, &self.info, &self.caller, name, &args).await
+            dispatch_with_plain(
+                &self.store,
+                self.store.inner(),
+                &self.info,
+                &self.caller,
+                name,
+                &args,
+                b,
+            )
+            .await
         };
         match answer {
             Ok(v) => ToolResult::text(v.to_string()),
@@ -88,7 +101,7 @@ fn server(ctx: Rc<ToolCtx>, scope: Scope) -> McpServer {
     };
     let listed: Vec<&str> = tool_definitions(shown).iter().map(|d| d.name).collect();
     let mut b = McpServer::builder(provider::SERVICE_NAME, env!("CARGO_PKG_VERSION"));
-    register!(b, listed, ctx, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9);
+    register!(b, listed, ctx, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10);
     b.build()
 }
 
@@ -190,6 +203,7 @@ pub async fn serve(mut req: Request, env: &Env, s: &Settings) -> Result<Response
         store,
         info,
         caller,
+        search: Search::from_env(env),
     });
 
     let mut init = RequestInit::new();

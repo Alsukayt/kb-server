@@ -63,6 +63,10 @@ worker = "=0.8.7"
 turbomcp-wasm = { version = "=3.7.2", default-features = false, features = ["cloudflare"] }
 schemars = "1.2"
 wasm-bindgen = "=0.2.130"
+# The Vectorize binding, which workers-rs 0.8 does not wrap: plain calls on
+# the JavaScript object (src/search.rs).
+js-sys = "=0.3.107"
+wasm-bindgen-futures = "=0.4.80"
 async-trait = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.154"

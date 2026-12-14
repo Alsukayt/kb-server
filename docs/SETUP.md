@@ -591,6 +591,62 @@ https://developers.cloudflare.com/workers/configuration/secrets/ (read 3
 December 2026): with `secrets.required` set, a deploy fails with a clear
 error if a required secret is missing, and it only checks that they exist.
 
+### The search index
+
+`kb_search` searches the notes by meaning, so a question in Arabic finds an
+English note and the reverse. It needs two bindings, both declared in
+`wrangler.toml` between the lines `# BEGIN search bindings` and
+`# END search bindings`:
+
+| Binding | What it is |
+| --- | --- |
+| `AI` | Workers AI. It makes the embeddings with the model `@cf/baai/bge-m3`. |
+| `VECTORIZE` | A Vectorize index named `kb-search`, 1024 dimensions, cosine. |
+
+Create the index once, after you log in and before the first deploy:
+
+```
+npx.cmd wrangler vectorize create kb-search --dimensions=1024 --metric=cosine
+```
+
+A deploy fails while that index does not exist. To run without search,
+delete the block between the two marker lines before you deploy. Then
+`kb_search` answers that search is not configured and points to `kb_find`.
+
+What leaves the notes repository: the text of each section is sent to
+Workers AI to be embedded, inside your Cloudflare account. A note in a
+folder marked sensitive (every encrypted folder is one) is never sent and
+never indexed. The index stores only the path, the line range, the commit
+and the kind of each section, never its text and never its heading.
+
+The index fills itself. The hourly trigger that sweeps the login store also
+compares the index with the branch head and embeds what changed, at most 30
+storage requests per run on the free plan. A large base takes a few hours
+the first time. Every write through the server re-embeds the sections it
+changed right after its commit. Until the next hourly run, `kb_search`
+says the index is behind the head.
+
+To rebuild the index from git, set `KB_SEARCH_REBUILD` to `head` or to a
+full commit id with your next deploy. Each new value runs once, on the next
+hourly run:
+
+```
+npx.cmd wrangler deploy --var KB_SEARCH_REBUILD:head
+```
+
+Free allowances, read on 14 December 2026:
+
+- Workers AI: 10,000 Neurons a day on every plan; `bge-m3` costs 1,075
+  Neurons per million input tokens. Past the allowance, operations fail
+  with an error until 00:00 UTC
+  (https://developers.cloudflare.com/workers-ai/platform/pricing/).
+- Vectorize on the free plan: 30 million queried and 5 million stored
+  vector dimensions a month, so about 4,800 sections at 1024 dimensions
+  (https://developers.cloudflare.com/vectorize/platform/pricing/).
+
+When an allowance is used up, `kb_search` refuses and points to `kb_find`
+and `kb_outline`. Writes still land; the index catches up later.
+
 ### First deploy: the code and the six secrets together
 
 A Worker that was never deployed has no secrets yet, and the required list
@@ -1096,7 +1152,11 @@ with GitHub simulated: `kb_status` 2, `kb_router` 13, `kb_read` 12,
 `kb_outline` 12, `kb_append` 23, `kb_edit` 23, `kb_replace_section` 23,
 `kb_write` 22, `kb_move` 23, `kb_find` 13 on a
 small area (22 on an own area of a few folders; on the paid plan 11 to 12,
-the archive being 2 of them). The sign in
+the archive being 2 of them). With the search bindings, counted, not
+measured: `kb_search` adds 3 calls (the index state, the embedding, the
+query) and one note read per file it returns, at most 10, so at most 24.
+Each write adds about 9 for its re-embed, and `kb_move` about 16 for its two
+paths, so a move may reach about 39, inside 50 but above 33. The sign in
 callback adds 2 requests to GitHub and 5 for the identity map. A deep folder
 tree costs more reads. A Worker size limit of 64 MiB applies to the free
 plan, and the built Worker is well inside it.

@@ -11,3 +11,4 @@ node_modules/
 *.env.local
 src/adapters/platform/cloudflare/worker/build/
 src/adapters/platform/cloudflare/worker/dist/
+src/adapters/platform/cloudflare/worker/wrangler.local-test.toml

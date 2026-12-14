@@ -28,18 +28,25 @@ const OBJECT_NAME: &str = "login";
 #[durable_object]
 pub struct LoginStore {
     state: State,
+    env: Env,
 }
 
 impl DurableObject for LoginStore {
-    fn new(state: State, _env: Env) -> Self {
+    fn new(state: State, env: Env) -> Self {
         let _ = state.storage().sql().exec(
             "CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL)",
             None,
         );
-        Self { state }
+        Self { state, env }
     }
 
     async fn fetch(&self, mut req: Request) -> Result<Response> {
+        if req.path() == SEARCH_STATE_PATH {
+            if !self.is_search_state_object() {
+                return Response::error("Not found", 404);
+            }
+            return search_state(&self.state, req).await;
+        }
         let body = req.bytes().await?;
         let tables = SqlTables(self.state.storage().sql());
         match apply_json(&tables, &body) {
@@ -50,6 +57,46 @@ impl DurableObject for LoginStore {
             }
             Err(e) => Response::error(e, 500),
         }
+    }
+}
+
+impl LoginStore {
+    /// True only on the instance named for the search state. Any failure
+    /// to tell answers false.
+    fn is_search_state_object(&self) -> bool {
+        let Ok(ns) = self.env.durable_object(BINDING) else {
+            return false;
+        };
+        let Ok(want) = ns.id_from_name(kb_platform_cloudflare::search::STATE_OBJECT) else {
+            return false;
+        };
+        self.state.id() == want
+    }
+}
+
+/// The path of the search index state, answered only by the instance
+/// named kb_platform_cloudflare::search::STATE_OBJECT. It holds paths,
+/// blob shas and commits, never note text.
+pub const SEARCH_STATE_PATH: &str = "/search-state";
+
+const SEARCH_STATE_KEY: &str = "search/state";
+
+async fn search_state(state: &State, mut req: Request) -> Result<Response> {
+    let t = SqlTables(state.storage().sql());
+    match req.method() {
+        Method::Get => match t.get(SEARCH_STATE_KEY) {
+            Ok(Some(v)) => Response::ok(v),
+            Ok(None) => Response::error("Not found", 404),
+            Err(e) => Response::error(e, 500),
+        },
+        Method::Put => {
+            let body = req.text().await?;
+            match t.put(SEARCH_STATE_KEY, &body) {
+                Ok(()) => Response::ok("ok"),
+                Err(e) => Response::error(e, 500),
+            }
+        }
+        _ => Response::error("Method not allowed", 405),
     }
 }
 

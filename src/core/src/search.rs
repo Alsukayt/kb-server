@@ -1,0 +1,1326 @@
+//! kb_search: search by meaning, over an index of embeddings.
+//!
+//! The unit is one section: a heading line down to the next heading of the
+//! same or a higher level, as kb_read cuts a section. Lines before the
+//! first heading form one more section with an empty heading.
+//!
+//! The index is derived data. Git stays the source of truth, and
+//! [`rebuild`] makes the whole index again from git at any commit. The
+//! core never talks to a provider: the platform gives an [`Embedder`] and a
+//! [`VectorIndex`]. The tests use [`fake::FakeEmbedder`] and
+//! [`fake::MemoryIndex`].
+//!
+//! Guards, each with a test in the guard suite:
+//!
+//! - Nothing under a folder marked sensitive (it, or a folder above it,
+//!   holds the marker `.sensitive`) is ever embedded. Encrypted folders
+//!   always hold that marker. A file whose text is still an encrypted file
+//!   is never embedded either. When a folder becomes sensitive, its
+//!   vectors are deleted by the next update.
+//! - Vector metadata holds only the path, the line range, the commit and
+//!   the kind of the unit ([`META_KEYS`]). Never note text, not even the
+//!   heading: kb_search reads the heading and the snippet from git.
+//! - kb_search skips `logs/` and `users/<login>/proposals/` unless asked,
+//!   never returns another person's `users/<login>/personal/`, dot folders
+//!   or `archive/`, and caps its answer at [`MAX_RESULTS`].
+//! - Every answer names the commit the index was built at and says
+//!   whether it is behind the branch head.
+//! - When the provider's allowance is used up, kb_search refuses with
+//!   [`SearchError::Exhausted`], whose message names kb_find and
+//!   kb_outline.
+//!
+//! Updates: a write through the server calls [`reindex`] for the paths it
+//! changed, after the commit landed. The scheduled sync ([`sync`]) walks
+//! the tree at the head, reads each note and re-embeds those whose blob
+//! sha changed, a budget of storage requests at a time, so a large base is
+//! done over several runs. kb_related (v0.3 slice F) reuses
+//! [`VectorIndex::query`] and [`vector_id`].
+
+use crate::caller::Caller;
+use crate::markdown;
+use crate::seal::{self, FileForm};
+use crate::storage::{CommitId, EntryKind, Storage, StorageError};
+use serde_json::{Map, Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+/// The embedding model on Workers AI. 1024 dimensions, many languages.
+pub const MODEL: &str = "@cf/baai/bge-m3";
+
+/// The dimensions of [`MODEL`]. The Vectorize index is created with them.
+pub const DIMENSIONS: usize = 1024;
+
+/// The most bytes of a query. Invented.
+pub const MAX_QUERY_BYTES: usize = 500;
+
+/// The most hits in one answer. Invented.
+pub const MAX_RESULTS: usize = 10;
+
+/// How many nearest vectors one query asks the index for, before the
+/// filters. Vectorize allows at most 50 when metadata is returned.
+pub const QUERY_TOP_K: usize = 50;
+
+/// The most bytes of one snippet, before the mark of a cut. Invented.
+pub const SNIPPET_BYTES: usize = 200;
+
+/// The most bytes of a section sent to the embedder. Longer sections are
+/// cut. Invented; bge-m3 reads far more, this bounds the cost.
+pub const MAX_EMBED_BYTES: usize = 8 * 1024;
+
+/// The most texts in one call to the embedder. Invented.
+pub const EMBED_BATCH: usize = 32;
+
+/// The most vectors in one upsert. Vectorize takes 1000 from a Worker.
+pub const UPSERT_BATCH: usize = 1000;
+
+/// The storage requests one sync run may make on the Workers Free plan
+/// (50 subrequests per invocation). Invented: it leaves room for the
+/// embedder, the index and the state.
+pub const SYNC_LOOKS_FREE: usize = 30;
+
+/// The same on the Workers Paid plan. Invented.
+pub const SYNC_LOOKS_PAID: usize = 2_000;
+
+/// How many section ids an embed of a file clears past its new count,
+/// when the state knows fewer. Ids a lost or older state forgot are swept
+/// this way by the next rebuild. Invented.
+pub const SWEEP_SECTIONS: usize = 64;
+
+/// Index calls one apply makes besides the embedder: delete the gone
+/// paths, save the state, upsert, delete the extra ids, save the state.
+const APPLY_CALLS: usize = 5;
+
+/// The keys of vector metadata, all of them. Nothing else is ever stored.
+pub const META_KEYS: [&str; 5] = ["path", "first_line", "last_line", "commit", "kind"];
+
+/// What a unit is: a note, a run log entry or a proposal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnitKind {
+    /// Any note.
+    Note,
+    /// Under the top level `logs/`.
+    Log,
+    /// Under `users/<login>/proposals/`.
+    Proposal,
+}
+
+impl UnitKind {
+    /// The name stored in metadata.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Note => "note",
+            Self::Log => "log",
+            Self::Proposal => "proposal",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Self> {
+        match s {
+            "note" => Some(Self::Note),
+            "log" => Some(Self::Log),
+            "proposal" => Some(Self::Proposal),
+            _ => None,
+        }
+    }
+
+    /// The kind of the note at `path`.
+    pub fn of(path: &str) -> Self {
+        let s: Vec<&str> = path.split('/').collect();
+        if s.first()
+            .is_some_and(|t| t.eq_ignore_ascii_case(crate::path::LOGS_FOLDER))
+        {
+            return Self::Log;
+        }
+        if s.len() >= 4
+            && s[0].eq_ignore_ascii_case("users")
+            && s[2].eq_ignore_ascii_case("proposals")
+        {
+            return Self::Proposal;
+        }
+        Self::Note
+    }
+}
+
+/// The metadata of one vector, read back from the index.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Meta {
+    /// The note.
+    pub path: String,
+    /// The first line of the section, from 1.
+    pub first_line: usize,
+    /// The last line of the section, from 1.
+    pub last_line: usize,
+    /// The commit the section was embedded at.
+    pub commit: String,
+    /// What the unit is.
+    pub kind: UnitKind,
+}
+
+impl Meta {
+    /// The metadata as stored: exactly [`META_KEYS`].
+    pub fn to_json(&self) -> Value {
+        json!({
+            "path": self.path,
+            "first_line": self.first_line,
+            "last_line": self.last_line,
+            "commit": self.commit,
+            "kind": self.kind.as_str(),
+        })
+    }
+
+    /// Reads metadata back. `None` when a key is missing or wrong.
+    pub fn from_json(v: &Value) -> Option<Self> {
+        let n = |k: &str| {
+            v.get(k)
+                .and_then(Value::as_u64)
+                .and_then(|x| usize::try_from(x).ok())
+        };
+        let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
+        Some(Self {
+            path: s("path")?,
+            first_line: n("first_line")?,
+            last_line: n("last_line")?,
+            commit: s("commit")?,
+            kind: UnitKind::parse(v.get("kind")?.as_str()?)?,
+        })
+    }
+}
+
+/// One vector to store: its id, its values and its metadata, as JSON.
+#[derive(Clone, PartialEq)]
+pub struct Vector {
+    /// See [`vector_id`].
+    pub id: String,
+    /// The embedding.
+    pub values: Vec<f32>,
+    /// The metadata sent to the index.
+    pub metadata: Value,
+}
+
+impl fmt::Debug for Vector {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Vector")
+            .field("id", &self.id)
+            .field("values", &self.values.len())
+            .finish()
+    }
+}
+
+/// One answer of the index to a query.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Match {
+    /// The vector id.
+    pub id: String,
+    /// The similarity, higher is nearer.
+    pub score: f32,
+    /// The metadata stored with it.
+    pub metadata: Value,
+}
+
+/// Why search or an index update failed. Never carries note text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SearchError {
+    /// The platform has no embedder or no index.
+    NotConfigured,
+    /// The provider's allowance is used up.
+    Exhausted,
+    /// The index was never built.
+    NotBuilt,
+    /// The query is empty, too long, or holds a control character.
+    Query,
+    /// The tree needs more storage requests than one run may make.
+    TooLarge,
+    /// The provider failed. A fixed text.
+    Failed(&'static str),
+    /// The storage failed.
+    Storage(StorageError),
+}
+
+/// The pointer every refusal gives.
+pub const FALLBACK: &str =
+    "use kb_find for exact words, or the router, kb_outline and kb_read by section";
+
+impl fmt::Display for SearchError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotConfigured => write!(
+                f,
+                "search by meaning is not configured on this server; {FALLBACK}"
+            ),
+            Self::Exhausted => write!(
+                f,
+                "search by meaning is unavailable: the free allowance of the embedding service or the vector index is used up for now; {FALLBACK}"
+            ),
+            Self::NotBuilt => write!(
+                f,
+                "the search index is not built yet; the scheduled sync builds it; {FALLBACK}"
+            ),
+            Self::Query => write!(
+                f,
+                "the query must be one line of 1 to {MAX_QUERY_BYTES} bytes with no control characters"
+            ),
+            Self::TooLarge => write!(
+                f,
+                "the notes need more storage requests than one index run may make; raise the plan or rebuild in parts"
+            ),
+            Self::Failed(what) => write!(f, "search failed: {what}; {FALLBACK}"),
+            Self::Storage(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+/// Turns texts into embeddings, one per text, in order.
+#[allow(async_fn_in_trait)]
+pub trait Embedder {
+    /// The embeddings of `texts`.
+    async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, SearchError>;
+}
+
+/// Stores vectors and finds the nearest ones. Also keeps the index state
+/// ([`IndexState`]), which records what is indexed.
+#[allow(async_fn_in_trait)]
+pub trait VectorIndex {
+    /// Adds or replaces vectors by id.
+    async fn upsert(&self, vectors: &[Vector]) -> Result<(), SearchError>;
+    /// Deletes vectors by id. Unknown ids are ignored.
+    async fn delete(&self, ids: &[String]) -> Result<(), SearchError>;
+    /// The `top_k` nearest vectors, nearest first, with their metadata.
+    async fn query(&self, vector: &[f32], top_k: usize) -> Result<Vec<Match>, SearchError>;
+    /// The saved state, as JSON text, or `None` before the first save.
+    async fn load_state(&self) -> Result<Option<String>, SearchError>;
+    /// Saves the state, as JSON text.
+    async fn save_state(&self, state: &str) -> Result<(), SearchError>;
+}
+
+/// The embedder and the index of a server, when it has them.
+pub struct Backend<'a, E, V> {
+    /// Embeddings.
+    pub embedder: &'a E,
+    /// Vectors.
+    pub index: &'a V,
+}
+
+/// What is indexed for one file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileEntry {
+    /// The blob sha embedded.
+    pub sha: String,
+    /// How many sections, so ids `0..sections` exist.
+    pub sections: usize,
+    /// The commit it was read at.
+    pub commit: String,
+}
+
+/// A sync pass in progress: a walk of one commit, done in parts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pass {
+    /// The commit walked.
+    pub target: String,
+    /// Every indexable note at it.
+    pub all: Vec<String>,
+    /// The notes still to read.
+    pub todo: Vec<String>,
+}
+
+/// What the index holds. Paths and shas only, never note text.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IndexState {
+    /// The last commit whose whole tree was indexed.
+    pub commit: Option<String>,
+    /// Every file with vectors.
+    pub files: BTreeMap<String, FileEntry>,
+    /// A sync pass not yet finished.
+    pub pass: Option<Pass>,
+    /// The last rebuild request done (see [`rebuild`]).
+    pub rebuilt_for: Option<String>,
+}
+
+impl IndexState {
+    /// The state as JSON text.
+    pub fn to_text(&self) -> String {
+        let files: Map<String, Value> = self
+            .files
+            .iter()
+            .map(|(p, e)| {
+                (
+                    p.clone(),
+                    json!({"sha": e.sha, "sections": e.sections, "commit": e.commit}),
+                )
+            })
+            .collect();
+        let pass = self
+            .pass
+            .as_ref()
+            .map(|p| json!({"target": p.target, "all": p.all, "todo": p.todo}));
+        json!({
+            "version": 1,
+            "commit": self.commit,
+            "files": files,
+            "pass": pass,
+            "rebuilt_for": self.rebuilt_for,
+        })
+        .to_string()
+    }
+
+    /// Reads the state. `None` when the text is not a state of version 1.
+    pub fn from_text(text: &str) -> Option<Self> {
+        let v: Value = serde_json::from_str(text).ok()?;
+        if v.get("version")?.as_u64()? != 1 {
+            return None;
+        }
+        let opt = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
+        let mut files = BTreeMap::new();
+        for (p, e) in v.get("files")?.as_object()? {
+            files.insert(
+                p.clone(),
+                FileEntry {
+                    sha: e.get("sha")?.as_str()?.to_owned(),
+                    sections: usize::try_from(e.get("sections")?.as_u64()?).ok()?,
+                    commit: e.get("commit")?.as_str()?.to_owned(),
+                },
+            );
+        }
+        let list = |x: &Value| -> Option<Vec<String>> {
+            x.as_array()?
+                .iter()
+                .map(|s| s.as_str().map(str::to_owned))
+                .collect()
+        };
+        let pass = match v.get("pass") {
+            Some(Value::Null) | None => None,
+            Some(p) => Some(Pass {
+                target: p.get("target")?.as_str()?.to_owned(),
+                all: list(p.get("all")?)?,
+                todo: list(p.get("todo")?)?,
+            }),
+        };
+        Some(Self {
+            commit: opt("commit"),
+            files,
+            pass,
+            rebuilt_for: opt("rebuilt_for"),
+        })
+    }
+}
+
+/// The id of section `n` of `path`: the git sha1 of the path and the
+/// number, at most 50 bytes (Vectorize allows 64).
+pub fn vector_id(path: &str, n: usize) -> String {
+    let mut h = sha1_smol::Sha1::new();
+    h.update(path.as_bytes());
+    format!("{}-{n}", h.digest())
+}
+
+/// One section of a note.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Section {
+    /// The heading line, trimmed, or empty for the lines before the first
+    /// heading.
+    pub heading: String,
+    /// The first line, from 1.
+    pub first_line: usize,
+    /// The last line, from 1.
+    pub last_line: usize,
+    /// The text sent to the embedder, at most [`MAX_EMBED_BYTES`].
+    pub text: String,
+}
+
+impl fmt::Debug for Section {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Section")
+            .field("first_line", &self.first_line)
+            .field("last_line", &self.last_line)
+            .finish()
+    }
+}
+
+fn floor_boundary(s: &str, mut i: usize) -> usize {
+    if i >= s.len() {
+        return s.len();
+    }
+    while !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+/// The sections of a note. Blank sections before the first heading are
+/// left out.
+pub fn sections(path: &str, content: &str) -> Vec<Section> {
+    let lines = markdown::lines_of(content);
+    let hs = markdown::headings(&lines);
+    let mut out = Vec::new();
+    let cut = |t: String| -> String {
+        let end = floor_boundary(&t, MAX_EMBED_BYTES);
+        t[..end].to_owned()
+    };
+    let first = hs.first().map_or(lines.len(), |h| h.line);
+    let pre = lines[..first].join("\n");
+    if !pre.trim().is_empty() {
+        out.push(Section {
+            heading: String::new(),
+            first_line: 1,
+            last_line: first,
+            text: cut(format!("{path}\n{pre}")),
+        });
+    }
+    for h in &hs {
+        let end = markdown::section_end(&hs, h, lines.len());
+        out.push(Section {
+            heading: h.text.clone(),
+            first_line: h.line + 1,
+            last_line: end,
+            text: cut(format!("{path}\n{}", lines[h.line..end].join("\n"))),
+        });
+    }
+    out
+}
+
+fn is_archive(s: &str) -> bool {
+    !cfg!(feature = "break_search_archive") && s.eq_ignore_ascii_case("archive")
+}
+
+/// True when a path may ever be indexed: a markdown file, no dot segment,
+/// no archive folder.
+pub fn path_indexable(path: &str) -> bool {
+    let seg: Vec<&str> = path.split('/').collect();
+    path.ends_with(".md")
+        && !seg.iter().any(|s| s.is_empty() || s.starts_with('.'))
+        && !seg[..seg.len() - 1].iter().any(|s| is_archive(s))
+}
+
+/// Every folder above `path`, the root as `""`.
+fn folders_above(path: &str) -> Vec<String> {
+    let mut out = vec![String::new()];
+    let seg: Vec<&str> = path.split('/').collect();
+    for i in 1..seg.len() {
+        out.push(seg[..i].join("/"));
+    }
+    out
+}
+
+/// True when `path` lies in a folder that holds a marker, or below one.
+fn under_marker(markers: &BTreeSet<String>, path: &str) -> bool {
+    if cfg!(feature = "break_search_sensitive") {
+        return false;
+    }
+    folders_above(path).iter().any(|f| markers.contains(f))
+}
+
+fn marker_path(folder: &str) -> String {
+    if folder.is_empty() {
+        seal::MARKER.to_owned()
+    } else {
+        format!("{folder}/{}", seal::MARKER)
+    }
+}
+
+/// True when the text is an encrypted file or looks like one.
+fn sealed(content: &str) -> bool {
+    !cfg!(feature = "break_search_sealed") && !matches!(seal::parse_file(content), FileForm::Plain)
+}
+
+fn storage(e: StorageError) -> SearchError {
+    SearchError::Storage(e)
+}
+
+/// The metadata JSON of one section. Only [`META_KEYS`].
+fn metadata(path: &str, s: &Section, commit: &str) -> Value {
+    let mut v = Meta {
+        path: path.to_owned(),
+        first_line: s.first_line,
+        last_line: s.last_line,
+        commit: commit.to_owned(),
+        kind: UnitKind::of(path),
+    }
+    .to_json();
+    if cfg!(feature = "break_search_metadata") {
+        v["heading"] = json!(s.heading);
+    }
+    v
+}
+
+/// A note read and cut, ready to embed.
+struct Ready {
+    path: String,
+    sha: String,
+    commit: String,
+    sections: Vec<Section>,
+}
+
+async fn load<V: VectorIndex>(index: &V) -> Result<Option<IndexState>, SearchError> {
+    match index.load_state().await? {
+        None => Ok(None),
+        Some(t) => Ok(Some(
+            IndexState::from_text(&t)
+                .ok_or(SearchError::Failed("the index state is unreadable"))?,
+        )),
+    }
+}
+
+/// Embeds and stores `ready`, deletes the vectors of `gone` and the extra
+/// vectors of files that now have fewer sections, and updates the state.
+///
+/// Order, so a failure part way never leaves a vector the state forgets:
+/// the vectors of `gone` go first; then the state is saved with, for each
+/// file to embed, the larger of its old and new section counts and no sha
+/// (so the next sync embeds it again); then the upsert, then the extra
+/// ids. The caller saves the final state.
+async fn apply<E: Embedder, V: VectorIndex>(
+    b: &Backend<'_, E, V>,
+    state: &mut IndexState,
+    ready: Vec<Ready>,
+    gone: &[String],
+) -> Result<usize, SearchError> {
+    let mut gone_ids = Vec::new();
+    for p in gone {
+        if let Some(old) = state.files.get(p) {
+            gone_ids.extend((0..old.sections).map(|n| vector_id(p, n)));
+        }
+    }
+    let gone_first = !cfg!(feature = "break_search_gone_first");
+    if gone_first {
+        for chunk in gone_ids.chunks(UPSERT_BATCH) {
+            b.index.delete(chunk).await?;
+        }
+        for p in gone {
+            state.files.remove(p);
+        }
+    }
+    if !ready.is_empty() && !cfg!(feature = "break_search_state_first") {
+        for r in &ready {
+            let old = state.files.get(&r.path).map_or(0, |e| e.sections);
+            state.files.insert(
+                r.path.clone(),
+                FileEntry {
+                    sha: String::new(),
+                    sections: old.max(r.sections.len()),
+                    commit: r.commit.clone(),
+                },
+            );
+        }
+        b.index.save_state(&state.to_text()).await?;
+    }
+    let texts: Vec<String> = ready
+        .iter()
+        .flat_map(|r| r.sections.iter().map(|s| s.text.clone()))
+        .collect();
+    let mut values = Vec::with_capacity(texts.len());
+    for chunk in texts.chunks(EMBED_BATCH) {
+        let got = b.embedder.embed(chunk).await?;
+        if got.len() != chunk.len() {
+            return Err(SearchError::Failed("the embedder answered a wrong count"));
+        }
+        values.extend(got);
+    }
+    let sweep = if cfg!(feature = "break_search_rebuild_sweep") {
+        0
+    } else {
+        SWEEP_SECTIONS
+    };
+    let mut vectors = Vec::with_capacity(values.len());
+    let mut it = values.into_iter();
+    let mut stale = Vec::new();
+    for r in &ready {
+        for (n, s) in r.sections.iter().enumerate() {
+            let v = it
+                .next()
+                .ok_or(SearchError::Failed("the embedder answered a wrong count"))?;
+            vectors.push(Vector {
+                id: vector_id(&r.path, n),
+                values: v,
+                metadata: metadata(&r.path, s, &r.commit),
+            });
+        }
+        let old = state.files.get(&r.path).map_or(0, |e| e.sections);
+        stale.extend((r.sections.len()..old.max(sweep)).map(|n| vector_id(&r.path, n)));
+    }
+    if !gone_first {
+        stale.extend(gone_ids);
+    }
+    for chunk in vectors.chunks(UPSERT_BATCH) {
+        b.index.upsert(chunk).await?;
+    }
+    for chunk in stale.chunks(UPSERT_BATCH) {
+        b.index.delete(chunk).await?;
+    }
+    for p in gone {
+        state.files.remove(p);
+    }
+    let embedded = vectors.len();
+    for r in ready {
+        state.files.insert(
+            r.path,
+            FileEntry {
+                sha: r.sha,
+                sections: r.sections.len(),
+                commit: r.commit,
+            },
+        );
+    }
+    Ok(embedded)
+}
+
+/// What one sync or rebuild run did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SyncReport {
+    /// The commit fully indexed after the run, if any.
+    pub commit: Option<String>,
+    /// True when the index now matches that commit.
+    pub done: bool,
+    /// Sections embedded in this run.
+    pub embedded: usize,
+}
+
+/// Lists the tree at `at`: every indexable note outside folders marked
+/// sensitive. Each listing is one storage request, counted in `looks`.
+async fn walk<S: Storage>(
+    store: &S,
+    at: &CommitId,
+    looks: &mut usize,
+    max: usize,
+) -> Result<Vec<String>, SearchError> {
+    let mut folders = vec![String::new()];
+    let mut markers = BTreeSet::new();
+    let mut notes = Vec::new();
+    while let Some(folder) = folders.pop() {
+        *looks += 1;
+        if *looks > max {
+            return Err(SearchError::TooLarge);
+        }
+        for e in store.list(at, &folder).await.map_err(storage)? {
+            let path = if folder.is_empty() {
+                e.name.clone()
+            } else {
+                format!("{folder}/{}", e.name)
+            };
+            match e.kind {
+                EntryKind::Folder => {
+                    if !e.name.starts_with('.') && !is_archive(&e.name) {
+                        folders.push(path);
+                    }
+                }
+                EntryKind::File if e.name == seal::MARKER => {
+                    markers.insert(folder.clone());
+                }
+                EntryKind::File => {
+                    if path_indexable(&path) {
+                        notes.push(path);
+                    }
+                }
+            }
+        }
+    }
+    notes.retain(|p| !under_marker(&markers, p));
+    notes.sort();
+    Ok(notes)
+}
+
+/// Continues the pass in `state` within `max` storage requests, and saves
+/// the state.
+async fn step<S: Storage, E: Embedder, V: VectorIndex>(
+    store: &S,
+    b: &Backend<'_, E, V>,
+    state: &mut IndexState,
+    mut looks: usize,
+    max: usize,
+) -> Result<SyncReport, SearchError> {
+    let Some(pass) = state.pass.clone() else {
+        return Ok(SyncReport {
+            commit: state.commit.clone(),
+            done: true,
+            embedded: 0,
+        });
+    };
+    let target = CommitId::new(pass.target.clone());
+    let mut todo = pass.todo.clone();
+    let mut ready = Vec::new();
+    let mut gone = Vec::new();
+    let mut pending_sections: usize = 0;
+    while let Some(path) = todo.first().cloned() {
+        // Room for the embedder calls and the index calls of apply.
+        let calls = pending_sections.div_ceil(EMBED_BATCH) + APPLY_CALLS;
+        if looks + 1 + calls > max {
+            break;
+        }
+        looks += 1;
+        todo.remove(0);
+        let file = store.read(&target, &path).await.map_err(storage)?;
+        let Some(file) = file else {
+            gone.push(path);
+            continue;
+        };
+        if sealed(&file.content) {
+            gone.push(path);
+            continue;
+        }
+        if state
+            .files
+            .get(&path)
+            .is_some_and(|e| e.sha == file.sha.as_str())
+        {
+            continue;
+        }
+        let sections = sections(&path, &file.content);
+        pending_sections += sections.len();
+        ready.push(Ready {
+            path,
+            sha: file.sha.as_str().to_owned(),
+            commit: pass.target.clone(),
+            sections,
+        });
+    }
+    let finished = todo.is_empty();
+    if finished && !cfg!(feature = "break_search_removed") {
+        let all: BTreeSet<&String> = pass.all.iter().collect();
+        gone.extend(state.files.keys().filter(|p| !all.contains(p)).cloned());
+    }
+    let embedded = apply(b, state, ready, &gone).await?;
+    if finished {
+        state.commit = Some(pass.target.clone());
+        state.pass = None;
+    } else if let Some(p) = state.pass.as_mut() {
+        p.todo = todo;
+    }
+    b.index.save_state(&state.to_text()).await?;
+    Ok(SyncReport {
+        commit: state.commit.clone(),
+        done: finished,
+        embedded,
+    })
+}
+
+/// The scheduled sync: brings the index to the branch head, `max` storage
+/// requests at a time. A pass started earlier is finished first.
+pub async fn sync<S: Storage, E: Embedder, V: VectorIndex>(
+    store: &S,
+    b: &Backend<'_, E, V>,
+    max: usize,
+) -> Result<SyncReport, SearchError> {
+    let mut state = load(b.index).await?.unwrap_or_default();
+    let mut looks = 1;
+    let head = store.head().await.map_err(storage)?;
+    if state.pass.is_none() {
+        if state.commit.as_deref() == Some(head.as_str()) {
+            return Ok(SyncReport {
+                commit: state.commit,
+                done: true,
+                embedded: 0,
+            });
+        }
+        let all = walk(store, &head, &mut looks, max).await?;
+        state.pass = Some(Pass {
+            target: head.as_str().to_owned(),
+            todo: all.clone(),
+            all,
+        });
+    }
+    step(store, b, &mut state, looks, max).await
+}
+
+/// Rebuilds the index from git at `at`: deletes every vector the state
+/// knows and starts a pass at `at`, which later sync runs finish. `token`
+/// names the request, so the same request runs once.
+pub async fn rebuild<S: Storage, E: Embedder, V: VectorIndex>(
+    store: &S,
+    b: &Backend<'_, E, V>,
+    at: &CommitId,
+    token: &str,
+    max: usize,
+) -> Result<SyncReport, SearchError> {
+    let old = load(b.index).await?.unwrap_or_default();
+    if old.rebuilt_for.as_deref() == Some(token) {
+        return sync(store, b, max).await;
+    }
+    let ids: Vec<String> = old
+        .files
+        .iter()
+        .flat_map(|(p, e)| (0..e.sections).map(move |n| vector_id(p, n)))
+        .collect();
+    for chunk in ids.chunks(UPSERT_BATCH) {
+        b.index.delete(chunk).await?;
+    }
+    let mut looks = 0;
+    let all = walk(store, at, &mut looks, max).await?;
+    let mut state = IndexState {
+        commit: None,
+        files: BTreeMap::new(),
+        pass: Some(Pass {
+            target: at.as_str().to_owned(),
+            todo: all.clone(),
+            all,
+        }),
+        rebuilt_for: Some(token.to_owned()),
+    };
+    step(store, b, &mut state, looks, max).await
+}
+
+/// Re-embeds `paths` as they are at `at`, after a write through the
+/// server. A path that is gone, not indexable, sealed or under a folder
+/// marked sensitive loses its vectors. Does nothing before the first build.
+/// The indexed commit does not move: the next sync confirms the rest.
+pub async fn reindex<S: Storage, E: Embedder, V: VectorIndex>(
+    store: &S,
+    b: &Backend<'_, E, V>,
+    at: &CommitId,
+    paths: &[&str],
+) -> Result<usize, SearchError> {
+    let Some(mut state) = load(b.index).await? else {
+        return Ok(0);
+    };
+    let mut ready = Vec::new();
+    let mut gone = Vec::new();
+    for path in paths {
+        let path = (*path).to_owned();
+        if !path_indexable(&path) {
+            gone.push(path);
+            continue;
+        }
+        let mut marked = false;
+        if !cfg!(feature = "break_search_reindex_sensitive") {
+            for f in folders_above(&path) {
+                if store
+                    .read(at, &marker_path(&f))
+                    .await
+                    .map_err(storage)?
+                    .is_some()
+                {
+                    marked = true;
+                    break;
+                }
+            }
+        }
+        if marked {
+            gone.push(path);
+            continue;
+        }
+        match store.read(at, &path).await.map_err(storage)? {
+            Some(f) if !sealed(&f.content) => {
+                let sections = sections(&path, &f.content);
+                ready.push(Ready {
+                    path,
+                    sha: f.sha.as_str().to_owned(),
+                    commit: at.as_str().to_owned(),
+                    sections,
+                });
+            }
+            _ => gone.push(path),
+        }
+    }
+    // A sync pass in progress walks an older commit: it must not embed
+    // these paths again with older text, nor drop a new one at its end.
+    if !cfg!(feature = "break_search_reindex_pass")
+        && let Some(pass) = state.pass.as_mut()
+    {
+        let touched: BTreeSet<&str> = paths.iter().copied().collect();
+        pass.todo.retain(|p| !touched.contains(p.as_str()));
+        pass.all.retain(|p| !touched.contains(p.as_str()));
+        pass.all.extend(ready.iter().map(|r| r.path.clone()));
+    }
+    let n = apply(b, &mut state, ready, &gone).await?;
+    b.index.save_state(&state.to_text()).await?;
+    Ok(n)
+}
+
+/// What a search may include beyond notes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Include {
+    /// Run logs under `logs/`.
+    pub logs: bool,
+    /// Proposals under `users/<login>/proposals/`.
+    pub proposals: bool,
+}
+
+/// Checks a query.
+pub fn check_query(q: &str) -> Result<(), SearchError> {
+    if q.trim().is_empty() || q.len() > MAX_QUERY_BYTES || q.chars().any(char::is_control) {
+        return Err(SearchError::Query);
+    }
+    Ok(())
+}
+
+/// One hit.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hit {
+    /// The note.
+    pub path: String,
+    /// The heading line, read from git, or empty.
+    pub heading: String,
+    /// First line, from 1.
+    pub first_line: usize,
+    /// Last line, from 1.
+    pub last_line: usize,
+    /// The similarity.
+    pub score: f32,
+    /// The start of the section's text.
+    pub snippet: String,
+    /// The commit the section was embedded at and read at.
+    pub commit: String,
+}
+
+/// The answer of a search.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Answer {
+    /// Nearest first, at most [`MAX_RESULTS`].
+    pub hits: Vec<Hit>,
+    /// The last commit fully indexed.
+    pub indexed_commit: Option<String>,
+    /// The branch head now.
+    pub head: String,
+    /// True when the index is behind the head.
+    pub behind_head: bool,
+}
+
+impl Answer {
+    /// The JSON answer, without the rules.
+    pub fn to_json(&self) -> Value {
+        let hits: Vec<Value> = self
+            .hits
+            .iter()
+            .map(|h| {
+                json!({
+                    "path": h.path,
+                    "heading": h.heading,
+                    "first_line": h.first_line,
+                    "last_line": h.last_line,
+                    "score": (f64::from(h.score) * 10_000.0).round() / 10_000.0,
+                    "snippet": h.snippet,
+                    "commit": h.commit,
+                })
+            })
+            .collect();
+        json!({
+            "hits": hits,
+            "indexed_commit": self.indexed_commit,
+            "head": self.head,
+            "behind_head": self.behind_head,
+        })
+    }
+}
+
+fn snippet(lines: &[&str], first: usize, last: usize, has_heading: bool) -> String {
+    let start = if has_heading { first } else { first - 1 };
+    let text: Vec<&str> = lines
+        .get(start..last.min(lines.len()))
+        .unwrap_or(&[])
+        .iter()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .collect();
+    let joined = text.join(" ");
+    if joined.len() <= SNIPPET_BYTES {
+        return joined;
+    }
+    let end = floor_boundary(&joined, SNIPPET_BYTES);
+    format!("{}...", &joined[..end])
+}
+
+/// True when a hit may be shown to `caller` with these options.
+fn shown(caller: &Caller, meta: &Meta, include: Include) -> bool {
+    if !path_indexable(&meta.path) {
+        return false;
+    }
+    if !caller.may_read(&meta.path) && !cfg!(feature = "break_search_privacy") {
+        return false;
+    }
+    match meta.kind {
+        UnitKind::Note => true,
+        UnitKind::Log => include.logs || cfg!(feature = "break_search_logs"),
+        UnitKind::Proposal => include.proposals || cfg!(feature = "break_search_proposals"),
+    }
+}
+
+/// Runs one search for `caller`.
+pub async fn search<S: Storage, E: Embedder, V: VectorIndex>(
+    store: &S,
+    b: &Backend<'_, E, V>,
+    caller: &Caller,
+    query: &str,
+    include: Include,
+) -> Result<Answer, SearchError> {
+    check_query(query)?;
+    let state = load(b.index).await?.ok_or(SearchError::NotBuilt)?;
+    let head = store.head().await.map_err(storage)?;
+    let nearest = async {
+        let mut v = b.embedder.embed(&[query.to_owned()]).await?;
+        let v = v
+            .pop()
+            .ok_or(SearchError::Failed("the embedder answered nothing"))?;
+        b.index.query(&v, QUERY_TOP_K).await
+    };
+    let matches = match nearest.await {
+        Ok(m) => m,
+        Err(SearchError::Exhausted) if cfg!(feature = "break_search_exhausted") => Vec::new(),
+        Err(e) => return Err(e),
+    };
+    let cap = if cfg!(feature = "break_search_cap") {
+        usize::MAX
+    } else {
+        MAX_RESULTS
+    };
+    let mut files: BTreeMap<(String, String), Option<String>> = BTreeMap::new();
+    let mut marked: BTreeMap<String, bool> = BTreeMap::new();
+    let mut hits = Vec::new();
+    let mut seen = BTreeSet::new();
+    for m in matches {
+        if hits.len() >= cap {
+            break;
+        }
+        let Some(meta) = Meta::from_json(&m.metadata) else {
+            continue;
+        };
+        if !shown(caller, &meta, include) || !seen.insert(m.id.clone()) {
+            continue;
+        }
+        // The index may be older than the head: a folder marked or a file
+        // sealed or removed since is never shown, and the text comes from
+        // the head, never from the commit the vector was made at.
+        if !cfg!(feature = "break_search_head_marker")
+            && marked_at(store, &head, &meta.path, &mut marked).await?
+        {
+            continue;
+        }
+        let read_at = if cfg!(feature = "break_search_head_read") {
+            meta.commit.clone()
+        } else {
+            head.as_str().to_owned()
+        };
+        let key = (read_at.clone(), meta.path.clone());
+        if !files.contains_key(&key) {
+            let at = CommitId::new(read_at.clone());
+            let content = match store.read(&at, &meta.path).await {
+                Ok(Some(f)) if !sealed(&f.content) => Some(f.content),
+                Ok(_) | Err(StorageError::NotFound) => None,
+                Err(e) => return Err(storage(e)),
+            };
+            files.insert(key.clone(), content);
+        }
+        let Some(Some(content)) = files.get(&key) else {
+            continue;
+        };
+        let lines = markdown::lines_of(content);
+        let Some(first) = lines.get(meta.first_line.saturating_sub(1)) else {
+            continue;
+        };
+        let has_heading = markdown::heading_level(first).is_some();
+        let heading = if has_heading {
+            first.trim().to_owned()
+        } else {
+            String::new()
+        };
+        hits.push(Hit {
+            snippet: snippet(&lines, meta.first_line, meta.last_line, has_heading),
+            path: meta.path,
+            heading,
+            first_line: meta.first_line,
+            last_line: meta.last_line,
+            score: m.score,
+            commit: read_at,
+        });
+    }
+    let behind = !cfg!(feature = "break_search_behind")
+        && (state.commit.as_deref() != Some(head.as_str()) || state.pass.is_some());
+    Ok(Answer {
+        hits,
+        indexed_commit: state.commit,
+        head: head.as_str().to_owned(),
+        behind_head: behind,
+    })
+}
+
+/// True when a folder above `path` holds a marker at `at`. Answers are
+/// kept in `seen` by folder.
+async fn marked_at<S: Storage>(
+    store: &S,
+    at: &CommitId,
+    path: &str,
+    seen: &mut BTreeMap<String, bool>,
+) -> Result<bool, SearchError> {
+    for f in folders_above(path) {
+        let m = match seen.get(&f) {
+            Some(m) => *m,
+            None => {
+                let m = match store.read(at, &marker_path(&f)).await {
+                    Ok(x) => x.is_some(),
+                    Err(StorageError::NotFound) => false,
+                    Err(e) => return Err(storage(e)),
+                };
+                seen.insert(f, m);
+                m
+            }
+        };
+        if m {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The answer when a server has no embedder or index.
+pub struct NoEmbedder;
+
+impl Embedder for NoEmbedder {
+    async fn embed(&self, _: &[String]) -> Result<Vec<Vec<f32>>, SearchError> {
+        Err(SearchError::NotConfigured)
+    }
+}
+
+/// The answer when a server has no index.
+pub struct NoIndex;
+
+impl VectorIndex for NoIndex {
+    async fn upsert(&self, _: &[Vector]) -> Result<(), SearchError> {
+        Err(SearchError::NotConfigured)
+    }
+    async fn delete(&self, _: &[String]) -> Result<(), SearchError> {
+        Err(SearchError::NotConfigured)
+    }
+    async fn query(&self, _: &[f32], _: usize) -> Result<Vec<Match>, SearchError> {
+        Err(SearchError::NotConfigured)
+    }
+    async fn load_state(&self) -> Result<Option<String>, SearchError> {
+        Err(SearchError::NotConfigured)
+    }
+    async fn save_state(&self, _: &str) -> Result<(), SearchError> {
+        Err(SearchError::NotConfigured)
+    }
+}
+
+/// In memory fakes for the tests: a word hashing embedder and an index.
+#[cfg(any(test, feature = "test-support"))]
+pub mod fake {
+    use super::{Embedder, Match, SearchError, Vector, VectorIndex};
+    use std::cell::{Cell, RefCell};
+    use std::collections::BTreeMap;
+
+    /// Dimensions of the fake embeddings.
+    pub const FAKE_DIMENSIONS: usize = 64;
+
+    /// Embeds by hashing lowercase words into buckets. Keeps every text it
+    /// was given, so a test can check what left the core.
+    #[derive(Default)]
+    pub struct FakeEmbedder {
+        /// Every text embedded, in order.
+        pub seen: RefCell<Vec<String>>,
+        /// When set, every call fails as exhausted.
+        pub exhausted: Cell<bool>,
+        /// Calls made.
+        pub calls: Cell<usize>,
+    }
+
+    /// The fake embedding of one text.
+    pub fn embed_one(text: &str) -> Vec<f32> {
+        let mut v = vec![0f32; FAKE_DIMENSIONS];
+        for w in text
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| w.len() > 2)
+        {
+            let mut h: u32 = 2_166_136_261;
+            for b in w.to_lowercase().bytes() {
+                h = (h ^ u32::from(b)).wrapping_mul(16_777_619);
+            }
+            v[h as usize % FAKE_DIMENSIONS] += 1.0;
+        }
+        let n = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+        if n > 0.0 {
+            v.iter_mut().for_each(|x| *x /= n);
+        }
+        v
+    }
+
+    impl Embedder for FakeEmbedder {
+        async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, SearchError> {
+            self.calls.set(self.calls.get() + 1);
+            if self.exhausted.get() {
+                return Err(SearchError::Exhausted);
+            }
+            self.seen.borrow_mut().extend(texts.iter().cloned());
+            Ok(texts.iter().map(|t| embed_one(t)).collect())
+        }
+    }
+
+    /// The most ids per upsert or delete, as Vectorize from a Worker.
+    pub const MAX_BATCH: usize = super::UPSERT_BATCH;
+    /// The most nearest vectors one query may ask for with metadata.
+    pub const MAX_TOP_K: usize = 50;
+    /// The most bytes of one vector's metadata.
+    pub const MAX_METADATA_BYTES: usize = 10 * 1024;
+    /// The most bytes of one vector id.
+    pub const MAX_ID_BYTES: usize = 64;
+
+    /// An index in memory, cosine similarity. It refuses what Vectorize
+    /// refuses, so a core change past those limits fails the tests.
+    #[derive(Default)]
+    pub struct MemoryIndex {
+        /// Every vector, by id.
+        pub vectors: RefCell<BTreeMap<String, Vector>>,
+        /// The saved state text.
+        pub state: RefCell<Option<String>>,
+        /// When set, every query fails as exhausted.
+        pub exhausted: Cell<bool>,
+        /// When set, every save of the state fails.
+        pub fail_save: Cell<bool>,
+    }
+
+    impl VectorIndex for MemoryIndex {
+        async fn upsert(&self, vectors: &[Vector]) -> Result<(), SearchError> {
+            if vectors.len() > MAX_BATCH {
+                return Err(SearchError::Failed("too many vectors in one upsert"));
+            }
+            for v in vectors {
+                if v.id.len() > MAX_ID_BYTES {
+                    return Err(SearchError::Failed("a vector id is too long"));
+                }
+                if v.metadata.to_string().len() > MAX_METADATA_BYTES {
+                    return Err(SearchError::Failed("vector metadata is too large"));
+                }
+            }
+            let mut m = self.vectors.borrow_mut();
+            for v in vectors {
+                m.insert(v.id.clone(), v.clone());
+            }
+            Ok(())
+        }
+        async fn delete(&self, ids: &[String]) -> Result<(), SearchError> {
+            if ids.len() > MAX_BATCH {
+                return Err(SearchError::Failed("too many ids in one delete"));
+            }
+            let mut m = self.vectors.borrow_mut();
+            for id in ids {
+                m.remove(id);
+            }
+            Ok(())
+        }
+        async fn query(&self, vector: &[f32], top_k: usize) -> Result<Vec<Match>, SearchError> {
+            if top_k > MAX_TOP_K {
+                return Err(SearchError::Failed("topK past the limit with metadata"));
+            }
+            if self.exhausted.get() {
+                return Err(SearchError::Exhausted);
+            }
+            let mut out: Vec<Match> = self
+                .vectors
+                .borrow()
+                .values()
+                .map(|v| Match {
+                    id: v.id.clone(),
+                    score: v.values.iter().zip(vector).map(|(a, b)| a * b).sum(),
+                    metadata: v.metadata.clone(),
+                })
+                .collect();
+            out.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.id.cmp(&b.id)));
+            out.truncate(top_k);
+            Ok(out)
+        }
+        async fn load_state(&self) -> Result<Option<String>, SearchError> {
+            Ok(self.state.borrow().clone())
+        }
+        async fn save_state(&self, state: &str) -> Result<(), SearchError> {
+            if self.fail_save.get() {
+                return Err(SearchError::Failed("the fake state store failed"));
+            }
+            *self.state.borrow_mut() = Some(state.to_owned());
+            Ok(())
+        }
+    }
+}

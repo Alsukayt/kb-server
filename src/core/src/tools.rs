@@ -58,6 +58,7 @@ use crate::markdown;
 use crate::path::{ReadPath, ReadRule};
 use crate::router;
 use crate::rules::{AbsoluteRules, ORG_RULES, Rules};
+use crate::search::{self, Backend, Embedder, NoEmbedder, NoIndex, SearchError, VectorIndex};
 use crate::server::ServerInfo;
 use crate::storage::FileAtCommit;
 use crate::storage::{CommitId, Storage, StorageError};
@@ -203,6 +204,31 @@ pub const TOOLS: &[ToolSpec] = &[
                 kind: Kind::Text,
                 required: false,
                 description: "A full commit id to search at. Default: the head.",
+            },
+        ],
+    },
+    ToolSpec {
+        name: "kb_search",
+        description: "Searches the whole base by meaning, not by exact words: a question in Arabic finds an English note and the reverse. Returns up to 10 sections, nearest first, each with path, heading, first and last line, a score and a short snippet, with the standing rules. It names the commit the index was built at and says whether the index is behind the head; then a recent change may be missing, so check with kb_read. Run logs and proposals are skipped unless asked. Read a hit with kb_read and section. When search is unavailable, use kb_find and kb_outline.",
+        writes: false,
+        fields: &[
+            Field {
+                name: "query",
+                kind: Kind::Text,
+                required: true,
+                description: "What you look for, in plain words, on one line, at most 500 bytes.",
+            },
+            Field {
+                name: "include_logs",
+                kind: Kind::Flag,
+                required: false,
+                description: "Also search the run logs under logs/. Default false.",
+            },
+            Field {
+                name: "include_proposals",
+                kind: Kind::Flag,
+                required: false,
+                description: "Also search the proposals under users/<login>/proposals/. Default false.",
             },
         ],
     },
@@ -489,6 +515,8 @@ pub enum ToolError {
     Storage(StorageError),
     /// kb_find refused the search.
     Find(FindRefusal),
+    /// kb_search refused or failed.
+    Search(SearchError),
 }
 
 impl fmt::Display for ToolError {
@@ -508,6 +536,7 @@ impl fmt::Display for ToolError {
             ToolError::Write(e) => write!(f, "{e}"),
             ToolError::Storage(e) => write!(f, "{e}"),
             ToolError::Find(r) => write!(f, "{r}"),
+            ToolError::Search(e) => write!(f, "{e}"),
         }
     }
 }
@@ -648,12 +677,27 @@ pub async fn dispatch<S: Storage>(
     name: &str,
     args: &Value,
 ) -> Result<Value, ToolFailure> {
+    dispatch_with::<S, NoEmbedder, NoIndex>(store, server, caller, name, args, None).await
+}
+
+/// [`dispatch_with`], where the re-embed after a write reads the notes
+/// through `plain`, the store below any encrypting layer, so text still
+/// encrypted is never decrypted for the embedder.
+pub async fn dispatch_with_plain<S: Storage, P: Storage, E: Embedder, V: VectorIndex>(
+    store: &S,
+    plain: &P,
+    server: &ServerInfo,
+    caller: &Caller,
+    name: &str,
+    args: &Value,
+    search: Option<&Backend<'_, E, V>>,
+) -> Result<Value, ToolFailure> {
     let Some(spec) = find(name, caller) else {
         return Err(failure(store, caller, ToolError::UnknownTool).await);
     };
     let status = spec.name == "kb_status";
     let result = match Args::check(spec, args) {
-        Ok(a) => run(store, server, caller, spec, &a).await,
+        Ok(a) => run(store, plain, server, caller, spec, &a, search).await,
         Err(p) => Err(p.into()),
     };
     match result {
@@ -664,6 +708,21 @@ pub async fn dispatch<S: Storage>(
         }),
         Err(e) => Err(failure(store, caller, e).await),
     }
+}
+
+/// [`dispatch`] on a server with search: kb_search answers from `search`,
+/// and every write re-embeds the paths it changed after its commit landed.
+/// Without `search`, kb_search refuses as not configured and writes say
+/// nothing about the index.
+pub async fn dispatch_with<S: Storage, E: Embedder, V: VectorIndex>(
+    store: &S,
+    server: &ServerInfo,
+    caller: &Caller,
+    name: &str,
+    args: &Value,
+    search: Option<&Backend<'_, E, V>>,
+) -> Result<Value, ToolFailure> {
+    dispatch_with_plain(store, store, server, caller, name, args, search).await
 }
 
 /// A failure carrying the short absolute rules at the head. When the head
@@ -688,12 +747,14 @@ async fn failure<S: Storage>(store: &S, caller: &Caller, error: ToolError) -> To
     }
 }
 
-async fn run<S: Storage>(
+async fn run<S: Storage, P: Storage, E: Embedder, V: VectorIndex>(
     store: &S,
+    plain: &P,
     server: &ServerInfo,
     caller: &Caller,
     spec: &ToolSpec,
     args: &Args<'_>,
+    search: Option<&Backend<'_, E, V>>,
 ) -> Result<Value, ToolError> {
     match spec.name {
         "kb_status" => status(store, server, caller).await,
@@ -716,6 +777,7 @@ async fn run<S: Storage>(
         }
         "kb_read" => read(store, caller, args).await,
         "kb_find" => find_tool(store, server, caller, args).await,
+        "kb_search" => search_tool(store, caller, args, search).await,
         "kb_outline" => outline(store, caller, args).await,
         "kb_append" => {
             refuse_protected(caller, args.text("path"))?;
@@ -726,7 +788,8 @@ async fn run<S: Storage>(
                 text: args.text("text"),
             };
             let out = writes::append(store, &context(caller, args), req).await;
-            written(store, caller, out).await
+            let v = written(store, caller, out).await;
+            indexed(store, plain, search, v, &[args.text("path")]).await
         }
         "kb_edit" => {
             refuse_protected(caller, args.text("path"))?;
@@ -738,7 +801,8 @@ async fn run<S: Storage>(
                 replacement: args.text("replacement"),
             };
             let out = writes::edit(store, &context(caller, args), req).await;
-            written(store, caller, out).await
+            let v = written(store, caller, out).await;
+            indexed(store, plain, search, v, &[args.text("path")]).await
         }
         "kb_replace_section" => {
             refuse_protected(caller, args.text("path"))?;
@@ -751,7 +815,8 @@ async fn run<S: Storage>(
                 allow_shrink: args.flag("allow_shrink"),
             };
             let out = writes::replace_section(store, &context(caller, args), req).await;
-            written(store, caller, out).await
+            let v = written(store, caller, out).await;
+            indexed(store, plain, search, v, &[args.text("path")]).await
         }
         "kb_write" => {
             refuse_protected(caller, args.text("path"))?;
@@ -763,7 +828,8 @@ async fn run<S: Storage>(
                 allow_shrink: args.flag("allow_shrink"),
             };
             let out = writes::write(store, &context(caller, args), req).await;
-            written(store, caller, out).await
+            let v = written(store, caller, out).await;
+            indexed(store, plain, search, v, &[args.text("path")]).await
         }
         "kb_move" => {
             if !caller.may_write(args.text("from")) && !cfg!(feature = "break_protect_move_source")
@@ -781,7 +847,15 @@ async fn run<S: Storage>(
                 to: args.text("to"),
             };
             let out = writes::move_note(store, &context(caller, args), req).await;
-            written(store, caller, out).await
+            let v = written(store, caller, out).await;
+            indexed(
+                store,
+                plain,
+                search,
+                v,
+                &[args.text("from"), args.text("to")],
+            )
+            .await
         }
         _ => Err(ToolError::UnknownTool),
     }
@@ -1087,6 +1161,68 @@ async fn find_tool<S: Storage>(
         m.insert("rules_commit".to_owned(), json!(head.as_str()));
     }
     with_rules(&mut v, &rules);
+    Ok(v)
+}
+
+/// kb_search: the answer and the rules at the head.
+async fn search_tool<S: Storage, E: Embedder, V: VectorIndex>(
+    store: &S,
+    caller: &Caller,
+    args: &Args<'_>,
+    search: Option<&Backend<'_, E, V>>,
+) -> Result<Value, ToolError> {
+    let query = args.text("query");
+    search::check_query(query).map_err(ToolError::Search)?;
+    let Some(b) = search else {
+        return Err(ToolError::Search(SearchError::NotConfigured));
+    };
+    let include = search::Include {
+        logs: args.flag("include_logs"),
+        proposals: args.flag("include_proposals"),
+    };
+    let answer = match search::search(store, b, caller, query, include).await {
+        Ok(a) => a,
+        Err(SearchError::Storage(e)) => return Err(e.into()),
+        Err(e) => return Err(ToolError::Search(e)),
+    };
+    let head = CommitId::new(answer.head.clone());
+    let rules = Rules::read(store, &head, caller).await?;
+    let mut v = answer.to_json();
+    with_rules(&mut v, &rules);
+    Ok(v)
+}
+
+/// After a write landed: re-embeds the paths it changed and says how that
+/// went under `index`. A failure never undoes the write; the scheduled
+/// sync repairs the index later.
+async fn indexed<S: Storage, P: Storage, E: Embedder, V: VectorIndex>(
+    store: &S,
+    plain: &P,
+    search: Option<&Backend<'_, E, V>>,
+    v: Result<Value, ToolError>,
+    paths: &[&str],
+) -> Result<Value, ToolError> {
+    let mut v = v?;
+    let Some(b) = search else {
+        return Ok(v);
+    };
+    let Some(commit) = v.get("commit").and_then(Value::as_str).map(CommitId::new) else {
+        return Ok(v);
+    };
+    // Through the plain store, so the sealed backstop in reindex sees text
+    // still encrypted rather than text the encrypting store opened.
+    let result = if cfg!(feature = "break_search_plain_store") {
+        search::reindex(store, b, &commit, paths).await
+    } else {
+        search::reindex(plain, b, &commit, paths).await
+    };
+    let note = match result {
+        Ok(_) => "updated".to_owned(),
+        Err(e) => format!("not updated, the scheduled sync retries: {e}"),
+    };
+    if let Some(m) = v.as_object_mut() {
+        m.insert("index".to_owned(), json!(note));
+    }
     Ok(v)
 }
 
