@@ -26,6 +26,7 @@ fn info() -> ServerInfo {
         build: "test".to_owned(),
         credential: None,
         find_plan: FindPlan::Free,
+        today: None,
     }
 }
 

@@ -390,6 +390,7 @@ fn history_through_the_tool_never_asks_for_another_persons_personal_folder() {
         build: "kb-server test build".to_owned(),
         credential: Some(kb_core::Secret::new(sim::TOKEN)),
         find_plan: Default::default(),
+        today: None,
     };
     let ask = |path: &str| {
         sim.clear_log();

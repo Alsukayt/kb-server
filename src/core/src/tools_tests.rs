@@ -62,7 +62,7 @@ const READ_TOOLS: [&str; 6] = [
     "kb_outline",
     "kb_history",
 ];
-const ALL_TOOLS: [&str; 11] = [
+const ALL_TOOLS: [&str; 12] = [
     "kb_status",
     "kb_router",
     "kb_read",
@@ -573,7 +573,7 @@ fn empty_reason_is_refused() {
 
 #[test]
 fn input_schemas_are_strict() {
-    let want: [(&str, &[&str], &[&str]); 12] = [
+    let want: [(&str, &[&str], &[&str]); 13] = [
         ("kb_status", &[], &[]),
         ("kb_router", &["area"], &[]),
         ("kb_read", &["path", "at", "section"], &["path"]),

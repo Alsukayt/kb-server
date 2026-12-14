@@ -587,7 +587,7 @@ item(7, "Tokens, tools per scope, a tool call, a write landing as a commit", asy
     const l = await mcp(ctx.write.access_token, "tools/list", {}, { session: sid });
     const tools = l.body?.result?.tools ?? [];
     const names = tools.map((t) => t.name).sort();
-    check(names.length === 11 && names.includes("kb_propose"), names.join(","));
+    check(names.length === 13 && names.includes("kb_propose"), names.join(","));
     const w = tools.find((t) => t.name === "kb_write");
     check(w?.inputSchema?.additionalProperties === false && w.inputSchema.required?.includes("reason"), JSON.stringify(w?.inputSchema));
     return `${names.join(",")}, schemas from the core`;
