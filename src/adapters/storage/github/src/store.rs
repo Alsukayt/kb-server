@@ -55,8 +55,9 @@
 //! with `path`, `since`, `until`, `per_page` and `page`, one request per
 //! page and at most the pages the caller allows. Only the id, the committer
 //! date and the message of each commit are read; a file or a diff is never
-//! requested. A last page that is full means more commits may follow, so the
-//! listing is refused (`OverBudget`) rather than cut.
+//! requested. The `Link` header says whether a next page exists; without
+//! one, a full page does. When more commits follow the last page the caller
+//! allows, the listing is refused (`OverBudget`) rather than cut.
 //!
 //! Errors carry a fixed text and a status code only: never a response
 //! body, a URL, a query string, the token or note content. The adapter does
@@ -298,6 +299,19 @@ fn encode_query(s: &str) -> String {
 }
 
 /// A full git object id: 40 or 64 lowercase hex digits.
+/// True when a `Link` header holds an entry whose `rel` names `next`.
+fn has_next(link: &str) -> bool {
+    link.split(',').any(|entry| {
+        entry.split(';').skip(1).any(|param| {
+            param.trim().strip_prefix("rel=").is_some_and(|v| {
+                v.trim_matches('"')
+                    .split_whitespace()
+                    .any(|t| t.eq_ignore_ascii_case("next"))
+            })
+        })
+    })
+}
+
 fn is_sha(s: &str) -> bool {
     (s.len() == 40 || s.len() == 64) && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
@@ -486,6 +500,18 @@ impl<T: Transport> GitHubStore<T> {
         path: String,
         body: Option<Value>,
     ) -> Result<(u16, Value), StorageError> {
+        let (status, v, _) = self.call_with_headers(step, method, path, body).await?;
+        Ok((status, v))
+    }
+
+    /// Like [`Self::call`], and also gives the headers of the answer.
+    async fn call_with_headers(
+        &self,
+        step: Step,
+        method: Method,
+        path: String,
+        body: Option<Value>,
+    ) -> Result<(u16, Value, Vec<(String, String)>), StorageError> {
         let mut headers = self.api_headers();
         if body.is_some() {
             headers.push(("Content-Type".to_owned(), "application/json".to_owned()));
@@ -505,7 +531,7 @@ impl<T: Transport> GitHubStore<T> {
             return Err(status_error(step, &r));
         }
         let v: Value = serde_json::from_str(&r.body).map_err(|_| unreadable(r.status))?;
-        Ok((r.status, v))
+        Ok((r.status, v, r.headers))
     }
 
     /// The commit the branch points at.
@@ -956,9 +982,11 @@ impl<T: Transport> Storage for GitHubStore<T> {
     /// One request per page: `GET commits?sha=..&path=..&since=..&until=..
     /// &per_page=..&page=..`. The answer is an array; each item gives its
     /// `sha`, `commit.committer.date` and `commit.message`, and nothing
-    /// else is read. A page shorter than `per_page` ends the listing. When
-    /// the last page the caller allows is full, more commits may follow:
-    /// `OverBudget`.
+    /// else is read. With a `Link` header, a `rel="next"` entry says more
+    /// pages follow (a page may be short and not the last) and no such entry
+    /// ends the listing. Without a `Link` header, a page shorter than
+    /// `per_page` ends it. When the last page the caller allows has more
+    /// after it, more commits may follow: `OverBudget`.
     async fn history(
         &self,
         at: &CommitId,
@@ -994,8 +1022,8 @@ impl<T: Transport> Storage for GitHubStore<T> {
             params.push(format!("per_page={}", query.per_page));
             params.push(format!("page={page}"));
             let path = self.repo_path(&format!("commits?{}", params.join("&")));
-            let (status, v) = self
-                .call(Step::ReadHistory, Method::Get, path, None)
+            let (status, v, answer_headers) = self
+                .call_with_headers(Step::ReadHistory, Method::Get, path, None)
                 .await?;
             let Some(list) = v.as_array() else {
                 if cfg!(feature = "break_github_history_array") {
@@ -1009,7 +1037,15 @@ impl<T: Transport> Storage for GitHubStore<T> {
             for item in list {
                 out.push(Self::commit_info(item, status)?);
             }
-            if list.len() < query.per_page || cfg!(feature = "break_github_history_pages") {
+            let link = answer_headers
+                .iter()
+                .find(|(n, _)| n.eq_ignore_ascii_case("link"))
+                .map(|(_, v)| v.as_str());
+            let more = match link {
+                Some(l) if !cfg!(feature = "break_github_history_link") => has_next(l),
+                _ => list.len() >= query.per_page,
+            };
+            if !more || cfg!(feature = "break_github_history_pages") {
                 return Ok(out);
             }
         }

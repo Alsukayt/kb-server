@@ -544,10 +544,18 @@ impl State {
             })
             .collect();
         let mut r = ok(200, &Value::Array(items));
+        // As GitHub does: a next entry while more follow, a prev entry
+        // after the first page, and no header for a single page.
+        let at = |p: usize| api(&format!("commits?per_page={per_page}&page={p}"));
+        let mut entries = Vec::new();
         if self.link && found.len() > page * per_page {
-            let next = api(&format!("commits?per_page={per_page}&page={}", page + 1));
-            r.headers
-                .push(("link".to_owned(), format!("<{next}>; rel=\"next\"")));
+            entries.push(format!("<{}>; rel=\"next\"", at(page + 1)));
+        }
+        if self.link && page > 1 {
+            entries.push(format!("<{}>; rel=\"prev\"", at(page - 1)));
+        }
+        if self.link && !entries.is_empty() {
+            r.headers.push(("link".to_owned(), entries.join(", ")));
         }
         r
     }

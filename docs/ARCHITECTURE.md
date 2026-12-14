@@ -143,6 +143,14 @@ How it reads the area depends on the Cloudflare plan, set with `KB_FIND_PLAN`:
 
 The budget guard counts bytes and requests, not time: on Workers the clock does not move while code runs. Each limit is checked before the work it bounds or while it runs, so the server refuses before the platform would end the request. The limits are invented and not yet measured on a deployed Worker.
 
+### Who changed what: kb_history
+
+kb_history lists the commits that touched a file or a folder since a date: the commit id, its date, and the reason and the client the commit message records. It never returns note text or a diff. The listing is read from the first parent chain of one commit, newest first, one request for each page of 100 commits and at most 2 pages. A range with 200 commits or more is refused, and a listing shows at most 50. A client that wants an older range narrows it with `since`, `until` or a deeper path. When GitHub sends a `Link` header, the adapter follows its `next` entry, so a short page that is not the last one does not end the listing. Without that header, a page shorter than the page size ends it.
+
+What it leaves out: another person's `users/<login>/personal/` is answered like a path with no history, and a wide listing never lists a commit whose message says it touched that folder. Commits that touched `logs/` or a proposals folder are counted in `omitted` and listed only when the path is inside them. In a wide listing, a commit that was not made through this server cannot be checked, so it is counted in `omitted_unrecorded`. In a listing that is not wide, a commit that was made by hand shows its reason and client only when the path in its first line is the path asked for or is inside it.
+
+What it accepts, as metadata only. A commit made by hand that touched another person's personal folder as well as the path asked for still shows its id and date in a listing that is not wide, because the server cannot see which files a commit touched without reading it. The refusal at 200 commits counts the commits that are hidden from the caller, so a wide query can show that another folder holds 200 commits or more in that range. Neither shows a note, a path or a reason. The first cause is that git lists a commit by any file it touched, and the second is that the count is made before the commits are filtered.
+
 ## Tools and write guards
 
 Ten tools. Five read (kb_status, kb_router, kb_read, kb_find, kb_outline) and five write (kb_append, kb_edit, kb_replace_section, kb_write, kb_move). All five writes go through one commit function, so there is exactly one write path to test. A read grant is never shown the write tools.

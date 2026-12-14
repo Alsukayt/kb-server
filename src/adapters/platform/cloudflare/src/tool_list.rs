@@ -3,8 +3,21 @@
 //! The Worker crate builds for wasm32 only, so it has no tests of its own.
 
 /// The indices in the `register!` call of the Worker, in order.
-pub fn registered_indices(_source: &str) -> Vec<usize> {
-    Vec::new()
+pub fn registered_indices(source: &str) -> Vec<usize> {
+    const CALL: &str = "register!(b, listed, ctx,";
+    let Some(at) = source.find(CALL) else {
+        return Vec::new();
+    };
+    let rest = &source[at + CALL.len()..];
+    let list = rest.split(");").next().unwrap_or("");
+    let mut out: Vec<usize> = list
+        .split(',')
+        .filter_map(|n| n.trim().parse().ok())
+        .collect();
+    if cfg!(feature = "break_worker_tool_list") {
+        out.pop();
+    }
+    out
 }
 
 #[cfg(test)]

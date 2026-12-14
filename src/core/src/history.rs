@@ -465,11 +465,29 @@ pub async fn history<S: Storage>(
                 continue;
             }
         }
+        // A commit made by hand can copy the first line of a recorded
+        // message. In a listing that is not wide, the reason and the client
+        // are shown only when a path of that line is the path asked for or
+        // is inside it.
+        let named = rec.targets.iter().any(|t| {
+            t == &path
+                || t.strip_prefix(path.as_str())
+                    .is_some_and(|r| r.starts_with('/'))
+        });
+        let hide = rec.from_server
+            && !wide
+            && !named
+            && !cfg!(feature = "break_history_subject_path");
+        let (reason, client) = if hide {
+            (None, None)
+        } else {
+            (rec.reason, rec.client)
+        };
         kept.push(Item {
             sha: c.id,
             date: c.date,
-            reason: rec.reason,
-            client: rec.client,
+            reason,
+            client,
         });
     }
     if kept.len() > limits.max_shown && !cfg!(feature = "break_history_cap") {

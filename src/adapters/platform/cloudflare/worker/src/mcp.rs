@@ -66,6 +66,12 @@ impl ToolCtx {
 
 macro_rules! register {
     ($b:ident, $listed:ident, $ctx:ident, $($n:literal),*) => {
+        // The list must name every tool of the core: a tool left out would
+        // be dropped without a sound, so the build fails instead.
+        const _: () = assert!(
+            [$($n),*].len() == TOOLS.len(),
+            "the register! list does not name every tool of the core"
+        );
         $(
             if let Some(spec) = TOOLS.get($n)
                 && $listed.contains(&spec.name)
