@@ -182,6 +182,7 @@ macro_rules! guard_suite {
             history_json_has_only_the_listed_fields,
             history_hides_another_persons_personal_folder,
             history_leaves_out_logs_and_proposals_unless_asked,
+            history_hides_another_persons_proposals,
             history_omits_unrecorded_commits_where_other_personal_folders_lie,
             history_shows_no_reason_when_the_subject_names_another_path,
             history_reads_from_the_commit_given,
@@ -3362,6 +3363,58 @@ pub async fn history_hides_another_persons_personal_folder<S: Storage>(store: S)
     assert!(hist_ids(&all).contains(&mine), "{all:?}");
     let own = hist_list(&store, "users/sample-user/personal", "2000-01-01", None).await;
     assert_eq!(hist_ids(&own), vec![mine], "{own:?}");
+}
+
+/// Another person's proposals are answered like a path with no history, in
+/// any letter case, and no listing names a commit that touched them, not
+/// even in the count of commits left out.
+pub async fn history_hides_another_persons_proposals<S: Storage>(store: S) {
+    let theirs = hist_raw(
+        &store,
+        "users/other-user/proposals/2026-12.md",
+        "kb append users/other-user/proposals/2026-12.md",
+        "their proposal 6b1",
+    )
+    .await;
+    let upper = hist_raw(
+        &store,
+        "Users/Other-User/Proposals/2026-11.md",
+        "kb append Users/Other-User/Proposals/2026-11.md",
+        "their proposal 7c2",
+    )
+    .await;
+    let store = Probe::new(store);
+    let missing = hist_list(&store, "users/other-user/nothing-here", "2000-01-01", None).await;
+    assert_eq!(store.histories(), 1);
+    let strip = |h: &History| {
+        let mut v = h.to_json();
+        v["path"] = serde_json::Value::Null;
+        v
+    };
+    for path in [
+        "users/other-user/proposals",
+        "users/other-user/proposals/2026-12.md",
+        "Users/Other-User/Proposals",
+        "USERS/other-user/PROPOSALS/2026-11.md",
+        "users/Sample-User/proposals",
+    ] {
+        let h = hist_list(&store, path, "2000-01-01", None).await;
+        assert!(h.commits.is_empty(), "{path}: {h:?}");
+        assert_eq!(strip(&h), strip(&missing), "{path}");
+        assert_eq!(
+            store.histories(),
+            1,
+            "{path}: the store was asked for commits"
+        );
+    }
+    for path in ["", "users", "users/other-user", "Users/Other-User"] {
+        let h = hist_list(&store, path, "2000-01-01", None).await;
+        let text = format!("{h:?}{}", h.to_json());
+        assert!(!hist_ids(&h).contains(&theirs), "{path}: {text}");
+        assert!(!hist_ids(&h).contains(&upper), "{path}: {text}");
+        assert!(!text.contains("their proposal"), "{path}: {text}");
+        assert_eq!(h.omitted, 0, "{path}: {text}");
+    }
 }
 
 /// Logs and proposals are left out of a wide listing and shown when the

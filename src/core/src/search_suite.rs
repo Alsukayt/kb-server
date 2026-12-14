@@ -37,6 +37,7 @@ macro_rules! search_guard_suite {
             search_skips_proposals_unless_asked,
             search_skips_archive,
             search_hides_another_persons_personal_folder,
+            search_hides_another_persons_proposals,
             search_reports_an_index_behind_the_head,
             search_refuses_clearly_when_exhausted,
             search_drops_removed_notes,
@@ -358,6 +359,49 @@ pub async fn search_hides_another_persons_personal_folder<S: Storage>(s: S) {
         .await
         .expect("search");
     assert_eq!(paths(&a), vec!["users/sample-user/personal/q.md"]);
+}
+
+/// Another person's proposals never come back, in any letter case, even
+/// when proposals are asked for; one's own come back only when asked.
+pub async fn search_hides_another_persons_proposals<S: Storage>(s: S) {
+    seed(
+        &s,
+        &[
+            (
+                "users/other-user/proposals/2026-12.md",
+                "# Proposals\n\n## Open\n\n- egret egret colony\n",
+            ),
+            (
+                "Users/Other-User/Proposals/2026-11.md",
+                "# Proposals\n\n## Open\n\n- egret egret colony\n",
+            ),
+            (
+                "users/sample-user/proposals/2026-12.md",
+                "# Proposals\n\n## Open\n\n- egret egret colony\n",
+            ),
+        ],
+    )
+    .await;
+    let (e, i) = backend();
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
+    sync_all(&s, &b).await;
+    let a = search::search(&s, &b, &reader(), "egret colony", Include::default())
+        .await
+        .expect("search");
+    assert!(paths(&a).is_empty(), "{:?}", paths(&a));
+    let inc = Include {
+        logs: false,
+        proposals: true,
+    };
+    let a = search::search(&s, &b, &reader(), "egret colony", inc)
+        .await
+        .expect("search");
+    let mut got = paths(&a);
+    got.dedup();
+    assert_eq!(got, vec!["users/sample-user/proposals/2026-12.md"]);
 }
 
 /// The answer names the indexed commit and says when it is behind.
