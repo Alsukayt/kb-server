@@ -183,6 +183,11 @@ fn check_source(source: &str) -> Result<&str, WriteError> {
 
 fn check_fact(fact: &str) -> Result<&str, WriteError> {
     writes::refuse_cr(fact, CrIn::Text, cfg!(feature = "break_proposal_crlf"))?;
+    let odd =
+        |c: char| (c.is_control() && c != '\n') || commit::is_separator(c) || commit::is_format(c);
+    if fact.chars().any(odd) && !cfg!(feature = "break_proposal_fact_chars") {
+        return Err(WriteError::ProposalFactCharacter);
+    }
     let fact = fact.trim_end();
     let fact = fact.trim_start_matches(['\n', ' ']);
     if fact.trim().is_empty() && !cfg!(feature = "break_proposal_empty") {
