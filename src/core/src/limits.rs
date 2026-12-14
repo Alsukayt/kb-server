@@ -253,7 +253,8 @@ pub enum Kind {
     /// `projects/README.md` or `users/<login>/README.md`.
     AreaRouter,
     /// A file in the top level `logs/` folder, in any letter case, the
-    /// way the log guards read it.
+    /// way the log guards read it, or a file in a person's proposals
+    /// folder: both are month files that only grow.
     Log,
     /// Any other note.
     Note,
@@ -269,6 +270,9 @@ pub fn kind_of(path: &str) -> Kind {
         .split_once('/')
         .is_some_and(|(top, _)| top.eq_ignore_ascii_case(crate::path::LOGS_FOLDER))
     {
+        return Kind::Log;
+    }
+    if crate::path::is_proposals_path(path) && !cfg!(feature = "break_proposals_limit") {
         return Kind::Log;
     }
     if path == "projects/README.md" {
@@ -442,6 +446,25 @@ mod tests {
         let t = format!("{WITHOUT_LOG_KEYS}log_warn_bytes = 200000\n");
         let e = parse(&t).expect_err("warn above the default max is refused");
         assert!(e.to_string().contains("log_warn_bytes"), "{e}");
+    }
+
+    #[test]
+    fn proposals_hold_to_the_log_limits() {
+        for p in [
+            "users/sample-user/proposals/2026-12.md",
+            "users/other/proposals/x.md",
+            "Users/a/Proposals/2026-12.md",
+        ] {
+            assert_eq!(kind_of(p), Kind::Log, "{p}");
+            assert_eq!(Limits::default().max_for(p), DEFAULT.log_max_bytes, "{p}");
+        }
+        for p in [
+            "users/sample-user/proposals.md",
+            "projects/proposals/a.md",
+            "proposals/a.md",
+        ] {
+            assert_eq!(kind_of(p), Kind::Note, "{p}");
+        }
     }
 
     #[test]

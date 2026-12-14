@@ -65,6 +65,7 @@ pub(crate) enum Action<'a> {
     Edit(&'a str),
     Write(&'a str),
     ReplaceSection(&'a str),
+    Propose(&'a str),
     Move { from: &'a str, to: &'a str },
 }
 
@@ -75,6 +76,7 @@ impl fmt::Display for Action<'_> {
             Action::Edit(p) => write!(f, "edit {p}"),
             Action::Write(p) => write!(f, "write {p}"),
             Action::ReplaceSection(p) => write!(f, "replace-section {p}"),
+            Action::Propose(p) => write!(f, "propose {p}"),
             Action::Move { from, to } => write!(f, "move {from} to {to}"),
         }
     }

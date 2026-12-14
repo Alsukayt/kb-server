@@ -305,17 +305,20 @@ struct Scope<'a> {
     area: &'a str,
     in_archive: bool,
     in_logs: bool,
+    in_proposals: bool,
 }
 
 impl<'a> Scope<'a> {
     fn new(caller: &'a Caller, area: &'a str) -> Self {
         let in_archive = area.split('/').any(is_archive_segment);
         let in_logs = is_logs_top(area);
+        let in_proposals = crate::path::is_proposals_path(&format!("{area}/x.md"));
         Self {
             caller,
             area,
             in_archive,
             in_logs,
+            in_proposals,
         }
     }
 
@@ -352,6 +355,12 @@ impl<'a> Scope<'a> {
         }
         let folders = &segments[..segments.len() - 1];
         if !self.in_logs && is_logs_top(path) && !cfg!(feature = "break_find_logs") {
+            return false;
+        }
+        if !self.in_proposals
+            && crate::path::is_proposals_path(path)
+            && !cfg!(feature = "break_find_proposals")
+        {
             return false;
         }
         if !self.in_archive

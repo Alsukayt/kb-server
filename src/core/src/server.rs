@@ -51,4 +51,8 @@ pub struct ServerInfo {
     pub credential: Option<Secret>,
     /// How kb_find reads an area: the setting KB_FIND_PLAN.
     pub find_plan: crate::find::FindPlan,
+    /// Today as `YYYY-MM-DD` in UTC, from the platform's clock, or `None`
+    /// when the platform has none. kb_propose files a proposal under this
+    /// month and refuses without it.
+    pub today: Option<String>,
 }

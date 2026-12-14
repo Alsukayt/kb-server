@@ -591,6 +591,7 @@ fn router_that_is_a_link_is_never_followed() {
         build: "kb-server test build".to_owned(),
         credential: Some(Secret::new(sim::TOKEN)),
         find_plan: Default::default(),
+        today: Some("2026-12-14".to_owned()),
     };
     sim.clear_log();
     let got = block_on(kb_core::dispatch(

@@ -173,8 +173,9 @@ impl Caller {
 
     /// True when this caller may read `path`.
     ///
-    /// Another person's `users/<folder>/personal/`, at any depth below it,
-    /// is refused. `users` and `personal` match in any letter case, the
+    /// Another person's `users/<folder>/personal/` and
+    /// `users/<folder>/proposals/`, at any depth below them, are refused:
+    /// proposals are private to their owner. `users` and `personal` match in any letter case, the
     /// caller's folder name only exactly, so `Users/Other/Personal/x.md`
     /// and `users/Sample-User/personal/x.md` are refused for the caller
     /// `sample-user`. kb_read answers a refused path exactly like a missing
@@ -197,9 +198,12 @@ impl Caller {
         }
         let exact = cfg!(feature = "break_read_personal_case");
         let segments: Vec<&str> = path.split('/').collect();
+        let third = segments.get(2).copied();
         let private = segments.len() >= 4
             && folder_is(segments.first().copied(), USERS_FOLDER, exact)
-            && folder_is(segments.get(2).copied(), PERSONAL_FOLDER, exact);
+            && (folder_is(third, PERSONAL_FOLDER, exact)
+                || (folder_is(third, crate::path::PROPOSALS_FOLDER, exact)
+                    && !cfg!(feature = "break_read_proposals")));
         let own = match segments.get(1) {
             Some(s) if cfg!(feature = "break_read_personal_owner_case") => {
                 s.eq_ignore_ascii_case(&self.folder)

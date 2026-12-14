@@ -57,6 +57,7 @@ use crate::find::{self, FindError, FindRefusal};
 use crate::history;
 use crate::markdown;
 use crate::path::{ReadPath, ReadRule};
+use crate::proposals::{self, ProposeRequest};
 use crate::router;
 use crate::rules::{AbsoluteRules, ORG_RULES, Rules};
 use crate::search::{self, Backend, Embedder, NoEmbedder, NoIndex, SearchError, VectorIndex};
@@ -392,6 +393,38 @@ pub const TOOLS: &[ToolSpec] = &[
                 kind: Kind::Text,
                 required: true,
                 description: "The new path. It must not exist.",
+            },
+            REASON,
+        ],
+    },
+    ToolSpec {
+        name: "kb_propose",
+        description: "Proposes one fact for the owner to accept or reject, instead of writing it into a note. Use it for anything worth keeping that the owner did not ask to record. It is appended to your own proposals file for this month, users/<your folder>/proposals/YYYY-MM.md, with an id and the status proposed; you never name that file. Proposals are not notes: the router does not route them and kb_find skips them unless the area is the proposals folder. The owner accepts one by writing the fact into the target note, then marks it with kb_edit: status: accepted <commit> or status: rejected. Refuses a heading line or a line that is only Now in the fact, Windows line endings, a target outside the notes you may write, and a stated day after today.",
+        writes: true,
+        fields: &[
+            Field {
+                name: "fact",
+                kind: Kind::Text,
+                required: true,
+                description: "The fact, short and complete, with LF line endings and no heading line.",
+            },
+            Field {
+                name: "source",
+                kind: Kind::Text,
+                required: true,
+                description: "Where the fact came from, in one line: the conversation (its topic) or the file path.",
+            },
+            Field {
+                name: "stated",
+                kind: Kind::Text,
+                required: true,
+                description: "The day the fact was stated, as YYYY-MM-DD, not after today.",
+            },
+            Field {
+                name: "target",
+                kind: Kind::Text,
+                required: true,
+                description: "The note the fact should go into, for example projects/alpha/decisions.md. It may not exist yet.",
             },
             REASON,
         ],
@@ -886,6 +919,27 @@ async fn run<S: Storage, P: Storage, E: Embedder, V: VectorIndex>(
                 &[args.text("from"), args.text("to")],
             )
             .await
+        }
+        "kb_propose" => {
+            let target = args.text("target");
+            if !caller.may_write(target) && !cfg!(feature = "break_propose_target_protected") {
+                return Err(ToolError::Write(WriteError::ProposalTarget));
+            }
+            refuse_unreadable_org(store, caller).await?;
+            let req = ProposeRequest {
+                folder: caller.folder(),
+                today: server.today.as_deref().unwrap_or(""),
+                fact: args.text("fact"),
+                source: args.text("source"),
+                stated: args.text("stated"),
+                target,
+            };
+            let out = proposals::propose(store, &context(caller, args), req).await?;
+            let mut v = written(store, caller, Ok(out.outcome)).await?;
+            if let Some(m) = v.as_object_mut() {
+                m.insert("id".to_owned(), json!(out.id));
+            }
+            Ok(v)
         }
         _ => Err(ToolError::UnknownTool),
     }

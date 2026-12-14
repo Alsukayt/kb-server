@@ -31,6 +31,7 @@ pub mod history;
 pub mod limits;
 pub(crate) mod markdown;
 pub mod path;
+pub mod proposals;
 pub mod router;
 pub mod rules;
 pub mod seal;
@@ -68,6 +69,7 @@ pub use encrypted::{
 pub use find::{FindPlan, FindRefusal};
 pub use limits::{Limits, LimitsError};
 pub use path::{NotePath, PathRule};
+pub use proposals::{ProposeRequest, Proposed, propose};
 pub use rules::{AbsoluteRules, Rules};
 pub use search::{Backend, Embedder, SearchError, VectorIndex};
 pub use server::{Secret, ServerInfo};

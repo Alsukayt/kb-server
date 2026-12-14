@@ -77,6 +77,21 @@ impl ToolCtx {
     }
 }
 
+/// True when `indices` is exactly 0, 1, 2 and on, one per entry of TOOLS.
+const fn indices_are_every_tool(indices: &[usize]) -> bool {
+    if indices.len() != TOOLS.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < indices.len() {
+        if indices[i] != i {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
 macro_rules! register {
     ($b:ident, $listed:ident, $ctx:ident, $($n:literal),*) => {
         // The list must name every tool of the core: a tool left out would
@@ -84,6 +99,12 @@ macro_rules! register {
         const _: () = assert!(
             [$($n),*].len() == TOOLS.len(),
             "the register! list does not name every tool of the core"
+        );
+        // The build fails unless the indices are exactly 0, 1, 2 and on to
+        // the last tool, so a new tool cannot be left unregistered.
+        const _: () = assert!(
+            indices_are_every_tool(&[$($n),*]),
+            "register! must list every index of TOOLS once, in order"
         );
         $(
             if let Some(spec) = TOOLS.get($n)
@@ -188,6 +209,7 @@ pub async fn serve(mut req: Request, env: &Env, s: &Settings) -> Result<Response
         build: crate::BUILD.to_owned(),
         credential: Some(s.notes_token.clone()),
         find_plan: s.find_plan,
+        today: Some(chrono::Utc::now().format("%Y-%m-%d").to_string()),
     };
     // Every tool goes through the encrypting store: reads of encrypted
     // folders decrypt, writes into them encrypt. Web Crypto must first pass

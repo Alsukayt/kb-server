@@ -587,7 +587,7 @@ item(7, "Tokens, tools per scope, a tool call, a write landing as a commit", asy
     const l = await mcp(ctx.write.access_token, "tools/list", {}, { session: sid });
     const tools = l.body?.result?.tools ?? [];
     const names = tools.map((t) => t.name).sort();
-    check(names.length === 11, names.join(","));
+    check(names.length === 11 && names.includes("kb_propose"), names.join(","));
     const w = tools.find((t) => t.name === "kb_write");
     check(w?.inputSchema?.additionalProperties === false && w.inputSchema.required?.includes("reason"), JSON.stringify(w?.inputSchema));
     return `${names.join(",")}, schemas from the core`;
@@ -773,6 +773,7 @@ item(12, "Outbound requests per tool, cold, within two thirds of the free plan l
       ["kb_edit", { path: "users/sample-user/to-edit.md", expect_sha: sha, passage: "The old line.", replacement: "The new line.", reason: "count requests" }],
       ["kb_write", { path: "users/sample-user/counted.md", content: "# Counted\n", reason: "count requests" }],
       ["kb_move", { from: "users/sample-user/to-move.md", to: "users/sample-user/moved.md", reason: "count requests" }],
+      ["kb_propose", { fact: "The sample tool is named Quill.", source: "count requests conversation", stated: "2026-01-01", target: "projects/alpha/decisions.md", reason: "count requests" }],
     ];
     const counts = {};
     for (const [name, args] of calls) {
