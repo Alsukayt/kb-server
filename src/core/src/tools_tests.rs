@@ -54,7 +54,7 @@ const MARKERS: &[&str] = &[
 ];
 
 const READ_TOOLS: [&str; 5] = ["kb_status", "kb_router", "kb_read", "kb_find", "kb_outline"];
-const ALL_TOOLS: [&str; 10] = [
+const ALL_TOOLS: [&str; 11] = [
     "kb_status",
     "kb_router",
     "kb_read",
@@ -65,6 +65,7 @@ const ALL_TOOLS: [&str; 10] = [
     "kb_replace_section",
     "kb_write",
     "kb_move",
+    "kb_propose",
 ];
 
 fn caller(scope: Scope) -> Caller {
@@ -84,6 +85,7 @@ fn server() -> ServerInfo {
         build: BUILD.to_owned(),
         credential: Some(Secret::new(CREDENTIAL)),
         find_plan: Default::default(),
+        today: Some("2026-12-14".to_owned()),
     }
 }
 
@@ -215,6 +217,13 @@ fn valid_args(tool: &str, sha: &str) -> Value {
             "from": "projects/alpha/overview.md",
             "to": "archive/alpha-overview.md",
             "reason": "retire a note",
+        }),
+        "kb_propose" => json!({
+            "fact": "The sample tool is named Quill.",
+            "source": "conversation about the sample tool",
+            "stated": "2026-12-13",
+            "target": "projects/alpha/decisions.md",
+            "reason": "propose a fact",
         }),
         _ => json!({}),
     }
@@ -1182,6 +1191,7 @@ fn status_without_credential() {
             build: BUILD.to_owned(),
             credential,
             find_plan: Default::default(),
+            today: Some("2026-12-14".to_owned()),
         };
         let v = block_on(dispatch(&s, &info, &reader(), "kb_status", &json!({}))).expect("status");
         assert_eq!(v["credential_set"], json!(false));
@@ -3335,4 +3345,102 @@ fn descriptions_teach_outline_first_and_now_replaced() {
     assert!(d("kb_append").contains("Refuses the section Now"));
     assert!(d("kb_append").contains("kb_replace_section"));
     assert!(d("kb_replace_section").contains("replace it, never append to it"));
+}
+
+// Version 0.3 slice B: kb_propose.
+
+const MY_PROPOSALS: &str = "users/sample-user/proposals/2026-12.md";
+
+/// kb_propose files the proposal in the caller's own folder, resolved from
+/// the caller, never from an argument: a path or a folder argument is
+/// refused by the schema, and no other person's folder is touched.
+#[test]
+fn propose_writes_only_into_the_callers_folder() {
+    let s = seeded();
+    let v = ok(call(&s, &writer(), "kb_propose", valid_args("kb_propose", "")));
+    assert_eq!(v["path"], json!(MY_PROPOSALS));
+    let id = v["id"].as_str().expect("id");
+    assert!(id.starts_with("p-"), "{id}");
+    assert_eq!(v["rules"], standard_rules());
+    let text = at_head(&s, MY_PROPOSALS).expect("proposals file");
+    assert!(text.contains(&format!("- id: {id}\n  status: proposed\n")), "{text}");
+    assert!(text.contains(&format!("  client: {CLIENT}\n")), "{text}");
+    assert_eq!(at_head(&s, "users/other-user/proposals/2026-12.md"), None);
+    let before = head(&s);
+    for (k, val) in [
+        ("path", "users/other-user/proposals/2026-12.md"),
+        ("folder", "other-user"),
+        ("login", "other-user"),
+    ] {
+        let mut args = valid_args("kb_propose", "");
+        args[k] = json!(val);
+        let f = failed(call(&s, &writer(), "kb_propose", args));
+        assert!(
+            matches!(f.error, ToolError::Arguments(ArgProblem::Unknown { .. })),
+            "{k}: {:?}",
+            f.error
+        );
+    }
+    assert_eq!(head(&s), before);
+}
+
+/// The target is a path the caller may write: rules/ and other people's
+/// folders are refused, before any write.
+#[test]
+fn propose_target_must_be_writable_by_the_caller() {
+    let s = seeded();
+    let before = head(&s);
+    for target in ["users/other-user/notes.md", "rules/org.md", "Users/other-user/x.md"] {
+        let mut args = valid_args("kb_propose", "");
+        args["target"] = json!(target);
+        let f = failed(call(&s, &writer(), "kb_propose", args));
+        assert_eq!(format!("{:?}", f.error), "Write(ProposalTarget)", "{target}");
+        assert_eq!(f.to_json()["absolute_rules"], standard_absolute());
+    }
+    assert_eq!(head(&s), before);
+}
+
+/// A read grant is never shown kb_propose, and calling it is answered as
+/// an unknown tool.
+#[test]
+fn read_grant_never_sees_propose() {
+    let s = seeded();
+    assert!(!names(&tool_definitions(Scope::Read)).contains(&"kb_propose"));
+    assert!(names(&tool_definitions(Scope::Write)).contains(&"kb_propose"));
+    let before = head(&s);
+    let f = failed(call(&s, &reader(), "kb_propose", valid_args("kb_propose", "")));
+    assert_eq!(f.error, ToolError::UnknownTool);
+    assert_eq!(head(&s), before);
+}
+
+/// Without a date from the platform, kb_propose refuses and writes nothing.
+#[test]
+fn propose_needs_the_server_date() {
+    let s = seeded();
+    let before = head(&s);
+    let mut info = server();
+    info.today = None;
+    let args = valid_args("kb_propose", "");
+    let f = block_on(dispatch(&s, &info, &writer(), "kb_propose", &args)).expect_err("refused");
+    assert_eq!(format!("{:?}", f.error), "Write(ProposalDate)");
+    assert_eq!(head(&s), before);
+}
+
+/// kb_router never routes or returns a proposals file, with or without an
+/// area.
+#[test]
+fn router_ignores_proposals() {
+    let s = seeded();
+    seed_files(
+        &s,
+        &[(
+            MY_PROPOSALS,
+            "# Proposals\n\n## Entries\n\n- id: p-0123456789ab\n  fact:\n    PROPOSAL-7c1\n",
+        )],
+    );
+    for args in [json!({}), json!({ "area": "users/sample-user" }), json!({ "area": "root" })] {
+        let v = ok(call(&s, &writer(), "kb_router", args.clone()));
+        assert!(!v.to_string().contains("PROPOSAL-7c1"), "{args}: {v}");
+        assert!(!v.to_string().contains("proposals/"), "{args}: {v}");
+    }
 }

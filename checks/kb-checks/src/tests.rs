@@ -2031,3 +2031,50 @@ fn decision_length_applies_to_decisions_files_only() {
     ]);
     assert!(fx.lines(9).is_empty(), "{:?}", fx.lines(9));
 }
+
+// ------------------------------------------------ v0.3 slice B: proposals
+
+const PROPOSAL_FILE: &str = "# Proposals\n\n## Entries\n\n- id: p-0123456789ab\n  status: proposed\n  stated: 2026-12-13\n  proposed: 2026-12-14\n  target: projects/a/overview.md\n  client: test-client\n  source: a conversation\n  fact:\n    An invented fact.\n";
+
+/// A proposals file is not a note: check 2 never asks a router to name it.
+#[test]
+fn proposals_are_not_unnamed_notes() {
+    let fx = Fx::new(&[
+        ("README.md", "- `users/ann/README.md`\n"),
+        ("users/ann/README.md", "- `users/ann/stack.md`\n"),
+        ("users/ann/stack.md", "x\n"),
+        ("users/ann/proposals/2026-12.md", PROPOSAL_FILE),
+    ]);
+    assert!(fx.lines(2).is_empty(), "{:?}", fx.lines(2));
+    assert!(fx.lines(9).is_empty(), "{:?}", fx.lines(9));
+}
+
+/// A proposals file holds to the log limits: check 10 does not measure it
+/// against the note limit, check 9 warns above the log warn limit.
+#[test]
+fn proposals_hold_to_the_log_limits() {
+    let mut big = String::from(PROPOSAL_FILE);
+    while big.len() < 40 * 1024 {
+        big.push_str("    More invented text for the fact.\n");
+    }
+    let fx = Fx::new(&[("users/ann/proposals/2026-12.md", &big)]);
+    assert!(fx.lines(10).is_empty(), "{:?}", fx.lines(10));
+    assert!(fx.lines(9).is_empty(), "{:?}", fx.lines(9));
+    while big.len() < 70 * 1024 {
+        big.push_str("    More invented text for the fact.\n");
+    }
+    let fx = Fx::new(&[("users/ann/proposals/2026-12.md", &big)]);
+    let l = fx.lines(9);
+    assert_eq!(l.len(), 1, "{l:?}");
+    assert!(l[0].starts_with("9\twarn\tusers/ann/proposals/2026-12.md\t-\t"), "{l:?}");
+}
+
+/// A file in a proposals folder is users/<login>/proposals/YYYY-MM.md.
+#[test]
+fn proposals_file_with_another_name_warns() {
+    let fx = Fx::new(&[("users/ann/proposals/notes.md", PROPOSAL_FILE)]);
+    assert_eq!(
+        fx.lines(9),
+        vec!["9\twarn\tusers/ann/proposals/notes.md\t-\ta proposals file is not users/<login>/proposals/YYYY-MM.md"]
+    );
+}

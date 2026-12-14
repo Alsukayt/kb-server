@@ -720,6 +720,7 @@ fn status_of(s: &Enc) -> serde_json::Value {
         build: "test".to_owned(),
         credential: None,
         find_plan: Default::default(),
+        today: Some("2026-12-14".to_owned()),
     };
     block_on(dispatch(s, &info, &caller, "kb_status", &json!({}))).expect("status")
 }
@@ -761,6 +762,7 @@ fn kb_read_and_kb_edit_work_on_encrypted_files() {
         build: "test".to_owned(),
         credential: None,
         find_plan: Default::default(),
+        today: Some("2026-12-14".to_owned()),
     };
     let path = "users/sample-user/personal/diary.md";
     let r = block_on(dispatch(
@@ -1256,6 +1258,7 @@ fn tool_write(s: &Enc, path: &str, content: &str) -> Result<serde_json::Value, S
         build: "test".to_owned(),
         credential: None,
         find_plan: Default::default(),
+        today: Some("2026-12-14".to_owned()),
     };
     let args = json!({ "path": path, "content": content, "reason": "merge test" });
     block_on(dispatch(s, &info, &caller, "kb_write", &args)).map_err(|f| f.error.to_string())
@@ -1359,6 +1362,7 @@ fn outline_section_and_replace_section_work_on_encrypted_files() {
         build: "test".to_owned(),
         credential: None,
         find_plan: Default::default(),
+        today: Some("2026-12-14".to_owned()),
     };
     let path = "users/sample-user/personal/diary.md";
     let call = |name: &str, args: serde_json::Value| block_on(dispatch(&s, &info, &w, name, &args));

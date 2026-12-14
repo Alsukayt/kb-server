@@ -31,6 +31,7 @@
 
 use crate::commit::{CommitContext, ContextField};
 use crate::path::PathRule;
+use crate::proposals::{ProposeRequest, Proposed, propose};
 use crate::storage::{
     BlobSha, Change, CommitId, Entry, EntryKind, FileAtCommit, Storage, StorageError,
 };
@@ -165,6 +166,18 @@ macro_rules! guard_suite {
             log_write_is_refused,
             log_move_out_is_refused,
             log_move_in_is_refused,
+            propose_creates_the_month_file,
+            propose_starts_a_new_file_each_month,
+            propose_refuses_headings_and_now_in_the_fact,
+            propose_refuses_crlf_and_empty_fact,
+            propose_validates_the_source,
+            propose_validates_the_target,
+            propose_validates_the_dates,
+            propose_refuses_a_bad_folder,
+            size_propose_refuses_above_limit,
+            size_propose_allows_above_note_limit,
+            proposals_change_only_through_propose,
+            proposals_edit_changes_only_the_status,
         );
     };
 }
@@ -2851,4 +2864,336 @@ pub async fn size_move_allows_note_at_limit<S: Storage>(store: S) {
         at_head(&s, "notes/moved.md").await.as_deref(),
         Some(at.as_str())
     );
+}
+
+// Version 0.3 slice B: proposals.
+
+const PROPOSER: &str = "sample-user";
+const TODAY: &str = "2026-12-14";
+const PROPOSALS: &str = "users/sample-user/proposals/2026-12.md";
+const FACT: &str = "The sample tool is named Quill.";
+const TARGET: &str = "projects/alpha/decisions.md";
+const SOURCE: &str = "conversation about the sample tool";
+
+fn propose_req<'a>(fact: &'a str, target: &'a str) -> ProposeRequest<'a> {
+    ProposeRequest {
+        folder: PROPOSER,
+        today: TODAY,
+        fact,
+        source: SOURCE,
+        stated: "2026-12-13",
+        target,
+    }
+}
+
+/// The entry a proposal of `fact` with `id` adds, as the suite sends it.
+fn entry_of(id: &str, fact_lines: &str) -> String {
+    format!(
+        "- id: {id}\n  status: proposed\n  stated: 2026-12-13\n  proposed: {TODAY}\n  target: {TARGET}\n  client: {CLIENT}\n  source: {SOURCE}\n  fact:\n{fact_lines}"
+    )
+}
+
+/// Runs a proposal and returns its outcome, panicking on a refusal.
+async fn proposed<S: Storage>(s: &S, req: ProposeRequest<'_>) -> Proposed {
+    match propose(s, &context(), req).await {
+        Ok(p) => p,
+        Err(e) => panic!("expected the proposal, refused: {e:?}"),
+    }
+}
+
+/// The refusal of a proposal, as its debug text.
+async fn propose_refusal<S: Storage>(s: &S, req: ProposeRequest<'_>) -> String {
+    match propose(s, &context(), req).await {
+        Ok(p) => panic!("expected a refusal, the proposal was written: {p:?}"),
+        Err(e) => format!("{e:?}"),
+    }
+}
+
+/// A proposal creates the month file in the caller's own folder with the
+/// fixed title and heading, and one entry with a stable id, the status
+/// proposed, the dates, the target, the client, the source and the fact.
+/// A second proposal appends a second entry with another id and leaves the
+/// first unchanged. The commit message names the action and the file.
+pub async fn propose_creates_the_month_file<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    assert_eq!(at_head(&s, PROPOSALS).await, None);
+    let p = proposed(&s, propose_req(FACT, TARGET)).await;
+    assert!(p.id.starts_with("p-"), "{}", p.id);
+    assert_eq!(p.id.len(), 14, "{}", p.id);
+    assert!(p.id[2..].bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+    let first = format!(
+        "# Proposals\n\n## Entries\n\n{}",
+        entry_of(&p.id, &format!("    {FACT}\n"))
+    );
+    written(&s, Ok(p.outcome.clone()), PROPOSALS, &first).await;
+    assert_eq!(s.messages().len(), 1);
+    assert!(
+        s.messages()[0].starts_with(&format!("kb propose {PROPOSALS}\n")),
+        "{:?}",
+        s.messages()
+    );
+    let q = proposed(&s, propose_req("Line one.\n\nLine three.", TARGET)).await;
+    assert_ne!(q.id, p.id);
+    let both = format!(
+        "{first}\n{}",
+        entry_of(&q.id, "    Line one.\n\n    Line three.\n")
+    );
+    written(&s, Ok(q.outcome), PROPOSALS, &both).await;
+}
+
+/// Each month has its own file: a proposal in a new month starts a new
+/// file and leaves the old one as it was.
+pub async fn propose_starts_a_new_file_each_month<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    proposed(&s, propose_req(FACT, TARGET)).await;
+    let december = at_head(&s, PROPOSALS).await;
+    let mut req = propose_req(FACT, TARGET);
+    req.today = "2027-01-02";
+    let p = proposed(&s, req).await;
+    assert_eq!(p.outcome.path, "users/sample-user/proposals/2027-01.md");
+    assert_eq!(at_head(&s, PROPOSALS).await, december);
+    let jan = at_head(&s, "users/sample-user/proposals/2027-01.md")
+        .await
+        .expect("new month file");
+    assert!(jan.starts_with("# Proposals\n\n## Entries\n\n- id: "), "{jan}");
+}
+
+/// The fact holds no heading line, ATX or setext, and no line that is
+/// only the word Now, in any case. Nothing is written. Hashes that make no
+/// heading are kept.
+pub async fn propose_refuses_headings_and_now_in_the_fact<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    let before = head(&s).await;
+    for fact in [
+        "# Title",
+        "x\n## Two",
+        "   ### three",
+        "x\n###### Six",
+        "x\n===",
+        "x\n---",
+        "x\n  -- ",
+    ] {
+        let got = propose_refusal(&s, propose_req(fact, TARGET)).await;
+        assert_eq!(got, "ProposalHeadingInText", "{fact:?}");
+    }
+    for fact in ["Now", "x\n now ", "x\nNOW\ny"] {
+        let got = propose_refusal(&s, propose_req(fact, TARGET)).await;
+        assert_eq!(got, "ProposalNow", "{fact:?}");
+    }
+    assert_eq!(head(&s).await, before);
+    let fact = "issue #42\n#tag\n####### seven\nnow and then\n- a - b";
+    proposed(&s, propose_req(fact, TARGET)).await;
+}
+
+/// The fact and the source hold no carriage return; the fact is not empty.
+pub async fn propose_refuses_crlf_and_empty_fact<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    let before = head(&s).await;
+    let got = propose(&s, &context(), propose_req("a\r\nb", TARGET))
+        .await
+        .map(|p| p.outcome);
+    refused(got, &WriteError::CarriageReturn(CrIn::Text));
+    for fact in ["", "  \n \n"] {
+        let got = propose(&s, &context(), propose_req(fact, TARGET))
+            .await
+            .map(|p| p.outcome);
+        refused(got, &WriteError::EmptyText);
+    }
+    assert_eq!(head(&s).await, before);
+}
+
+/// The source is one line of plain text: not empty, at most 300 bytes, no
+/// control, separator or format character.
+pub async fn propose_validates_the_source<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    let before = head(&s).await;
+    let long = "s".repeat(301);
+    for source in ["", "  ", "a\nb", "a\r", "a\u{2028}b", "a\u{202e}b", long.as_str()] {
+        let mut req = propose_req(FACT, TARGET);
+        req.source = source;
+        assert_eq!(propose_refusal(&s, req).await, "ProposalSource", "{source:?}");
+    }
+    assert_eq!(head(&s).await, before);
+    let ok = "s".repeat(300);
+    let mut req = propose_req(FACT, TARGET);
+    req.source = &ok;
+    proposed(&s, req).await;
+}
+
+/// The target is a note path under the path rule, outside archive/, logs/
+/// and every proposals folder. Nothing is written.
+pub async fn propose_validates_the_target<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    let before = head(&s).await;
+    for target in [
+        "",
+        "../x.md",
+        "/x.md",
+        "Projects/A.md",
+        "projects/a",
+        "projects/a/",
+        "archive/x.md",
+        "projects/a/archive/x.md",
+        "logs/runs/2026-12.md",
+        "users/sample-user/proposals/2026-11.md",
+        "users/other-user/proposals/x.md",
+    ] {
+        let got = propose_refusal(&s, propose_req(FACT, target)).await;
+        assert_eq!(got, "ProposalTarget", "{target:?}");
+    }
+    assert_eq!(head(&s).await, before);
+}
+
+/// The stated day and today are real days, YYYY-MM-DD, and the stated day
+/// is not after today. Nothing is written.
+pub async fn propose_validates_the_dates<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    let before = head(&s).await;
+    for stated in ["", "2026-12-15", "2026-13-01", "2026-12-32", "13-12-2026", "2026-12-1"] {
+        let mut req = propose_req(FACT, TARGET);
+        req.stated = stated;
+        assert_eq!(propose_refusal(&s, req).await, "ProposalDate", "{stated:?}");
+    }
+    for today in ["", "2026-12", "2026-00-10", "x"] {
+        let mut req = propose_req(FACT, TARGET);
+        req.today = today;
+        assert_eq!(propose_refusal(&s, req).await, "ProposalDate", "{today:?}");
+    }
+    assert_eq!(head(&s).await, before);
+    let mut req = propose_req(FACT, TARGET);
+    req.stated = TODAY;
+    proposed(&s, req).await;
+}
+
+/// The folder is one segment the path rule accepts. The core never takes
+/// a path from the caller for the proposals file.
+pub async fn propose_refuses_a_bad_folder<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    let before = head(&s).await;
+    for folder in ["", "a/b", "..", "Other", "archive"] {
+        let mut req = propose_req(FACT, TARGET);
+        req.folder = folder;
+        assert_eq!(propose_refusal(&s, req).await, "ProposalFolder", "{folder:?}");
+    }
+    assert_eq!(head(&s).await, before);
+}
+
+/// A proposals file holds to the log hard limit, not the note limit.
+pub async fn size_propose_refuses_above_limit<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    let mut big = String::from("# Proposals\n\n## Entries\n\n");
+    while big.len() + 21 <= LOG_MAX {
+        big.push_str("- invented old line\n");
+    }
+    seed(&s, &[(PROPOSALS, &big)]).await;
+    let before = head(&s).await;
+    match propose(&s, &context(), propose_req(FACT, TARGET)).await {
+        Err(WriteError::TooLarge { new_bytes, limit }) => {
+            assert_eq!(limit, LOG_MAX);
+            assert!(new_bytes > LOG_MAX);
+        }
+        other => panic!("expected TooLarge, got {other:?}"),
+    }
+    assert_eq!(head(&s).await, before);
+}
+
+/// A proposals file above the note hard limit still takes a proposal.
+pub async fn size_propose_allows_above_note_limit<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    let mut big = String::from("# Proposals\n\n## Entries\n\n");
+    while big.len() < NOTE_MAX + 100 {
+        big.push_str("- invented old line\n");
+    }
+    seed(&s, &[(PROPOSALS, &big)]).await;
+    proposed(&s, propose_req(FACT, TARGET)).await;
+}
+
+/// Append, replace section, write and move refuse every path in a
+/// proposals folder, as source or destination. Nothing is written.
+pub async fn proposals_change_only_through_propose<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    proposed(&s, propose_req(FACT, TARGET)).await;
+    seed(&s, &[("notes/a.md", "# A\n\n## Entries\n\n- one\n")]).await;
+    let sha = sha_at_head(&s, PROPOSALS).await;
+    let before = head(&s).await;
+    let want = "ProposalsByToolOnly";
+    let got = append(&s, &context(), append_req(PROPOSALS, "## Entries", "- x")).await;
+    refused_as(got, want);
+    let got = writes::replace_section(
+        &s,
+        &context(),
+        replace_req(PROPOSALS, "## Entries", "- x", &sha),
+    )
+    .await;
+    refused_as(got, want);
+    let got = writes::write(&s, &context(), write_req(PROPOSALS, "# P\n", Some(&sha))).await;
+    refused_as(got, want);
+    let got = writes::write(
+        &s,
+        &context(),
+        write_req("users/sample-user/proposals/2027-01.md", "# P\n", None),
+    )
+    .await;
+    refused_as(got, want);
+    let got = writes::move_note(&s, &context(), move_req(PROPOSALS, "archive/p.md")).await;
+    refused_as(got, want);
+    let got = writes::move_note(
+        &s,
+        &context(),
+        move_req("notes/a.md", "users/sample-user/proposals/2027-02.md"),
+    )
+    .await;
+    refused_as(got, want);
+    assert_eq!(head(&s).await, before);
+}
+
+/// Edit in a proposals file changes exactly one status line, from
+/// proposed to rejected or to accepted with a full commit id. Any other
+/// change, a deleted entry included, is refused.
+pub async fn proposals_edit_changes_only_the_status<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    let p = proposed(&s, propose_req(FACT, TARGET)).await;
+    let q = proposed(&s, propose_req("Second invented fact.", TARGET)).await;
+    let accepted = format!("  status: accepted {}", "a1".repeat(20));
+    let before = head(&s).await;
+    let sha = sha_at_head(&s, PROPOSALS).await;
+    let p_status = format!("- id: {}\n  status: proposed", p.id);
+    let q_status = format!("- id: {}\n  status: proposed", q.id);
+    let bad: Vec<(String, String)> = vec![
+        (format!("    {FACT}"), "    The sample tool is named Pen.".to_owned()),
+        (p_status.clone(), format!("- id: {}\n  status: accepted", p.id)),
+        (p_status.clone(), format!("- id: {}\n  status: accepted zz", p.id)),
+        (p_status.clone(), format!("- id: {}\n  status: done", p.id)),
+        (p_status.clone(), format!("- id: {}\n  status: rejected\n  extra: x", p.id)),
+        (p_status.clone(), format!("- id: p-000000000000\n  status: rejected")),
+        (
+            format!("{p_status}\n  stated: 2026-12-13"),
+            format!("- id: {}\n  status: rejected\n  stated: 2026-12-01", p.id),
+        ),
+        (format!("\n- id: {}", q.id), "\n".to_owned()),
+    ];
+    for (passage, replacement) in &bad {
+        let got = writes::edit(&s, &context(), edit_req(PROPOSALS, &sha, passage, replacement)).await;
+        refused_as(got, "ProposalStatusOnly");
+    }
+    assert_eq!(head(&s).await, before);
+    let to = format!("- id: {}\n{accepted}", p.id);
+    let got = writes::edit(&s, &context(), edit_req(PROPOSALS, &sha, &p_status, &to)).await;
+    assert!(got.is_ok(), "{got:?}");
+    let sha = sha_at_head(&s, PROPOSALS).await;
+    let to = format!("- id: {}\n  status: rejected", q.id);
+    let got = writes::edit(&s, &context(), edit_req(PROPOSALS, &sha, &q_status, &to)).await;
+    assert!(got.is_ok(), "{got:?}");
+    let text = at_head(&s, PROPOSALS).await.expect("file");
+    assert!(text.contains(&format!("{}\n{accepted}\n", p.id)), "{text}");
+    assert!(text.contains(&format!("{}\n  status: rejected\n", q.id)), "{text}");
+    // An accepted or rejected entry never goes back.
+    let sha = sha_at_head(&s, PROPOSALS).await;
+    let got = writes::edit(
+        &s,
+        &context(),
+        edit_req(PROPOSALS, &sha, &to, &q_status),
+    )
+    .await;
+    refused_as(got, "ProposalStatusOnly");
 }

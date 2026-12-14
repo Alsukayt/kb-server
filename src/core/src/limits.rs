@@ -445,6 +445,21 @@ mod tests {
     }
 
     #[test]
+    fn proposals_hold_to_the_log_limits() {
+        for p in [
+            "users/sample-user/proposals/2026-12.md",
+            "users/other/proposals/x.md",
+            "Users/a/Proposals/2026-12.md",
+        ] {
+            assert_eq!(kind_of(p), Kind::Log, "{p}");
+            assert_eq!(Limits::default().max_for(p), DEFAULT.log_max_bytes, "{p}");
+        }
+        for p in ["users/sample-user/proposals.md", "projects/proposals/a.md", "proposals/a.md"] {
+            assert_eq!(kind_of(p), Kind::Note, "{p}");
+        }
+    }
+
+    #[test]
     fn kinds_of_paths() {
         assert_eq!(kind_of("README.md"), Kind::RootRouter);
         assert_eq!(kind_of("projects/README.md"), Kind::AreaRouter);

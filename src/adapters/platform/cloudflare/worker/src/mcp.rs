@@ -169,6 +169,7 @@ pub async fn serve(mut req: Request, env: &Env, s: &Settings) -> Result<Response
         build: crate::BUILD.to_owned(),
         credential: Some(s.notes_token.clone()),
         find_plan: s.find_plan,
+        today: Some(chrono::Utc::now().format("%Y-%m-%d").to_string()),
     };
     // Every tool goes through the encrypting store: reads of encrypted
     // folders decrypt, writes into them encrypt. Web Crypto must first pass
