@@ -2083,3 +2083,80 @@ fn proposals_file_with_another_name_warns() {
         ]
     );
 }
+
+// ------------------------------------- v0.3 slice D: people and organisations
+
+fn entity(title: &str, aliases: &str) -> String {
+    format!("---\ntitle: {title}\nupdated: 2026-12-14\n---\n\n# {title}\n\nAliases: {aliases}\n\n## Now\n\nInvented.\n")
+}
+
+/// Two entity files that share an alias warn, once on each file, at the
+/// aliases line, naming the other file.
+#[test]
+fn entity_shared_alias_warns() {
+    let fx = Fx::new(&[
+        ("people/lina-haddad.md", &entity("Lina Haddad", "Lina, L. Haddad, لينا")),
+        ("people/lina-park.md", &entity("Lina Park", "Lina, L. Park")),
+    ]);
+    assert_eq!(
+        fx.lines(11),
+        vec![
+            "11\twarn\tpeople/lina-haddad.md\t8\talias shared with people/lina-park.md",
+            "11\twarn\tpeople/lina-park.md\t8\talias shared with people/lina-haddad.md",
+        ]
+    );
+}
+
+/// Aliases are compared without case and without extra spaces, and across
+/// people/ and orgs/.
+#[test]
+fn entity_alias_differs_only_in_case_and_spaces_warns() {
+    let fx = Fx::new(&[
+        ("people/omar.md", &entity("Omar", "North  Star")),
+        ("orgs/north-star.md", &entity("North Star", "north star")),
+    ]);
+    assert_eq!(fx.lines(11).len(), 2, "{:?}", fx.lines(11));
+}
+
+/// Distinct aliases, an Arabic alias included, give nothing.
+#[test]
+fn entity_distinct_aliases_pass() {
+    let fx = Fx::new(&[
+        ("people/omar.md", &entity("Omar", "Omar Saleh, عمر")),
+        ("orgs/north-star.md", &entity("North Star", "NSC, نجم الشمال")),
+    ]);
+    assert!(fx.lines(11).is_empty(), "{:?}", fx.lines(11));
+}
+
+/// A router line that points at an entity with no file warns, in every
+/// link form, and a line that points at an existing entity does not.
+#[test]
+fn entity_link_without_file_warns() {
+    let fx = Fx::new(&[
+        (
+            "README.md",
+            "- [Omar](people/omar.md)\n- [[people/sara]]\n- `orgs/acme.md`\n",
+        ),
+        ("people/omar.md", &entity("Omar", "Omar Saleh")),
+    ]);
+    assert_eq!(
+        fx.lines(11),
+        vec![
+            "11\twarn\tREADME.md\t2\tentity named in the router has no file",
+            "11\twarn\tREADME.md\t3\tentity named in the router has no file",
+        ]
+    );
+}
+
+/// Files outside people/<slug>.md and orgs/<slug>.md are not entities, and
+/// archive/ is skipped.
+#[test]
+fn entity_rules_skip_other_files() {
+    let fx = Fx::new(&[
+        ("people/README.md", &entity("People", "Same")),
+        ("people/team/omar.md", &entity("Omar", "Same")),
+        ("archive/people/omar.md", &entity("Omar", "Same")),
+        ("people/sara.md", &entity("Sara", "Same")),
+    ]);
+    assert!(fx.lines(11).is_empty(), "{:?}", fx.lines(11));
+}

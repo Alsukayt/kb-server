@@ -14,6 +14,7 @@ compile_error!(
 );
 
 mod content;
+mod entities;
 mod links;
 mod meta;
 mod names;
@@ -46,6 +47,7 @@ pub fn run(root: &Path) -> io::Result<Report> {
     let limits = sizes::read_limits(root, &mut report);
     sizes::check_sizes(root, &notes, &limits, &mut report);
     names::check_names(&notes, &limits, &mut report);
+    entities::check_entities(&notes, &mut report);
     report.sort();
     Ok(report)
 }
