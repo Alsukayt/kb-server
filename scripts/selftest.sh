@@ -253,7 +253,7 @@ check "revoke-grant.sh: new-key puts the key in the clipboard and never prints i
 # Repository settings read from the real files.
 check ".gitattributes pins guards.txt to LF" grep -Fqx "scripts/guards.txt text eol=lf" "$root/.gitattributes"
 check "ci: checkout does not persist credentials" grep -Fq "persist-credentials: false" "$root/.github/workflows/ci.yml"
-check "ci: job has a timeout of 30 minutes" grep -Fq "timeout-minutes: 30" "$root/.github/workflows/ci.yml"
+check "ci: job has a timeout of 60 minutes" grep -Fq "timeout-minutes: 60" "$root/.github/workflows/ci.yml"
 ci_main() { tr -d '\r' < "$root/.github/workflows/ci.yml" | grep -Pzoq 'push:\n\s+branches:\s*\[?\s*main\s*\]?\n\s+pull_request:'; }
 check "ci: runs on push to main and on pull_request only" ci_main
 guards_real() { ! grep -Eq '^[[:space:]]*allow-empty[[:space:]]*$' "$root/scripts/guards.txt" && grep -Eq '^kb-core break_' "$root/scripts/guards.txt"; }
