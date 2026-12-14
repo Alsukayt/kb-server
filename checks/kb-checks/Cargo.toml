@@ -60,6 +60,10 @@ break_check_heading_date = ["guard-removal"]
 break_check_heading_session = ["guard-removal"]
 break_check_project_files = ["guard-removal"]
 break_check_decisions_date = ["guard-removal"]
+# Version 0.3 slice B: proposals.
+break_check_proposals_routing = ["guard-removal"]
+break_check_proposals_layout = ["guard-removal"]
+break_check_proposals_size = ["guard-removal"]
 
 [dependencies]
 # Pattern matching for the secret, personal data and instruction checks.

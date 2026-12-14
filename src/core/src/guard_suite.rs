@@ -178,6 +178,7 @@ macro_rules! guard_suite {
             size_propose_allows_above_note_limit,
             proposals_change_only_through_propose,
             proposals_edit_changes_only_the_status,
+            proposals_refuse_a_crlf_file,
         );
     };
 }
@@ -3196,4 +3197,19 @@ pub async fn proposals_edit_changes_only_the_status<S: Storage>(store: S) {
     )
     .await;
     refused_as(got, "ProposalStatusOnly");
+    let again = format!("- id: {}\n{accepted}", q.id);
+    let got = writes::edit(&s, &context(), edit_req(PROPOSALS, &sha, &to, &again)).await;
+    refused_as(got, "ProposalStatusOnly");
+}
+
+/// A proposals file holding a carriage return takes no proposal.
+pub async fn proposals_refuse_a_crlf_file<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    seed(&s, &[(PROPOSALS, "# Proposals\r\n\r\n## Entries\r\n")]).await;
+    let before = head(&s).await;
+    let got = propose(&s, &context(), propose_req(FACT, TARGET))
+        .await
+        .map(|p| p.outcome);
+    refused(got, &WriteError::CarriageReturn(CrIn::File));
+    assert_eq!(head(&s).await, before);
 }

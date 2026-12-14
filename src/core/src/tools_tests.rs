@@ -551,7 +551,7 @@ fn empty_reason_is_refused() {
 
 #[test]
 fn input_schemas_are_strict() {
-    let want: [(&str, &[&str], &[&str]); 10] = [
+    let want: [(&str, &[&str], &[&str]); 11] = [
         ("kb_status", &[], &[]),
         ("kb_router", &["area"], &[]),
         ("kb_read", &["path", "at", "section"], &["path"]),
@@ -588,6 +588,11 @@ fn input_schemas_are_strict() {
             "kb_move",
             &["from", "to", "reason"],
             &["from", "to", "reason"],
+        ),
+        (
+            "kb_propose",
+            &["fact", "source", "stated", "target", "reason"],
+            &["fact", "source", "stated", "target", "reason"],
         ),
     ];
     let defs = tool_definitions(Scope::Write);

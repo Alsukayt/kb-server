@@ -70,6 +70,27 @@ pub enum WriteError {
     LogHeadingInText,
     /// The file to append to or edit does not exist.
     NotFound,
+    /// A file in a proposals folder is changed only by kb_propose, and by
+    /// kb_edit for its status line.
+    ProposalsByToolOnly,
+    /// An edit in a proposals file changed more than one status line from
+    /// proposed to accepted with a commit id or to rejected.
+    ProposalStatusOnly,
+    /// The fact of a proposal holds a heading line.
+    ProposalHeadingInText,
+    /// The fact of a proposal holds a line that is only the word Now.
+    ProposalNow,
+    /// The source of a proposal is empty, too long, or not one line of
+    /// plain text.
+    ProposalSource,
+    /// The target of a proposal is not a note path the caller may write,
+    /// or lies in archive/, logs/ or a proposals folder.
+    ProposalTarget,
+    /// The day a fact was stated, or today, is not a real YYYY-MM-DD day,
+    /// or the fact was stated after today.
+    ProposalDate,
+    /// The caller's folder is not one segment the path rule accepts.
+    ProposalFolder,
     /// No heading matches. Lists the headings the file has.
     HeadingMissing {
         /// Every heading of the file, in order.
@@ -158,6 +179,28 @@ impl fmt::Display for WriteError {
                 f.write_str("text appended to a log must not hold a heading line")
             }
             WriteError::NotFound => f.write_str("the file does not exist"),
+            WriteError::ProposalsByToolOnly => f.write_str(
+                "files under users/<login>/proposals/ are written only by kb_propose; kb_edit may change one status line",
+            ),
+            WriteError::ProposalStatusOnly => f.write_str(
+                "in a proposals file kb_edit changes one line only: status: proposed to status: accepted <full commit id> or status: rejected",
+            ),
+            WriteError::ProposalHeadingInText => {
+                f.write_str("the fact must not hold a heading line")
+            }
+            WriteError::ProposalNow => {
+                f.write_str("the fact must not hold a line that is only the word Now")
+            }
+            WriteError::ProposalSource => f.write_str(
+                "the source must be one line of plain text, 1 to 300 bytes: the conversation or the file the fact came from",
+            ),
+            WriteError::ProposalTarget => f.write_str(
+                "the target must be a note path you may write, outside archive/, logs/ and proposals folders",
+            ),
+            WriteError::ProposalDate => f.write_str(
+                "stated must be a day as YYYY-MM-DD, not after today, and the server must know today",
+            ),
+            WriteError::ProposalFolder => f.write_str("the caller's folder is not usable"),
             WriteError::HeadingMissing { existing } if existing.is_empty() => {
                 f.write_str("heading not found; the file has no headings")
             }
@@ -236,6 +279,14 @@ impl fmt::Debug for WriteError {
             WriteError::LogAppendOnly => f.write_str("LogAppendOnly"),
             WriteError::LogHeadingInText => f.write_str("LogHeadingInText"),
             WriteError::NotFound => f.write_str("NotFound"),
+            WriteError::ProposalsByToolOnly => f.write_str("ProposalsByToolOnly"),
+            WriteError::ProposalStatusOnly => f.write_str("ProposalStatusOnly"),
+            WriteError::ProposalHeadingInText => f.write_str("ProposalHeadingInText"),
+            WriteError::ProposalNow => f.write_str("ProposalNow"),
+            WriteError::ProposalSource => f.write_str("ProposalSource"),
+            WriteError::ProposalTarget => f.write_str("ProposalTarget"),
+            WriteError::ProposalDate => f.write_str("ProposalDate"),
+            WriteError::ProposalFolder => f.write_str("ProposalFolder"),
             WriteError::HeadingMissing { existing } => {
                 let mut d = f.debug_struct("HeadingMissing");
                 d.field("headings", &existing.len());
@@ -436,7 +487,7 @@ impl fmt::Debug for WriteRequest<'_> {
     }
 }
 
-fn note_path(path: &str, check_off: bool) -> Result<NotePath, WriteError> {
+pub(crate) fn note_path(path: &str, check_off: bool) -> Result<NotePath, WriteError> {
     match NotePath::parse(path) {
         Ok(p) => Ok(p),
         // Only taken when a break_ feature removes this path check.
@@ -455,7 +506,7 @@ pub fn new_log_file(name: &str) -> String {
 
 /// True when `line` is an ATX heading: up to three spaces, one to six
 /// `#`, then a space, a tab or the end of the line.
-fn is_atx_heading(line: &str) -> bool {
+pub(crate) fn is_atx_heading(line: &str) -> bool {
     let t = line.trim_start_matches(' ');
     if line.len() - t.len() > 3 {
         return false;
@@ -473,7 +524,57 @@ pub(crate) fn refuse_logs(path: &NotePath, check_off: bool) -> Result<(), WriteE
     Ok(())
 }
 
-fn refuse_cr(s: &str, place: CrIn, check_off: bool) -> Result<(), WriteError> {
+/// Refuses a path in a proposals folder for append, replace section,
+/// write and move. kb_propose writes there; kb_edit changes a status
+/// line only ([`refuse_proposal_edit`]). Any new write tool calls it too.
+pub(crate) fn refuse_proposals(path: &NotePath, check_off: bool) -> Result<(), WriteError> {
+    if path.is_in_proposals() && !check_off {
+        return Err(WriteError::ProposalsByToolOnly);
+    }
+    Ok(())
+}
+
+/// The status line of a proposal waiting for the owner.
+pub const STATUS_PROPOSED: &str = "  status: proposed";
+
+/// True when `line` is a status the owner set: rejected, or accepted with
+/// a full commit id (40 or 64 lowercase hex digits).
+fn is_final_status(line: &str) -> bool {
+    if line == "  status: rejected" {
+        return true;
+    }
+    let Some(id) = line.strip_prefix("  status: accepted ") else {
+        return false;
+    };
+    matches!(id.len(), 40 | 64)
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Refuses an edit of a proposals file unless it changes exactly one line,
+/// from [`STATUS_PROPOSED`] to a final status. So an entry is never
+/// deleted or reworded, and a decision is never taken back.
+fn refuse_proposal_edit(old: &str, new: &str) -> Result<(), WriteError> {
+    if cfg!(feature = "break_proposal_edit") {
+        return Ok(());
+    }
+    let a: Vec<&str> = old.split('\n').collect();
+    let b: Vec<&str> = new.split('\n').collect();
+    let changed: Vec<usize> = (0..a.len().min(b.len())).filter(|i| a[*i] != b[*i]).collect();
+    let one = a.len() == b.len() && changed.len() == 1;
+    let status_ok = changed.first().is_some_and(|i| {
+        (a[*i] == STATUS_PROPOSED || cfg!(feature = "break_proposal_status_from"))
+            && (is_final_status(b[*i]) || cfg!(feature = "break_proposal_status_to"))
+    });
+    if one && status_ok {
+        Ok(())
+    } else {
+        Err(WriteError::ProposalStatusOnly)
+    }
+}
+
+pub(crate) fn refuse_cr(s: &str, place: CrIn, check_off: bool) -> Result<(), WriteError> {
     if s.contains('\r') && !check_off {
         return Err(WriteError::CarriageReturn(place));
     }
@@ -515,7 +616,7 @@ async fn limits_at<S: Storage>(store: &S, head: &CommitId) -> Result<Limits, Wri
 /// file smaller. Sizes are bytes of plaintext: the content before any
 /// encryption, the same bytes the shrink guard measures. `old_bytes` is
 /// `None` for a new file.
-async fn refuse_too_large<S: Storage>(
+pub(crate) async fn refuse_too_large<S: Storage>(
     store: &S,
     head: &CommitId,
     path: &NotePath,
@@ -546,6 +647,7 @@ pub async fn append<S: Storage>(
     if path.is_in_archive() && !cfg!(feature = "break_append_archive") {
         return Err(WriteError::Archive);
     }
+    refuse_proposals(&path, cfg!(feature = "break_proposals_append"))?;
     let log = if path.is_in_logs() {
         match path.log_name() {
             Some(name) => Some(name.to_owned()),
@@ -711,6 +813,9 @@ pub async fn edit<S: Storage>(
         ),
         None => file.content.clone(),
     };
+    if path.is_in_proposals() {
+        refuse_proposal_edit(&file.content, &content)?;
+    }
     refuse_too_large(
         store,
         &head,
@@ -744,6 +849,7 @@ pub async fn replace_section<S: Storage>(
 ) -> Result<WriteOutcome, WriteError> {
     let path = note_path(req.path, cfg!(feature = "break_replace_path"))?;
     refuse_logs(&path, cfg!(feature = "break_log_replace_section"))?;
+    refuse_proposals(&path, cfg!(feature = "break_proposals_replace_section"))?;
     if path.is_in_archive() && !cfg!(feature = "break_replace_archive") {
         return Err(WriteError::Archive);
     }
@@ -914,6 +1020,7 @@ pub async fn write<S: Storage>(
         return Err(WriteError::Archive);
     }
     refuse_logs(&path, cfg!(feature = "break_log_write"))?;
+    refuse_proposals(&path, cfg!(feature = "break_proposals_write"))?;
     refuse_cr(
         req.content,
         CrIn::Content,
@@ -979,6 +1086,8 @@ pub async fn move_note<S: Storage>(
     let to = note_path(req.to, cfg!(feature = "break_move_destination_path"))?;
     refuse_logs(&from, cfg!(feature = "break_log_move_source"))?;
     refuse_logs(&to, cfg!(feature = "break_log_move_destination"))?;
+    refuse_proposals(&from, cfg!(feature = "break_proposals_move_source"))?;
+    refuse_proposals(&to, cfg!(feature = "break_proposals_move_destination"))?;
     let head = store.head().await?;
     let source = store.read(&head, from.as_str()).await?;
     let content = match source {

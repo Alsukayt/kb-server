@@ -5,6 +5,9 @@
 //!   server's kb_append applies.
 //! - A log file is at most `log_warn_bytes` from `.kb/limits.toml` (64 KiB
 //!   by default), read by the same parser as the server.
+//! - A file in a proposals folder (version 0.3) is
+//!   `users/<login>/proposals/YYYY-MM.md` and at most `log_warn_bytes`.
+//!   Its headings are not checked.
 //! - In projects/<slug>/decisions.md, each entry (a `##` heading and the
 //!   lines up to the next heading of level 1 or 2) holds at most
 //!   [`DECISION_MAX_LINES`] lines under its heading, trailing blank lines
@@ -47,6 +50,11 @@ pub const SESSION_WORDS: [&str; 6] = [
 /// A path in the top level logs/ folder.
 pub fn is_log(path: &str) -> bool {
     path.starts_with("logs/")
+}
+
+/// True when `path` is exactly `users/<login>/proposals/YYYY-MM.md`.
+pub fn is_proposals_layout(path: &str) -> bool {
+    re!(r"^users/[^/]+/proposals/[0-9]{4}-(0[1-9]|1[0-2])\.md$").is_match(path)
 }
 
 /// True when `path` is exactly `logs/<name>/YYYY-MM.md`.
@@ -186,6 +194,31 @@ pub fn check_names(notes: &Notes, limits: &Limits, report: &mut Report) {
                     p,
                     0,
                     "a log file is above the log warn limit; start a new month file or split it",
+                );
+            }
+            continue;
+        }
+        if kb_core::path::is_proposals_path(p) {
+            if !is_proposals_layout(p) && !cfg!(feature = "break_check_proposals_layout") {
+                report.push(
+                    9,
+                    Level::Warn,
+                    p,
+                    0,
+                    "a proposals file is not users/<login>/proposals/YYYY-MM.md",
+                );
+            }
+            let big = n
+                .text
+                .as_ref()
+                .is_some_and(|t| t.len() > limits.log_warn_bytes);
+            if big && !cfg!(feature = "break_check_proposals_size") {
+                report.push(
+                    9,
+                    Level::Warn,
+                    p,
+                    0,
+                    "a proposals file is above the log warn limit; the owner should accept or reject its proposals",
                 );
             }
             continue;

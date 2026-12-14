@@ -167,6 +167,27 @@ impl NotePath {
 /// The top level folder of run logs.
 pub const LOGS_FOLDER: &str = "logs";
 
+/// The folder of proposals inside each person's folder:
+/// `users/<login>/proposals/`.
+pub const PROPOSALS_FOLDER: &str = "proposals";
+
+/// True when `path` lies in a proposals folder, `users/<login>/proposals/`
+/// at any depth, with `users` and `proposals` in any letter case, so a case
+/// variant never slips past the proposal guards.
+pub fn is_proposals_path(path: &str) -> bool {
+    let segs: Vec<&str> = path.split('/').collect();
+    segs.len() >= 4
+        && segs[0].eq_ignore_ascii_case(crate::caller::USERS_FOLDER)
+        && segs[2].eq_ignore_ascii_case(PROPOSALS_FOLDER)
+}
+
+/// The proposals file of `folder` for the month of `day` (`YYYY-MM-DD`):
+/// `users/<folder>/proposals/YYYY-MM.md`.
+pub fn proposals_file(folder: &str, day: &str) -> String {
+    let month = day.get(..7).unwrap_or(day);
+    format!("users/{folder}/{PROPOSALS_FOLDER}/{month}.md")
+}
+
 /// True when `name` is a log name: one word of lowercase ASCII letters.
 fn is_log_name(name: &str) -> bool {
     !name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase())
@@ -193,6 +214,12 @@ impl NotePath {
         self.0
             .split_once('/')
             .is_some_and(|(top, _)| top.eq_ignore_ascii_case(LOGS_FOLDER))
+    }
+
+    /// True when the path lies in a proposals folder. See
+    /// [`is_proposals_path`].
+    pub fn is_in_proposals(&self) -> bool {
+        is_proposals_path(&self.0)
     }
 
     /// For a path in the logs folder: the log name when the path is

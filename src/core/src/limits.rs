@@ -253,7 +253,8 @@ pub enum Kind {
     /// `projects/README.md` or `users/<login>/README.md`.
     AreaRouter,
     /// A file in the top level `logs/` folder, in any letter case, the
-    /// way the log guards read it.
+    /// way the log guards read it, or a file in a person's proposals
+    /// folder: both are month files that only grow.
     Log,
     /// Any other note.
     Note,
@@ -269,6 +270,9 @@ pub fn kind_of(path: &str) -> Kind {
         .split_once('/')
         .is_some_and(|(top, _)| top.eq_ignore_ascii_case(crate::path::LOGS_FOLDER))
     {
+        return Kind::Log;
+    }
+    if crate::path::is_proposals_path(path) && !cfg!(feature = "break_proposals_limit") {
         return Kind::Log;
     }
     if path == "projects/README.md" {
