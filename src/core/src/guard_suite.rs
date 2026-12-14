@@ -201,6 +201,9 @@ macro_rules! guard_suite {
             proposals_change_only_through_propose,
             proposals_edit_changes_only_the_status,
             proposals_refuse_a_crlf_file,
+            short_rules_ride_on_writes_and_reads,
+            short_rules_leave_the_router_whole,
+            short_rules_fail_closed_without_the_section,
         );
     };
 }
@@ -4007,4 +4010,163 @@ pub async fn proposals_refuse_a_crlf_file<S: Storage>(store: S) {
         .map(|p| p.outcome);
     refused(got, &WriteError::CarriageReturn(CrIn::File));
     assert_eq!(head(&s).await, before);
+}
+
+// The short rules block (v0.3 slice G).
+
+const SHORT_ORG: &str = "# Organization rules\n\nOrganization text SR-ORG-FULL-3d9.\n\n## Absolute rules\n\n- Organization absolute SR-ORG-ABS-3d9.\n\n## Background\n\nOrganization background SR-ORG-OTHER-3d9.\n";
+const SHORT_PREFS: &str = "---\ntitle: Preferences\nupdated: 2026-12-14\n---\n# Preferences\n\nPersonal text SR-PREFS-FULL-3d9.\n\n## Absolute rules\n\n- First personal rule SR-ABS-ONE-3d9.\n- Last personal rule SR-ABS-LAST-3d9.\n\n## Writing style\n\n- Long personal style SR-PREFS-OTHER-3d9.\n";
+const SHORT_NOTE: &str = "# Alpha\n\n## Entries\n\n- one\n";
+const SHORT_PREFS_PATH: &str = "users/sample-user/preferences.md";
+
+fn short_server() -> crate::server::ServerInfo {
+    crate::server::ServerInfo {
+        build: "kb-server guard suite build".to_owned(),
+        credential: None,
+        find_plan: Default::default(),
+        today: Some("2026-12-14".to_owned()),
+    }
+}
+
+fn short_writer() -> Caller {
+    Caller::new("sample-user", Scope::Write, CLIENT, SESSION).expect("caller")
+}
+
+async fn short_call<S: Storage>(
+    s: &S,
+    name: &str,
+    args: serde_json::Value,
+) -> Result<serde_json::Value, crate::tools::ToolFailure> {
+    crate::tools::dispatch(s, &short_server(), &short_writer(), name, &args).await
+}
+
+fn short_append_args(heading: &str) -> serde_json::Value {
+    serde_json::json!({
+        "path": "projects/alpha/overview.md",
+        "heading": heading,
+        "text": "- two",
+        "reason": REASON,
+    })
+}
+
+/// The short block the standard short seed must give: each file's
+/// absolute rules, in the owner's order, nothing else.
+fn short_block_wanted() -> serde_json::Value {
+    serde_json::json!({
+        "files": [
+            { "path": crate::rules::ORG_RULES, "rules": "- Organization absolute SR-ORG-ABS-3d9.\n" },
+            { "path": SHORT_PREFS_PATH, "rules": "- First personal rule SR-ABS-ONE-3d9.\n- Last personal rule SR-ABS-LAST-3d9.\n" },
+        ],
+        "left_out_lines": 0,
+    })
+}
+
+/// A success response of a tool other than the router carries the short
+/// block, in the owner's order, and none of the rest of the rule files.
+pub async fn short_rules_ride_on_writes_and_reads<S: Storage>(store: S) {
+    seed(
+        &store,
+        &[
+            (crate::rules::ORG_RULES, SHORT_ORG),
+            (SHORT_PREFS_PATH, SHORT_PREFS),
+            ("projects/alpha/overview.md", SHORT_NOTE),
+        ],
+    )
+    .await;
+    let v = short_call(&store, "kb_append", short_append_args("## Entries"))
+        .await
+        .expect("append");
+    assert_eq!(v["absolute_rules"], short_block_wanted(), "{v}");
+    assert!(
+        v.get("rules").is_none(),
+        "the full block rode on a write: {v}"
+    );
+    let text = v.to_string();
+    for marker in [
+        "SR-PREFS-FULL-3d9",
+        "SR-PREFS-OTHER-3d9",
+        "SR-ORG-FULL-3d9",
+        "SR-ORG-OTHER-3d9",
+    ] {
+        assert!(!text.contains(marker), "{marker} in {v}");
+    }
+    let r = short_call(
+        &store,
+        "kb_read",
+        serde_json::json!({ "path": "projects/alpha/overview.md" }),
+    )
+    .await
+    .expect("read");
+    assert_eq!(r["absolute_rules"], short_block_wanted(), "{r}");
+    assert!(
+        r.get("rules").is_none(),
+        "the full block rode on a read: {r}"
+    );
+    let e = short_call(&store, "kb_append", short_append_args("## Missing"))
+        .await
+        .expect_err("missing heading");
+    let j = e.to_json();
+    assert_eq!(j["absolute_rules"], short_block_wanted(), "{j}");
+    assert!(j.get("rules").is_none(), "{j}");
+}
+
+/// kb_router still carries every rule file whole.
+pub async fn short_rules_leave_the_router_whole<S: Storage>(store: S) {
+    seed(
+        &store,
+        &[
+            (crate::rules::ORG_RULES, SHORT_ORG),
+            (SHORT_PREFS_PATH, SHORT_PREFS),
+            ("README.md", "# Router\n"),
+        ],
+    )
+    .await;
+    let v = short_call(&store, "kb_router", serde_json::json!({}))
+        .await
+        .expect("router");
+    let files = v["rules"]["files"].as_array().expect("full rules files");
+    let got: Vec<(&str, &str)> = files
+        .iter()
+        .map(|f| {
+            (
+                f["path"].as_str().unwrap_or(""),
+                f["content"].as_str().unwrap_or(""),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            (crate::rules::ORG_RULES, SHORT_ORG),
+            (SHORT_PREFS_PATH, SHORT_PREFS)
+        ],
+        "{v}"
+    );
+}
+
+/// A preferences file with no absolute rules section fails closed: the
+/// short block then holds the file's first section, never nothing, on a
+/// success and on an error alike.
+pub async fn short_rules_fail_closed_without_the_section<S: Storage>(store: S) {
+    let prefs = "---\ntitle: Preferences\nupdated: 2026-12-14\n---\n# Preferences\n\n## Standing rules\n\n- Only standing rule SR-FIRST-3d9.\n\n## Writing style\n\n- Style SR-SECOND-3d9.\n";
+    seed(
+        &store,
+        &[
+            (SHORT_PREFS_PATH, prefs),
+            ("projects/alpha/overview.md", SHORT_NOTE),
+        ],
+    )
+    .await;
+    let wanted = serde_json::json!({
+        "files": [{ "path": SHORT_PREFS_PATH, "rules": "- Only standing rule SR-FIRST-3d9.\n" }],
+        "left_out_lines": 0,
+    });
+    let v = short_call(&store, "kb_append", short_append_args("## Entries"))
+        .await
+        .expect("append");
+    assert_eq!(v["absolute_rules"], wanted, "{v}");
+    let e = short_call(&store, "kb_append", short_append_args("## Missing"))
+        .await
+        .expect_err("missing heading");
+    assert_eq!(e.to_json()["absolute_rules"], wanted);
 }
