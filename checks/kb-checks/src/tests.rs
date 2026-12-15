@@ -2160,3 +2160,52 @@ fn entity_rules_skip_other_files() {
     ]);
     assert!(fx.lines(11).is_empty(), "{:?}", fx.lines(11));
 }
+
+/// The aliases line may be a list item, a quote, or bold, with the colon
+/// inside or outside the emphasis. Each form is read.
+#[test]
+fn entity_alias_line_forms_are_read() {
+    for (i, form) in [
+        "**Aliases:** Same",
+        "**Aliases**: Same",
+        "__Aliases:__ Same",
+        "- Aliases: Same",
+        "* **Aliases:** Same",
+        "> Aliases: Same",
+        "> - *Aliases*: Same",
+        "  aliases : Same",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let body = format!("---\ntitle: T\nupdated: 2026-12-14\n---\n\n# T\n\n{form}\n");
+        let other = entity("Other", "Same");
+        let fx = Fx::new(&[("people/a.md", &body), ("people/b.md", &other)]);
+        assert_eq!(fx.lines(11).len(), 2, "form {i} {form:?}: {:?}", fx.lines(11));
+    }
+}
+
+/// Every Aliases line counts, not only the first. The finding sits on the
+/// first Aliases line of the file.
+#[test]
+fn entity_second_aliases_line_is_read() {
+    let two = "---\ntitle: T\nupdated: 2026-12-14\n---\n\n# T\n\nAliases: One\n\n- Aliases: Same\n";
+    let other = entity("Other", "Same");
+    let fx = Fx::new(&[("people/a.md", two), ("people/b.md", &other)]);
+    assert_eq!(
+        fx.lines(11),
+        vec![
+            "11\twarn\tpeople/a.md\t8\talias shared with people/b.md",
+            "11\twarn\tpeople/b.md\t8\talias shared with people/a.md",
+        ]
+    );
+}
+
+/// An aliases line in the frontmatter is not an Aliases line.
+#[test]
+fn entity_frontmatter_aliases_is_not_read() {
+    let a = "---\ntitle: T\naliases: Same\nupdated: 2026-12-14\n---\n\n# T\n";
+    let b = entity("Other", "Same");
+    let fx = Fx::new(&[("people/a.md", a), ("people/b.md", &b)]);
+    assert!(fx.lines(11).is_empty(), "{:?}", fx.lines(11));
+}
