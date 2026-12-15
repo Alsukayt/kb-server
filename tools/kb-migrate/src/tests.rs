@@ -906,6 +906,10 @@ fn old_paths_are_found_in_every_form() {
         ("[[stack]]", "stack.md"),
         ("[[stack.md|tools]]", "stack.md"),
         ("![[stack#Phone]]", "stack.md"),
+        ("| [[stack\\|tools]] |", "stack.md"),
+        ("| [[stack.md\\|tools]] |", "stack.md"),
+        ("Read __stack.md__ first", "stack.md"),
+        ("Read ~~stack.md~~ never", "stack.md"),
         ("[[personal/diary]]", "personal/diary"),
         ("`stack.md`", "stack.md"),
         ("`cat stack.md`", "stack.md"),
@@ -1007,4 +1011,31 @@ fn the_closing_lines_name_each_old_path() {
         text.contains("guide.md line 2: stack.md is now users/sample-user/stack.md"),
         "{text}"
     );
+}
+
+#[test]
+fn control_characters_in_a_path_are_not_printed() {
+    let bad = "a\u{1b}[2J\nb\u{7}.md";
+    let done = crate::Done {
+        actions: Vec::new(),
+        old_paths: vec![crate::OldPath {
+            file: bad.to_owned(),
+            line: 1,
+            from: bad.to_owned(),
+            to: bad.to_owned(),
+        }],
+        unread: vec![bad.to_owned()],
+    };
+    let mut lines = crate::closing_lines(&done, Path::new("my\u{1b}notes"), false);
+    lines.push(
+        Action::Move {
+            from: bad.to_owned(),
+            to: bad.to_owned(),
+        }
+        .to_string(),
+    );
+    for l in &lines {
+        assert!(!l.chars().any(char::is_control), "{l:?}");
+    }
+    assert!(lines.contains(&"  a?[2J?b?.md".to_owned()), "{lines:?}");
 }

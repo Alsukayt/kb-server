@@ -2265,6 +2265,8 @@ fn router_plain_text_missing_path_warns() {
         "- خطة الحديقة: projects/garden/overview.md، اقرأه أولا",
         "- خطة الحديقة وprojects/garden/overview.md",
         "- Garden plan: ../garden.md",
+        "- The plan is projects/garden/overview.md's first part",
+        "- The plan is projects/garden/overview.md\u{2019}s first part",
     ] {
         assert_eq!(plain_lines(&format!("# R\n\n{line}\n")), vec![3], "{line}");
     }
@@ -2274,6 +2276,7 @@ fn router_plain_text_missing_path_warns() {
 fn router_plain_text_path_that_exists_is_quiet() {
     let text = "- Words: glossary.md, ./glossary.md and /glossary.md#terms\n\
                 - Boat: projects/boat/overview.md or projects/boat/overview\n\
+                - It is glossary.md's first line\n\
                 - The folder projects/boat holds it, وglossary.md too\n";
     assert_eq!(plain_lines(text), Vec::<usize>::new());
 }
@@ -2460,4 +2463,166 @@ fn a_token_that_continues_at_a_bracketed_note_is_found() {
     ] {
         assert_secret(&format!("token: {head}...{rest}"), "credential-assignment");
     }
+}
+
+#[test]
+fn a_cut_value_does_not_hide_the_rest_of_the_line() {
+    let (head, tail) = (part(9), &part(27)[9..]);
+    for line in [
+        format!("token: {head}...[cut] - {tail}"),
+        format!("| token: {head}...[cut] | {tail} |"),
+        format!("token: {head}...[truncated] (rest: {tail})"),
+        format!("token: {head}...[truncated] (example:{tail})"),
+        format!("token: {head}... {tail}"),
+        format!("{tail} is the end of token: {head}..."),
+        format!("token: {head}\u{2026} then more words and {tail}."),
+        // Long, with a digit, but made of few characters.
+        format!("token: {head}... aabbaabbaab1"),
+    ] {
+        assert_secret(&line, "credential-assignment");
+    }
+    let line = format!("postgres://admin:...@db.example.invalid/x is {tail}");
+    assert_secret(&line, "url-with-password");
+    // Ordinary words, placeholders and other cut values hide nothing.
+    let text = [
+        format!("token: {head}... see the documentation of 2026"),
+        format!("token: {head}... becomes your-token-here-1234"),
+        format!("token: {head}... and secret: {head}...[cut]"),
+    ]
+    .join("\n");
+    let fx = Fx::new(&[("a.md", &text)]);
+    assert_eq!(fx.lines(6), Vec::<String>::new());
+}
+
+#[test]
+fn a_whole_token_of_few_characters_before_dots_is_found() {
+    let (a, b) = (join(&["aabbcc", "dd1234"]), join(&["xnfQzn", "7nne89"]));
+    for dots in ["...", "\u{2026}"] {
+        assert_secret(&format!("token: {a}{dots}"), "credential-assignment");
+        assert_secret(&format!("token: {b}{dots}"), "credential-assignment");
+    }
+    assert_secret(&format!("Authorization: Bearer {a}{a}..."), "bearer-token");
+}
+
+/// The rule of check 6 for tokens and assigned values as it was in 0.3.0,
+/// written out again so that the new rule can be held against it.
+fn reported_in_0_3_0(line: &str) -> bool {
+    let words = |v: &str| -> Vec<String> {
+        v.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    let masked = |v: &str| {
+        let c: Vec<char> = v.chars().collect();
+        c.windows(4)
+            .any(|w| "*.\u{2022}#".contains(w[0]) && w.iter().all(|x| *x == w[0]))
+    };
+    let random = |v: &str| {
+        let n = v.chars().count() as f64;
+        let set: BTreeSet<char> = v.chars().collect();
+        let entropy: f64 = set
+            .iter()
+            .map(|c| v.chars().filter(|x| x == c).count() as f64 / n)
+            .map(|p| -p * p.log2())
+            .sum();
+        v.len() >= 12
+            && v.chars().any(|c| c.is_ascii_digit())
+            && v.chars().any(char::is_alphabetic)
+            && entropy >= 3.0
+    };
+    let token = regex::Regex::new(r#"token:\s*([^\s"'`,;*]{12,})"#).unwrap();
+    let bearer = regex::Regex::new(r"Bearer\s+([A-Za-z0-9._~+/-]{24,})").unwrap();
+    [token, bearer]
+        .iter()
+        .flat_map(|r| r.captures_iter(line))
+        .map(|c| c[1].to_string())
+        .any(|v| random(&v) && !masked(&v) && !words(&v).iter().any(|w| w == "example"))
+}
+
+#[test]
+fn no_line_with_a_long_run_is_quieter_than_in_0_3_0() {
+    // A fixed sequence, so that a failure can be repeated.
+    let mut seed: u64 = 7;
+    let mut next = |n: usize| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) as usize % n
+    };
+    let alphabets = [
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+        "0123456789abcdef",
+        "aabbccd1234",
+    ];
+    let between = [
+        "...",
+        "....",
+        "\u{2026}",
+        "..",
+        ".",
+        "...[cut]",
+        "...(cut) ",
+        "... ",
+        "...[",
+        "...] ",
+        "...[cut] - ",
+        "...[cut] | ",
+        "... (rest: ",
+        "\u{2026}[cut].",
+        " ",
+        "...[cut]...",
+    ];
+    let ends = [
+        "",
+        "...",
+        "\u{2026}",
+        "...[cut]",
+        ")",
+        " and words",
+        "...[cut] end",
+    ];
+    let long = |line: &str| {
+        line.split(|c: char| !c.is_ascii_alphanumeric()).any(|r| {
+            r.len() >= 12
+                && r.bytes().any(|b| b.is_ascii_digit())
+                && r.bytes().any(|b| b.is_ascii_alphabetic())
+        })
+    };
+    let (mut compared, mut lines) = (0, Vec::new());
+    for _ in 0..20_000 {
+        let chars: Vec<char> = alphabets[next(3)].chars().collect();
+        let mut line = ["token: ", "Bearer "][next(2)].to_string();
+        for _ in 0..1 + next(3) {
+            for _ in 0..1 + next(28) {
+                line.push(chars[next(chars.len())]);
+            }
+            line.push_str(between[next(between.len())]);
+        }
+        line.push_str(ends[next(ends.len())]);
+        if long(&line) && reported_in_0_3_0(&line) {
+            compared += 1;
+            lines.push(line);
+        }
+    }
+    assert!(compared > 2_000, "only {compared} lines were compared");
+    let fx = Fx::new(&[("a.md", &lines.join("\n"))]);
+    let found: BTreeSet<usize> = fx
+        .lines(6)
+        .iter()
+        .map(|l| l.split('\t').nth(3).unwrap().parse().unwrap())
+        .collect();
+    let quiet: Vec<&String> = lines
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !found.contains(&(i + 1)))
+        .map(|(_, l)| l)
+        .collect();
+    assert!(
+        quiet.is_empty(),
+        "{} quieter: {:?}",
+        quiet.len(),
+        &quiet[..quiet.len().min(5)]
+    );
 }
