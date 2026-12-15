@@ -42,7 +42,15 @@ fn a_run_with_login_options_says_the_same_words() {
     let dir = base_at_two("login");
     let out = run(
         &dir,
-        &["--login", "sample-user", "--provider", "github", "--id", "1", "--dry-run"],
+        &[
+            "--login",
+            "sample-user",
+            "--provider",
+            "github",
+            "--id",
+            "1",
+            "--dry-run",
+        ],
     );
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
