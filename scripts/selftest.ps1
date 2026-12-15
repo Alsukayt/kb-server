@@ -7,6 +7,9 @@ $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 $root = Split-Path -Parent $PSScriptRoot
 New-Item -ItemType Directory -Force "$root\target\selftest" | Out-Null
 $env:CARGO_TARGET_DIR = "$root\target\selftest"
+# The scenarios must not depend on how full this drive is. The disk check has
+# scenarios of its own, which set their own limits.
+$env:KB_DISK_MIN_FREE_GB = '0'; $env:KB_TARGET_MAX_GB = '1000'
 $work = Join-Path ([System.IO.Path]::GetTempPath()) ("kbselftest" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force $work | Out-Null
 $script:pass = 0
@@ -236,6 +239,145 @@ exit 0
     Invoke-Shard "kb-core g0 g0`nkb-core g1`n" '1' '2'
     Test-Case 'guards: a bad line fails every shard' (Test-FailedWith 'BAD LINE')
 
+    # The build folder of the guard removal. This fake cargo records how it
+    # was called, leaves a file in the target folder as a build would, and
+    # throws or waits when a scenario asks it to.
+    $bc = Join-Path $work 'buildcargo'
+    New-Item -ItemType Directory -Force $bc | Out-Null
+    Write-Text "$bc\cargo.ps1" @'
+[System.IO.File]::AppendAllText($env:REC, "incremental=$($env:CARGO_INCREMENTAL) target=$($env:CARGO_TARGET_DIR) $args`n")
+New-Item -ItemType Directory -Force "$($env:CARGO_TARGET_DIR)\debug" | Out-Null
+[System.IO.File]::WriteAllText("$($env:CARGO_TARGET_DIR)\debug\built", 'x')
+if ($env:FAKE_CARGO_DO -eq 'throw') { throw 'fake cargo stops the script' }
+if ($env:FAKE_CARGO_DO -eq 'wait') { Start-Sleep -Seconds 60 }
+$i = [array]::IndexOf($args, '--features')
+if ($i -ge 0) { "failures:"; "    tests::$($args[$i + 1])"; exit 101 }
+exit 0
+'@
+    $bt = Join-Path $work 'bt'; $gr = Join-Path $bt 'guard-removal'; $rec = Join-Path $work 'rec.txt'
+    $two = "kb-core g0 g0`nkb-keys g1 g1`n"
+    $marker = '.kb-guard-removal'
+    function Invoke-With([hashtable]$vars, [scriptblock]$cmd) { # sets variables for one call, then puts them back
+        $old = @{}
+        foreach ($k in $vars.Keys) { $old[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, $vars[$k]) }
+        try { & $cmd } finally { foreach ($k in $old.Keys) { [Environment]::SetEnvironmentVariable($k, $old[$k]) } }
+    }
+    function Invoke-File([string]$d, [string]$script, [string[]]$params) {
+        Push-Location $d
+        $script:out = (& powershell -NoProfile -ExecutionPolicy Bypass -File "scripts\$script" @params 2>&1 | ForEach-Object { "$_" }) -join "`n"
+        $script:code = $LASTEXITCODE
+        Pop-Location
+    }
+    function Get-BuildEnv([hashtable]$vars) {
+        $all = @{ KB_GUARDS_CARGO = "$bc\cargo.ps1"; REC = $rec; CARGO_TARGET_DIR = $bt; GITHUB_ACTIONS = $null; KB_GUARD_SHARD = $null; KB_GUARD_SHARDS = $null; KB_GUARD_TARGET_DIR = $null; KB_GUARD_KEEP = $null }
+        foreach ($k in $vars.Keys) { $all[$k] = $vars[$k] }
+        return $all
+    }
+    function Invoke-Build([string]$content, [hashtable]$vars, [string[]]$params = @()) {
+        Write-Text $rec ''; New-Item -ItemType Directory -Force $bt | Out-Null
+        Write-Text "$g\scripts\guards.txt" $content
+        Invoke-With (Get-BuildEnv $vars) { Invoke-File $g 'remove-guards.ps1' $params }
+    }
+    function Get-Calls { return @([System.IO.File]::ReadAllLines($rec) | Where-Object { $_ }) }
+    function Test-BuiltIn([string]$folder) { # every call used this folder
+        $c = @(Get-Calls)
+        return ($c.Count -gt 0) -and (@($c | Where-Object { -not $_.Contains("target=$folder ") }).Count -eq 0)
+    }
+    function Test-NoBuild { return (@(Get-Calls).Count -eq 0) }
+
+    Invoke-Build $two @{ CARGO_INCREMENTAL = '1' }
+    $calls = @(Get-Calls)
+    Test-Case 'guard build: every cargo call has CARGO_INCREMENTAL=0' (($script:code -eq 0) -and ($calls.Count -gt 0) -and (@($calls | Where-Object { -not $_.StartsWith('incremental=0 ') }).Count -eq 0))
+    Test-Case 'guard build: runs in guard-removal inside the target folder and removes it' (($script:code -eq 0) -and (Test-BuiltIn $gr) -and -not (Test-Path $gr) -and (Test-Path $bt))
+    Invoke-Build "kb-core g0 other`n" @{}
+    Test-Case 'guard build: the folder is removed after a failed run' ((Test-FailedWith 'NOT NOTICED') -and (Test-BuiltIn $gr) -and -not (Test-Path $gr))
+    Invoke-Build $two @{ KB_GUARD_TARGET_DIR = "$work\elsewhere" }
+    Test-Case 'guard build: KB_GUARD_TARGET_DIR names another folder, removed too' (($script:code -eq 0) -and (Test-BuiltIn "$work\elsewhere") -and -not (Test-Path "$work\elsewhere"))
+    Invoke-Build $two @{ FAKE_CARGO_DO = 'throw' }
+    Test-Case 'guard build: the folder is removed when an error ends the run' (($script:code -ne 0) -and (@(Get-Calls).Count -eq 1) -and (Test-BuiltIn $gr) -and -not (Test-Path $gr))
+
+    # Stop() on a running pipeline is what Ctrl+C does. A child process runs
+    # the script, waits for the first build, stops it and reports.
+    Write-Text "$work\stop.ps1" @'
+param([string]$script)
+$ps = [powershell]::Create()
+[void]$ps.AddScript("& '$script'")
+$run = $ps.BeginInvoke()
+$built = Join-Path $env:CARGO_TARGET_DIR 'guard-removal\debug\built'
+for ($i = 0; $i -lt 150 -and -not (Test-Path $built); $i++) { Start-Sleep -Milliseconds 200 }
+"built before stop: $(Test-Path $built)"
+$ps.Stop()
+"target after stop: $env:CARGO_TARGET_DIR"
+'@
+    Write-Text $rec ''
+    Invoke-With (Get-BuildEnv @{ FAKE_CARGO_DO = 'wait' }) {
+        $script:out = (& powershell -NoProfile -ExecutionPolicy Bypass -File "$work\stop.ps1" "$g\scripts\remove-guards.ps1" 2>&1 | ForEach-Object { "$_" }) -join "`n"
+    }
+    Test-Case 'guard build: the folder is removed when the run is stopped' ($script:out.Contains('built before stop: True') -and (@(Get-Calls).Count -eq 1) -and -not (Test-Path $gr))
+    Test-Case 'guard build: a stopped run puts CARGO_TARGET_DIR back' ($script:out.Contains('built before stop: True') -and $script:out.Contains("target after stop: $bt") -and -not $script:out.Contains('guard-removal'))
+
+    New-Item -ItemType Directory -Force $gr | Out-Null; Write-Text "$gr\keep.txt" 'keep'
+    Invoke-Build $two @{}
+    Test-Case 'guard build: a folder without the marker is refused and kept' ((Test-FailedWith 'GUARD FOLDER REFUSED') -and (Test-NoBuild) -and (Test-Path "$gr\keep.txt"))
+    New-Item -ItemType Directory -Force $gr | Out-Null; Write-Text "$gr\keep.txt" 'keep'; Write-Text "$gr\$marker" "something else`n"
+    Invoke-Build $two @{}
+    Test-Case 'guard build: a folder with a marker of other content is refused and kept' ((Test-FailedWith 'GUARD FOLDER REFUSED') -and (Test-NoBuild) -and (Test-Path "$gr\keep.txt"))
+    Remove-Item -Recurse -Force -LiteralPath $gr -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force $gr | Out-Null
+    Invoke-Build $two @{}
+    Test-Case 'guard build: an empty folder it did not make is refused and kept' ((Test-FailedWith 'GUARD FOLDER REFUSED') -and (Test-NoBuild) -and (Test-Path $gr))
+    Remove-Item -Recurse -Force -LiteralPath $gr -ErrorAction SilentlyContinue
+    Invoke-Build $two @{ KB_GUARD_TARGET_DIR = $bt }
+    Test-Case 'guard build: the target folder in use is refused as the guard folder' ((Test-FailedWith 'GUARD FOLDER REFUSED') -and (Test-NoBuild) -and (Test-Path $bt))
+    New-Item -ItemType Directory -Force $gr | Out-Null; Write-Text "$gr\old.txt" 'old'; Write-Text "$gr\$marker" "made by scripts/remove-guards`n"
+    Invoke-Build $two @{}
+    Test-Case 'guard build: a marked folder left by a killed run is cleaned and reused' (($script:code -eq 0) -and (Test-BuiltIn $gr) -and -not (Test-Path $gr))
+    Remove-Item -Recurse -Force -LiteralPath $gr -ErrorAction SilentlyContinue
+
+    Invoke-Build $two @{ KB_GUARD_KEEP = '1' }
+    Test-Case 'guard build: KB_GUARD_KEEP is refused outside CI' ((Test-FailedWith 'KB_GUARD_KEEP') -and (Test-NoBuild))
+    Invoke-Build $two @{ KB_GUARD_KEEP = '1'; GITHUB_ACTIONS = 'true' }
+    Test-Case 'guard build: KB_GUARD_KEEP in CI builds in the cached target folder and keeps it' (($script:code -eq 0) -and (Test-BuiltIn $bt) -and (Test-Path "$bt\debug\built"))
+
+    # The guard lines of one crate only.
+    Invoke-Build $two @{} @('-Crate', 'kb-keys')
+    Test-Case 'guards: -Crate runs only that crate and says the run is partial' (($script:code -eq 0) -and ((Get-Noticed) -eq 'g1') -and $script:out.Contains('PARTIAL RUN') -and $script:out.Contains('1 of 2 guards'))
+    Invoke-Build $two @{} @('-Crate', 'kb-nothing')
+    Test-Case 'guards: -Crate with a crate that has no line fails' ((Test-FailedWith 'NO GUARDS') -and (Test-NoBuild))
+    Invoke-Build $two @{} @('-Crat3', 'kb-core')
+    Test-Case 'guards: an unknown argument is refused' (($script:code -ne 0) -and (Test-NoBuild))
+    Invoke-Build $two @{}
+    Test-Case 'guards: a full run does not say it is partial' (($script:code -eq 0) -and ((Get-Noticed) -eq 'g0 g1') -and -not $script:out.Contains('PARTIAL RUN'))
+
+    # The disk check. Limits no drive meets, or that any file breaks, stand
+    # in for a full drive and a large folder.
+    $full = Join-Path $work 'full'; New-Item -ItemType Directory -Force $full | Out-Null
+    [System.IO.File]::WriteAllBytes("$full\file", (New-Object byte[] 200000))
+    function Invoke-Disk($free, $max, [string[]]$params, [hashtable]$more = @{}) {
+        $vars = @{ KB_DISK_MIN_FREE_GB = $free; KB_TARGET_MAX_GB = $max }
+        foreach ($k in $more.Keys) { $vars[$k] = $more[$k] }
+        Invoke-With $vars { Invoke-File $g 'disk-check.ps1' $params }
+    }
+    Invoke-Disk '0' '1' @($full)
+    Test-Case 'disk check: enough space and a small folder pass' (Test-OkWith 'disk:')
+    Invoke-Disk '999999' $null @($full)
+    Test-Case 'disk check: a drive under the free limit is refused' (Test-FailedWith 'DISK REFUSED: the drive')
+    Invoke-Disk '0' '0' @($full)
+    Test-Case 'disk check: a folder over the size limit is refused' (Test-FailedWith 'DISK REFUSED: the folder')
+    Invoke-Disk '0' '0' @("$work\not\there\yet")
+    Test-Case 'disk check: a folder that does not exist yet passes' (Test-OkWith 'disk:')
+    Invoke-Disk $null $null @($full)
+    Test-Case 'disk check: the default limits are 50 GB free and 20 GB' ($script:out.Contains('need 50') -and $script:out.Contains('limit 20'))
+    Invoke-Disk '0' '0' @() @{ CARGO_TARGET_DIR = $full }
+    Test-Case 'disk check: without an argument it reads CARGO_TARGET_DIR' (Test-FailedWith 'DISK REFUSED: the folder')
+    foreach ($v in 'x', '-1', '1.5') {
+        Invoke-Disk $v $null @($full)
+        Test-Case "disk check: a free limit of $v is refused" (Test-FailedWith 'BAD DISK LIMIT')
+        Invoke-Disk $null $v @($full)
+        Test-Case "disk check: a size limit of $v is refused" (Test-FailedWith 'BAD DISK LIMIT')
+    }
+    Invoke-Build $two @{ KB_DISK_MIN_FREE_GB = '999999' }
+    Test-Case 'guards: the disk check runs before any build' ((Test-FailedWith 'DISK REFUSED') -and (Test-NoBuild) -and -not (Test-Path $gr))
+
     # check.ps1 can skip the guard step only where the guard jobs run
     # elsewhere, which is CI. The copy keeps only the steps that do not call
     # cargo, and the other scripts are stubs, so it never runs the real checks.
@@ -257,6 +399,8 @@ exit 0
     Test-Case 'check.ps1: KB_SKIP_GUARDS in CI skips only the guard step' ((Test-OkWith 'SKIP guard removal') -and $script:out.Contains('PASS docs style') -and -not $script:out.Contains('PASS guard removal'))
     Invoke-Skip @{ GITHUB_ACTIONS = 'true' }
     Test-Case 'check.ps1: CI without KB_SKIP_GUARDS still runs the guards' (Test-OkWith 'PASS guard removal')
+    Invoke-With @{ KB_DISK_MIN_FREE_GB = '999999' } { Invoke-Skip @{} }
+    Test-Case 'check.ps1: the disk check stops it before any step' ((Test-FailedWith 'DISK REFUSED') -and -not $script:out.Contains('PASS '))
 
     # Docs style scenarios.
     $d = New-Copy 'style-rs'
@@ -352,6 +496,13 @@ Write-Output "FAILCOUNT=`$(`$global:KbStepFail)"
         $shardOk = ($n -ge 2) -and (($ids -join ', ') -eq ((0..($n - 1)) -join ', ')) -and ($ci -match "(?m)^\s*KB_GUARD_SHARDS: ""?$n""?\s*$") -and $ci.Contains('KB_GUARD_SHARD: ${{ matrix.shard }}') -and ($ci -match 'KB_SKIP_GUARDS: "?1"?') -and $ci.Contains('bash scripts/remove-guards.sh')
     }
     Test-Case 'ci: the shard list is 0 to N-1 and N is the shard count' $shardOk
+    $envOk = $true # every workflow that builds sets these three for all its jobs
+    foreach ($f in 'ci', 'release') {
+        $y = [regex]::Match([System.IO.File]::ReadAllText("$root\.github\workflows\$f.yml").Replace("`r", ''), '(?ms)^env:\n.*?^$').Value
+        if (-not ($y -match '(?m)^  CARGO_INCREMENTAL: "0"$' -and $y -match '(?m)^  KB_DISK_MIN_FREE_GB: "[0-9]+"$' -and $y -match '(?m)^  KB_TARGET_MAX_GB: "[0-9]+"$')) { $envOk = $false }
+    }
+    Test-Case 'ci and release: no incremental builds, and disk limits for the runners' $envOk
+    Test-Case 'ci: the guard jobs build in the target folder that is cached' (([regex]::Matches($ci, '(?m)^\s+KB_GUARD_KEEP: "1"')).Count -eq 1)
     Test-Case 'ci: runs on push to main and on pull_request only' ($ci -match '(?s)push:\s*\r?\n\s+branches:\s*\[?\s*main\s*\]?\s*\r?\n\s+pull_request:')
     $gt = [System.IO.File]::ReadAllText("$root\scripts\guards.txt")
     Test-Case 'guards.txt lists guards and has no allow-empty line' (($gt -notmatch '(?m)^\s*allow-empty\s*$') -and ($gt -match '(?m)^kb-core break_'))
