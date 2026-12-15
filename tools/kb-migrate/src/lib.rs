@@ -16,6 +16,9 @@
 //! and says whether the undo worked. If the undo fails too, it prints the
 //! exact commands that restore the base by hand.
 //!
+//! Notes may still name the old paths after the move. The first migration
+//! lists each file and line that does, and never rewrites one.
+//!
 //! Folder names stay lowercase and path names stay lowercase `.md`. A base
 //! that holds capitals needs a later migration that lowercases a folder and
 //! its identity entry. This one does not.
@@ -27,6 +30,7 @@ compile_error!(
     "a break_ feature removes a guard. It compiles only under cargo test --lib, for the guard removal harness only, never in a build."
 );
 
+mod old_paths;
 #[cfg(test)]
 mod tests;
 
@@ -481,13 +485,22 @@ pub struct Done {
 /// done, or what would be done on a dry run. Never commits.
 pub fn migrate(opts: &Options) -> Result<Done, Refusal> {
     let actions = plan(opts)?;
+    // Searched before the move, so the router the tool writes is not in it.
+    let (mut old_paths, mut unread) = old_paths::find(&opts.folder, &actions);
     if !opts.dry_run || cfg!(feature = "break_migrate_dry_run") {
         apply(opts, &actions)?;
+        for o in &mut old_paths {
+            o.file = old_paths::after(&o.file, &actions);
+        }
+        old_paths.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
+        for u in &mut unread {
+            *u = old_paths::after(u, &actions);
+        }
     }
     Ok(Done {
         actions,
-        old_paths: Vec::new(),
-        unread: Vec::new(),
+        old_paths,
+        unread,
     })
 }
 
@@ -496,9 +509,39 @@ pub fn run(opts: &Options) -> Result<Vec<Action>, Refusal> {
     migrate(opts).map(|d| d.actions)
 }
 
-/// The lines the tool prints after the changes of the first migration.
-pub fn closing_lines(_done: &Done, _folder: &Path, _dry_run: bool) -> Vec<String> {
-    Vec::new()
+/// The lines the tool prints after the changes of the first migration: the
+/// places that name an old path, then the second run that has to follow.
+pub fn closing_lines(done: &Done, folder: &Path, dry_run: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    if !done.old_paths.is_empty() {
+        out.push("these lines name a path that moves. The tool does not change them:".to_owned());
+        let verb = if dry_run { "would move to" } else { "is now" };
+        for o in &done.old_paths {
+            out.push(format!(
+                "  {} line {}: {} {verb} {}",
+                o.file, o.line, o.from, o.to
+            ));
+        }
+    }
+    if !done.unread.is_empty() {
+        out.push("these could not be searched for old paths. Look at them by hand:".to_owned());
+        out.extend(done.unread.iter().map(|u| format!("  {u}")));
+    }
+    if cfg!(feature = "break_migrate_second_run") {
+        return out;
+    }
+    let state = if dry_run { "would be" } else { "is now" };
+    out.push(format!(
+        "the base {state} at schema version {SCHEMA_VERSION}. A second run is needed to reach version {LIMITS_SCHEMA_VERSION}:"
+    ));
+    out.push("  1. fix the lines listed above, if any".to_owned());
+    out.push("  2. review with git status, then commit".to_owned());
+    let folder = folder.display().to_string();
+    let quote = if folder.contains(' ') { "\"" } else { "" };
+    out.push(format!(
+        "  3. cargo run -p kb-migrate -- {quote}{folder}{quote}"
+    ));
+    out
 }
 
 /// What `apply` did so far, so that it can be undone.

@@ -30,7 +30,7 @@ or message are replaced by `?`.
 
 | Check | Level | Rule |
 | --- | --- | --- |
-| 1 | fail for a missing path, warn for archive/ | Every path named in a router exists. A path that exists but sits under archive/ warns. |
+| 1 | fail for a missing path, warn for archive/ and plain text | Every path named in a router exists. A path that exists but sits under archive/ warns. A missing path in plain text warns. |
 | 2 | warn | Every note under projects/ and users/ is named in a router. A proposals file (`users/<login>/proposals/`) is not a note and is not asked for. A router line that holds a date or is longer than 300 characters warns. Code fences and frontmatter are skipped. |
 | 3 | warn | The `updated` field is a date `YYYY-MM-DD` and is not older than the day of the file's last commit. |
 | 4 | warn | Frontmatter holds only `title` and `updated`, and is closed. |
@@ -64,6 +64,16 @@ A missing path fails when it holds a `/` or was written as a markdown link. A
 bare name with no `/` in backticks or a wikilink, for example "each project
 holds `overview.md`", only warns when there is no such file at the root,
 because prose often names a file without its folder.
+
+Check 1 also reads the plain text of a router, and there a missing path only
+warns. A word counts as a path when it ends in `.md`, or when it has a `/` and
+starts with a top folder that holds notes or is one of archive, logs, orgs,
+people, projects, rules, skills and users. So `projects/garden` is a path and
+`and/or` is not. Not read: web addresses, paths on a drive, words that hold a
+placeholder (`<login>`, `*`, `{name}`, `$NAME`, `[slug]`, `YYYY`, `...`), code
+blocks, frontmatter, a folder written with its last `/`, and files of another
+kind. Plain text does not route a note: check 2 still asks for a link or
+backticks.
 
 ### Dates (check 3)
 
@@ -203,8 +213,12 @@ A value is a placeholder, and is skipped, when:
 
 - it is a template or a reference: `<name>`, `{{ name }}`, `%NAME%`, or it
   starts with `$` (`$NAME`, `${NAME}`);
-- it is masked: four of the same `*`, `.`, `#` or bullet in a row, or words
+- it is masked: four of the same `*`, `#` or bullet in a row, or words
   made only of x (`xxxx-xxxx`);
+- it was cut short with three or more dots or the one character ellipsis, and
+  fewer than 12 characters are left, or fewer than 3 for a password in an
+  address. The characters on both sides of the dots count together. A whole
+  token with dots before, after or inside it is reported;
 - it is one placeholder word, or it is 40 characters or shorter and one of
   its words is a placeholder word. A word is a run of letters and digits, so
   `your-token-here` is a placeholder and `yourZq8w...` is not.

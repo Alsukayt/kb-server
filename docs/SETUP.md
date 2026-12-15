@@ -1230,7 +1230,7 @@ run them by hand.
 
 | Check | Fails the push? | What it looks for |
 | --- | --- | --- |
-| 1 | Yes for a missing path, warns for archive/ | Every path in a router exists, and none points into archive/ |
+| 1 | Yes for a missing path, warns for archive/ and for a missing path in plain text | Every path in a router exists, and none points into archive/ |
 | 2 | Warns | Every note under projects/ and users/ is named in a router |
 | 3 | Warns | The `updated` date is not older than the file's last commit |
 | 4 | Warns | Frontmatter holds only `title` and `updated` |
@@ -1285,14 +1285,48 @@ Work on a clean git clone, with nothing uncommitted. First a dry run, from
 cargo run -p kb-migrate -- <notes-folder> --login <your-folder> --provider github --id <your-numeric-id> --dry-run
 ```
 
-Then without `--dry-run`. It never commits. Review with `git status`, then
-commit and push. It refuses, and says why, when the folder is not clean, the
+A flat base needs two runs, with a commit between them. The first run moves
+the files and takes the base from schema version 0 to 1. The second adds
+`.kb/limits.toml` and takes it from version 1 to 2. The second run refuses a
+folder with uncommitted changes, so the commit cannot wait.
+
+1. Run the command above without `--dry-run`. It never commits. It prints
+   what it moved, then each line in your notes that still names an old path,
+   with its file and line number, then that a second run is needed.
+2. Fix the lines it listed. It does not change them for you. For example,
+   `stack.md` becomes `users/<your-folder>/stack.md`. Keep the list: the
+   second run does not print it again.
+3. Review with `git status`, then commit.
+4. Run it again. It needs no login options now:
+
+   ```
+   cargo run -p kb-migrate -- <notes-folder>
+   ```
+
+5. Review with `git status`, run the checks (step 14), then commit and push.
+
+It refuses, and says why, when the folder is not clean, the
 target already exists, or a file to move is a link. It does not lowercase
 names: a note or person folder with capital letters must be renamed by hand.
 Notes you bring in by hand must follow the conventions: lowercase ASCII path
 names, two frontmatter fields (`title`, `updated`), three files per project,
 and a section `## Now` at the top of each note, with history in the month
 log of the project (`projects/<slug>/log/YYYY-MM.md`).
+
+Two more things to look at in notes from an old base:
+
+- Your rules. In `users/<your-folder>/preferences.md` the section with the
+  rules that must never be broken has to be headed `## Absolute rules`. Every
+  tool but `kb_router` and `kb_status` sends that section, up to 1000 bytes.
+  Without the heading the server sends the first section of level 2 in its
+  place, whatever it holds, and only up to 300 bytes. With no section of level
+  2 it sends the text after the title, up to the same 300 bytes. A section
+  with the heading and no text sends nothing.
+- Large notes. A note above `note_max_bytes` refuses every `kb_append`, and
+  every other write that does not make it smaller. The limit is set in
+  `.kb/limits.toml`, which the second run creates, and is 32768 bytes by
+  default. Check 10 warns above `note_warn_bytes`, 16384 bytes by default.
+  Split a large note, or raise the limit in that file.
 
 ## 16. Troubleshooting
 

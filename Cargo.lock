@@ -537,6 +537,7 @@ version = "0.3.0"
 dependencies = [
  "kb-checks",
  "kb-core",
+ "regex",
  "serde_json",
 ]
 

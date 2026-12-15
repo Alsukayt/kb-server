@@ -32,10 +32,17 @@ break_migrate2_target_exists = ["guard-removal"]
 break_migrate2_dirty = ["guard-removal"]
 break_migrate2_undo = ["guard-removal"]
 break_migrate2_dry_run = ["guard-removal"]
+# The list of old paths and the word about the second run.
+break_migrate_old_paths = ["guard-removal"]
+break_migrate_longer_path = ["guard-removal"]
+break_migrate_unread = ["guard-removal"]
+break_migrate_second_run = ["guard-removal"]
 
 [dependencies]
 # The same rule for a person's folder name that the server applies.
 kb-core = { workspace = true }
+# Finds links and paths in a line. The version kb-checks uses.
+regex = "1.13"
 
 [dev-dependencies]
 # The in memory store and the checks, for the example notes tests.

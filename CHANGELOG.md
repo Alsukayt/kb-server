@@ -4,6 +4,33 @@ All notable changes are listed here, newest first. The versions follow
 semantic versioning. Before 1.0.0 a minor version may change the structure of
 a notes repository. A release that does so ships a migration and says so here.
 
+## Unreleased
+
+No migration, no new secret and no new setting.
+
+### Added
+
+- `kb-migrate` lists every line that still names a path it moves, with the
+  file and the line number, after the first run and on a dry run. It does not
+  change them.
+- `kb-migrate` says at the end of the first run on a flat base that a second
+  run is needed, and prints the command. docs/SETUP.md and docs/SETUP.ar.md
+  describe both runs in step 15, with what to look at in the notes after them.
+- Check 1 warns on a missing path that a router names in plain text. Before,
+  only links, wikilinks and backticks were read.
+
+### Changed
+
+- Check 6 no longer reports a value that was cut short with three or more
+  dots, or with the one character ellipsis, when fewer than 12 characters of
+  it are left (3 for a password in an address).
+
+### Security
+
+- Check 6 reports a whole token or password with four or more dots in a row
+  beside or inside it. Before, four dots hid the value. A push that passed
+  may now fail: if so, replace the secret, then remove it from the note.
+
 ## 0.3.0 (15 December 2026)
 
 Version 0.3. A server at 0.3 works on a base at schema version 2, so there is

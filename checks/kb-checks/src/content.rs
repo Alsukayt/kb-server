@@ -2,6 +2,7 @@
 //!
 //! A finding names the kind and the position. It never quotes the match.
 
+use std::borrow::Cow;
 use std::io;
 use std::path::Path;
 
@@ -39,8 +40,15 @@ const PLACEHOLDER_WORDS: &[&str] = &[
 /// it is enough to make it a placeholder.
 const SHORT_VALUE: usize = 40;
 
-/// Characters that mask a value when four of the same stand in a row.
-const MASK_RUN: &[char] = &['*', '.', '\u{2022}', '#'];
+/// Characters that mask a value when four of the same stand in a row. Dots
+/// are not among them: they cut a value short, see [`is_cut_short`].
+const MASK_RUN: &[char] = &['*', '\u{2022}', '#'];
+
+/// The fewest characters a token or an assigned value needs to be reported.
+const MIN_SECRET: usize = 12;
+
+/// The fewest characters a password in an address needs to be reported.
+const MIN_URL_PASSWORD: usize = 3;
 
 fn entropy(s: &str) -> f64 {
     let mut counts = std::collections::HashMap::new();
@@ -76,8 +84,24 @@ fn is_template(v: &str) -> bool {
         || (v.len() > 2 && v.starts_with('%') && v.ends_with('%'))
 }
 
-/// A masked value: four of the same mask character in a row (`****`,
-/// `....`), or words made only of x (`xxxx-xxxx`).
+/// A value cut short with three or more dots or an ellipsis character, of
+/// which fewer than `usable` characters are left. Every character that is not
+/// part of a cut counts, on both sides of it. So a whole token with dots
+/// after it, before it or inside it is not cut short: what is left would be
+/// reported without the dots too.
+fn is_cut_short(v: &str, usable: usize) -> bool {
+    let left = without_cuts(v);
+    left.len() < v.len() && (cfg!(feature = "break_cut_length") || left.chars().count() < usable)
+}
+
+/// The value without its runs of three or more dots and its ellipses. Many
+/// dots after a token would otherwise make it look less random.
+fn without_cuts(v: &str) -> Cow<'_, str> {
+    re!(r"\.{3,}|\u{2026}").replace_all(v, "")
+}
+
+/// A masked value: four of the same mask character in a row (`****`), or
+/// words made only of x (`xxxx-xxxx`).
 fn is_masked(v: &str) -> bool {
     let chars: Vec<char> = v.chars().collect();
     let run = chars
@@ -90,14 +114,15 @@ fn is_masked(v: &str) -> bool {
             .all(|w| w.len() >= 4 && w.chars().all(|c| c == 'x')))
 }
 
-/// True when the value is a placeholder: a template, a mask, a placeholder
-/// word as the whole value, or a short value with a placeholder word in it.
-fn is_placeholder(v: &str) -> bool {
+/// True when the value is a placeholder: a template, a mask, a value cut
+/// short to fewer than `usable` characters, a placeholder word as the whole
+/// value, or a short value with a placeholder word in it.
+fn is_placeholder(v: &str, usable: usize) -> bool {
     if cfg!(feature = "break_placeholder_whole") {
         let l = v.to_lowercase();
         return v.starts_with('$') || PLACEHOLDER_WORDS.iter().any(|p| l.contains(p));
     }
-    if is_template(v) || is_masked(v) {
+    if is_template(v) || is_masked(v) || is_cut_short(v, usable) {
         return true;
     }
     let ws = words(v);
@@ -111,7 +136,7 @@ fn is_placeholder(v: &str) -> bool {
 /// A value that looks random: long enough, letters and digits, and enough
 /// variety between characters.
 fn looks_random(v: &str) -> bool {
-    v.len() >= 12
+    v.len() >= MIN_SECRET
         && v.chars().any(|c| c.is_ascii_digit())
         && v.chars().any(|c| c.is_alphabetic())
         && entropy(v) >= 3.0
@@ -152,20 +177,19 @@ fn secret_kinds(line: &str) -> Vec<&'static str> {
     }
     if re!(r"(?i)\bbearer\s+([A-Za-z0-9._~+/-]{24,})")
         .captures_iter(line)
-        .any(|c| looks_random(&c[1]) && !is_placeholder(&c[1]))
+        .any(|c| looks_random(&without_cuts(&c[1])) && !is_placeholder(&c[1], MIN_SECRET))
     {
         kinds.push("bearer-token");
     }
     if url_passwords(line)
         .iter()
-        .any(|p| !is_port(p) && !is_placeholder(p))
+        .any(|p| !is_port(p) && !is_placeholder(p, MIN_URL_PASSWORD))
     {
         kinds.push("url-with-password");
     }
-    if credential_values(line)
-        .iter()
-        .any(|v| !v.contains("://") && looks_random(v) && !is_placeholder(v))
-    {
+    if credential_values(line).iter().any(|v| {
+        !v.contains("://") && looks_random(&without_cuts(v)) && !is_placeholder(v, MIN_SECRET)
+    }) {
         kinds.push("credential-assignment");
     }
     kinds

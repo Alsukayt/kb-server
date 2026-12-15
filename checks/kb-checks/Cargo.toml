@@ -72,6 +72,13 @@ break_entity_layout = ["guard-removal"]
 break_entity_alias_forms = ["guard-removal"]
 break_entity_alias_multi = ["guard-removal"]
 break_entity_alias_frontmatter = ["guard-removal"]
+# Check 1 in plain text, and the length rule of a cut value in check 6.
+break_check_router_plain = ["guard-removal"]
+break_router_plain_url = ["guard-removal"]
+break_router_plain_placeholder = ["guard-removal"]
+break_router_plain_code = ["guard-removal"]
+break_router_plain_words = ["guard-removal"]
+break_cut_length = ["guard-removal"]
 
 [dependencies]
 # Pattern matching for the secret, personal data and instruction checks.

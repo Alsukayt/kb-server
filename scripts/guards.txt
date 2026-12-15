@@ -841,3 +841,20 @@ kb-core break_search_nearest search_says_when_the_nearest_ran_out
 kb-core break_search_looks search_stays_within_its_reads
 kb-core break_search_looks search_counts_the_reads_of_dropped_hits
 kb-platform-cloudflare break_search_matches_missing an_answer_without_matches_is_a_failure
+
+# kb-migrate lists every line that names a moved path, a longer path is not
+# one, a note it cannot search is named, and the first run asks for a second.
+kb-migrate break_migrate_old_paths old_paths_are_listed_with_file_and_line
+kb-migrate break_migrate_longer_path a_longer_path_is_not_an_old_path
+kb-migrate break_migrate_unread a_note_that_cannot_be_searched_is_named
+kb-migrate break_migrate_second_run the_first_run_says_a_second_is_needed_and_the_second_works
+# Check 1 reads plain text in routers, without addresses, placeholders, code
+# blocks and ordinary words with a slash.
+kb-checks break_check_router_plain router_plain_text_missing_path_warns
+kb-checks break_router_plain_url router_plain_text_urls_are_not_paths
+kb-checks break_router_plain_placeholder router_plain_text_placeholders_are_not_paths
+kb-checks break_router_plain_code router_plain_text_code_blocks_are_not_read
+kb-checks break_router_plain_words router_plain_text_ordinary_words_are_quiet
+# Check 6 skips a value cut short with dots only when little of it is left.
+kb-checks break_cut_length a_full_token_followed_by_dots_is_found
+kb-checks break_cut_length a_token_with_dots_inside_is_found

@@ -4,10 +4,11 @@
 //! Migrates a flat notes base (schema version 0) to version 1 in a local
 //! clone. On a base at version 1 it adds the size limits file and moves it
 //! to version 2; the login options are not needed then. It never commits
-//! and never pushes. Exit code 0 when it ran, 1 when it refused, 2 on a
+//! and never pushes. After the first migration it lists the lines that still
+//! name an old path and says that a second run is needed. Exit code 0 when it ran, 1 when it refused, 2 on a
 //! usage error.
 
-use kb_migrate::{Action, Options, Refusal, run, run_limits, schema_version};
+use kb_migrate::{Action, Options, Refusal, closing_lines, migrate, run_limits, schema_version};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -29,6 +30,7 @@ fn main() -> ExitCode {
     let Some(folder) = folder else {
         return usage();
     };
+    let mut closing = Vec::new();
     let result = if matches!(schema_version(&folder), Ok(1)) {
         run_limits(&folder, dry_run)
     } else {
@@ -49,9 +51,19 @@ fn main() -> ExitCode {
             id,
             dry_run,
         };
-        run(&opts)
+        match migrate(&opts) {
+            Ok(done) => {
+                closing = closing_lines(&done, &opts.folder, dry_run);
+                Ok(done.actions)
+            }
+            Err(r) => Err(r),
+        }
     };
-    report(result, dry_run)
+    let code = report(result, dry_run);
+    for line in closing {
+        println!("{line}");
+    }
+    code
 }
 
 fn report(result: Result<Vec<Action>, Refusal>, dry_run: bool) -> ExitCode {

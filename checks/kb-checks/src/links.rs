@@ -1,6 +1,7 @@
 //! Checks 1, 2 and 5: what the notes name and what they link to.
 
 use std::collections::HashSet;
+use std::path::Path;
 
 use crate::meta::frontmatter;
 use crate::notes::{Notes, is_archive, is_router, prose_lines, re, skipped_as_archive, user_of};
@@ -184,6 +185,156 @@ pub fn check_router_paths(notes: &Notes, report: &mut Report) {
             report.push(1, Level::Warn, &router, line, "router points into archive/");
         }
     }
+}
+
+pub const W_PLAIN: &str = "path named in plain text is not in the notes";
+
+/// The top folders of the conventions. A word such as `projects/garden` is
+/// read as a path when it starts with one of these, or with a top folder
+/// that holds a note. Any other word with a slash and no `.md`, such as
+/// `and/or`, is an ordinary word.
+const TOP_FOLDERS: &[&str] = &[
+    "archive", "logs", "orgs", "people", "projects", "rules", "skills", "users",
+];
+
+/// Check 1 in plain text. A word in a router that looks like the path of a
+/// note and names nothing warns. It never fails, because a sentence may name
+/// a file for another reason. Links, wikilinks and backticks are judged by
+/// [`check_router_paths`]. Addresses, placeholders, code and the frontmatter
+/// are not read.
+pub fn check_router_plain_text(root: &Path, notes: &Notes, report: &mut Report) {
+    if cfg!(feature = "break_check_router_plain") {
+        return;
+    }
+    let mut top: HashSet<&str> = TOP_FOLDERS.iter().copied().collect();
+    top.extend(
+        notes
+            .notes
+            .iter()
+            .filter_map(|n| n.path.split_once('/').map(|(t, _)| t)),
+    );
+    for n in &notes.notes {
+        let (true, Some(text)) = (is_router(&n.path), n.text.as_deref()) else {
+            continue;
+        };
+        for (line, l) in plain_lines(text) {
+            let missing = plain_words(&l).any(|w| {
+                // An Arabic prefix is written onto the word.
+                let bare = w.trim_start_matches(|c| ('\u{600}'..='\u{6ff}').contains(&c));
+                let is_missing =
+                    |w| plain_path(w, &top).is_some_and(|p| !is_there(root, notes, &p));
+                is_missing(w)
+                    && (bare == w
+                        || !bare.starts_with(|c: char| c.is_ascii_alphanumeric())
+                        || is_missing(bare))
+            });
+            if missing {
+                report.push(1, Level::Warn, &n.path, line, W_PLAIN);
+            }
+        }
+    }
+}
+
+/// The lines of a router with everything blanked that is not plain text.
+fn plain_lines(text: &str) -> Vec<(usize, String)> {
+    let keep_code = cfg!(feature = "break_router_plain_code");
+    let lines: Vec<(usize, &str)> = if keep_code {
+        text.lines().enumerate().map(|(i, l)| (i + 1, l)).collect()
+    } else {
+        prose_lines(text)
+    };
+    let skip = frontmatter(text).and_then(|fm| fm.end_line).unwrap_or(0);
+    let mut out = Vec::new();
+    // A block indented by four spaces is code, but not inside a list.
+    let (mut in_list, mut in_code, mut after_blank) = (false, false, true);
+    for (line, l) in lines.into_iter().filter(|(line, _)| *line > skip) {
+        if l.trim().is_empty() {
+            after_blank = true;
+            continue;
+        }
+        let indented = l.starts_with("    ") || l.starts_with('\t');
+        in_code = indented && !in_list && (in_code || after_blank);
+        if re!(r"^\s*(?:[-*+]|\d+[.)])\s").is_match(l) && !in_code {
+            in_list = true;
+        } else if !l.starts_with([' ', '\t']) && after_blank {
+            in_list = false;
+        }
+        after_blank = false;
+        if in_code && !keep_code {
+            continue;
+        }
+        let mut l = l.to_string();
+        for re in [
+            re!(r"`[^`]*`"),
+            re!(r"\[\[[^\]]*\]\]"),
+            re!(r"\[[^\]]*\]\([^)]*\)"),
+            re!(r"^ {0,3}\[[^\]]+\]:.*$"),
+        ] {
+            l = re.replace_all(&l, " ").into_owned();
+        }
+        if !cfg!(feature = "break_router_plain_url") {
+            let address = re!(r"(?i)\b(?:[a-z][a-z0-9+.-]*://|www\.|mailto:|[a-z]:[\\/])[^\s>)|]*");
+            l = address.replace_all(&l, " ").into_owned();
+        }
+        out.push((line, l));
+    }
+    out
+}
+
+/// The words of a line without the punctuation around them.
+fn plain_words(l: &str) -> impl Iterator<Item = &str> {
+    l.split(|c: char| c.is_whitespace() || ",;:|\"()\u{60c}\u{61b}".contains(c))
+        .map(|w| {
+            let w = w.trim_matches(|c: char| {
+                "[]*'!?\u{2018}\u{2019}\u{201c}\u{201d}\u{ab}\u{bb}\u{61f}".contains(c)
+            });
+            let w = w.trim_end_matches('.');
+            w.strip_prefix('_')
+                .and_then(|w| w.strip_suffix('_'))
+                .unwrap_or(w)
+        })
+        .filter(|w| !w.is_empty())
+}
+
+/// The path a plain word looks like, or `None` for an ordinary word.
+fn plain_path(word: &str, top: &HashSet<&str>) -> Option<String> {
+    let w = word.split(['#', '?']).next()?;
+    let w = w.trim_start_matches("./").trim_start_matches('/');
+    if !cfg!(feature = "break_router_plain_placeholder")
+        && (w.contains(['<', '>', '*', '{', '}', '$', '[', ']', '%'])
+            || w.contains("...")
+            || w.contains('\u{2026}')
+            || w.contains("YYYY"))
+    {
+        return None;
+    }
+    if w.contains(['@', '~', '\\']) {
+        return None;
+    }
+    let first = w.split_once('/').map(|(f, _)| f);
+    // `example.invalid/docs/a.md` is an address, and dot folders hold no
+    // notes.
+    if first.is_some_and(|f| f != ".." && f.contains('.'))
+        && !cfg!(feature = "break_router_plain_url")
+    {
+        return None;
+    }
+    if w.ends_with(".md") {
+        return (w.len() > 3).then(|| w.to_string());
+    }
+    // Without `.md` the word needs a top folder the notes know. A folder
+    // written with its slash, or a file of another kind, is no note.
+    let last = w.rsplit('/').next()?;
+    let known = first.is_some_and(|f| top.contains(f)) && !last.is_empty() && !last.contains('.');
+    (known || (first.is_some() && cfg!(feature = "break_router_plain_words")))
+        .then(|| w.to_string())
+}
+
+/// True when a plain path names a note, or without `.md` also a folder.
+fn is_there(root: &Path, notes: &Notes, p: &str) -> bool {
+    is_clean_path(p)
+        && (notes.has(p)
+            || (!p.ends_with(".md") && (notes.has(&format!("{p}.md")) || root.join(p).exists())))
 }
 
 /// Check 2. Every note under projects/ and users/ is named by a router.
