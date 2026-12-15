@@ -32,6 +32,7 @@ pub mod limits;
 pub(crate) mod markdown;
 pub mod path;
 pub mod proposals;
+pub mod related;
 pub mod router;
 pub mod rules;
 pub mod seal;
@@ -48,6 +49,9 @@ mod tools_tests;
 mod find_tests;
 
 #[cfg(test)]
+mod related_tests;
+
+#[cfg(test)]
 mod search_tests;
 
 #[cfg(test)]
@@ -57,6 +61,8 @@ mod encrypted_tests;
 pub mod guard_suite;
 #[cfg(any(test, feature = "test-support"))]
 pub mod memory;
+#[cfg(any(test, feature = "test-support"))]
+pub mod related_suite;
 #[cfg(any(test, feature = "test-support"))]
 pub mod search_suite;
 
@@ -271,6 +277,26 @@ mod consistency {
         assert!(defined.len() > 40, "{}", defined.len());
         assert_eq!(defined, listed);
     }
+
+    #[test]
+    fn related_suite_macro_lists_every_suite_test() {
+        const SUITE: &str = include_str!("related_suite.rs");
+        let defined: BTreeSet<&str> = SUITE
+            .lines()
+            .filter_map(|l| l.strip_prefix("pub async fn "))
+            .filter_map(|l| l.split('<').next())
+            .collect();
+        let start = SUITE.find("__related_suite_tests!($make;").expect("macro");
+        let end = start + SUITE[start..].find(");").expect("macro end");
+        let listed: BTreeSet<&str> = SUITE[start..end]
+            .lines()
+            .skip(1)
+            .map(|l| l.trim().trim_end_matches(','))
+            .filter(|l| !l.is_empty())
+            .collect();
+        assert!(defined.len() > 15, "{}", defined.len());
+        assert_eq!(defined, listed);
+    }
 }
 
 /// The search guard suite on the in memory store, at its root.
@@ -285,6 +311,21 @@ mod memory_search_suite_in_folder {
     crate::search_guard_suite!(|test: &str| (
         super::memory_guard_suite_in_folder::store(),
         format!("search-runs/{test}")
+    ));
+}
+
+/// The related guard suite on the in memory store, at its root.
+#[cfg(test)]
+mod memory_related_suite {
+    crate::related_guard_suite!(|_test: &str| (crate::memory::MemoryStore::new(), String::new()));
+}
+
+/// The related guard suite in a folder of a store that holds other notes.
+#[cfg(test)]
+mod memory_related_suite_in_folder {
+    crate::related_guard_suite!(|test: &str| (
+        super::memory_guard_suite_in_folder::store(),
+        format!("related-runs/{test}")
     ));
 }
 

@@ -385,6 +385,22 @@ impl<S: Storage> Storage for Under<S> {
         self.inner.commit(parent, &changes, message).await
     }
 
+    async fn archive(
+        &self,
+        at: &CommitId,
+        keep: &dyn Fn(&str) -> bool,
+        limits: &crate::storage::ArchiveLimits,
+    ) -> Result<Vec<crate::storage::ArchivedFile>, StorageError> {
+        let prefix = self.full("x");
+        let prefix = prefix.strip_suffix('x').unwrap_or("").to_owned();
+        let inside = |p: &str| p.strip_prefix(prefix.as_str()).is_some_and(keep);
+        let mut files = self.inner.archive(at, &inside, limits).await?;
+        for f in &mut files {
+            f.path = f.path.split_off(prefix.len());
+        }
+        Ok(files)
+    }
+
     async fn history(
         &self,
         at: &CommitId,

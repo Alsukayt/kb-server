@@ -83,7 +83,7 @@ pub fn backend() -> (FakeEmbedder, MemoryIndex) {
     (FakeEmbedder::default(), MemoryIndex::default())
 }
 
-async fn seed<S: Storage>(s: &S, files: &[(&str, &str)]) -> CommitId {
+pub(crate) async fn seed<S: Storage>(s: &S, files: &[(&str, &str)]) -> CommitId {
     let head = s.head().await.expect("head");
     let changes: Vec<Change> = files
         .iter()
@@ -97,7 +97,7 @@ async fn seed<S: Storage>(s: &S, files: &[(&str, &str)]) -> CommitId {
         .expect("seed commit")
 }
 
-async fn delete<S: Storage>(s: &S, path: &str) -> CommitId {
+pub(crate) async fn delete<S: Storage>(s: &S, path: &str) -> CommitId {
     let head = s.head().await.expect("head");
     let d = Change::Delete {
         path: path.to_owned(),
@@ -107,13 +107,13 @@ async fn delete<S: Storage>(s: &S, path: &str) -> CommitId {
         .expect("delete commit")
 }
 
-async fn sync_all<S: Storage>(s: &S, b: &Backend<'_, FakeEmbedder, MemoryIndex>) {
+pub(crate) async fn sync_all<S: Storage>(s: &S, b: &Backend<'_, FakeEmbedder, MemoryIndex>) {
     let r = search::sync(s, b, SYNC_LOOKS_PAID).await.expect("sync");
     assert!(r.done, "{r:?}");
 }
 
 /// The paths that have at least one vector.
-fn indexed_paths(i: &MemoryIndex) -> Vec<String> {
+pub(crate) fn indexed_paths(i: &MemoryIndex) -> Vec<String> {
     let mut v: Vec<String> = i
         .vectors
         .borrow()

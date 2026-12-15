@@ -55,6 +55,82 @@ mod search_guard_suite {
     ));
 }
 
+/// The related guard suite, the same way.
+mod related_guard_suite {
+    kb_core::related_guard_suite!(|test: &str| (
+        super::guard_suite_in_folder_store(),
+        format!("related-suite/{test}")
+    ));
+}
+
+/// kb_related cold over the GitHub store, by meaning and by words, on the
+/// bases that cost it the most. The Worker adds its login reads (2) to
+/// these; everything together stays within the 50 subrequests of the free
+/// plan.
+#[test]
+fn related_stays_within_fifty_requests() {
+    use kb_core::search::fake::{FakeEmbedder, MemoryIndex};
+    use kb_core::search::{self, Backend};
+    const LOGIN: usize = 2;
+    const TEXT: &str = "# T\n\n## Day\n\nosprey crates delivery warehouse\n";
+    let wide: Vec<String> = (0..5).map(|n| format!("t{n}/a/b/n.md")).collect();
+    let flat: Vec<String> = (0..12).map(|n| format!("notes/n{n}.md")).collect();
+    for (words, others) in [(false, &wide), (true, &flat)] {
+        let mut files = vec![
+            ("projects/alpha/overview.md", TEXT),
+            (
+                "rules/org.md",
+                "# Org\n\n## Absolute rules\n\n- Be brief.\n",
+            ),
+            (
+                "users/sample-user/preferences.md",
+                "# P\n\n## Absolute rules\n\n- A\n",
+            ),
+        ];
+        files.extend(others.iter().map(|p| (p.as_str(), TEXT)));
+        let sim = Sim::with_files(&files);
+        let (e, i) = (FakeEmbedder::default(), MemoryIndex::default());
+        let b = Backend {
+            embedder: &e,
+            index: &i,
+        };
+        block_on(search::sync(&store(&sim), &b, 1000)).expect("sync");
+        // The index is reached and found used up: its calls count, and the
+        // words cost their reads on top.
+        i.exhausted.set(words);
+        sim.clear_log();
+        let caller = kb_core::Caller::new(
+            "sample-user",
+            kb_core::Scope::Read,
+            "test-client",
+            "test-session-0001",
+        )
+        .expect("caller");
+        let server = kb_core::ServerInfo {
+            build: "test".to_owned(),
+            credential: None,
+            find_plan: kb_core::FindPlan::Free,
+            today: None,
+        };
+        let args = serde_json::json!({"path": "projects/alpha/overview.md", "section": "## Day"});
+        let got = block_on(kb_core::dispatch_with(
+            &store(&sim),
+            &server,
+            &caller,
+            "kb_related",
+            &args,
+            Some(&b),
+        ));
+        let v = got.map_err(|f| f.to_json()).expect("related");
+        assert_eq!(v["method"], if words { "words" } else { "meaning" });
+        assert_eq!(v["candidates"].as_array().map(Vec::len), Some(5), "{v}");
+        // The state, the embedding and the query.
+        let all = sim.calls().len() + 3 + LOGIN;
+        println!("kb_related, words {words}: {all} requests");
+        assert!(all <= 50, "{all}");
+    }
+}
+
 fn guard_suite_in_folder_store() -> GitHubStore<Sim> {
     let sim = Sim::with_files(&[("README.md", "# Notes\n"), ("notes/a.md", "# A note\n")]);
     store(&sim)

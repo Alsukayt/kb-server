@@ -958,6 +958,21 @@ pub struct Hit {
     pub commit: String,
 }
 
+impl Hit {
+    /// The hit as the tools answer it.
+    pub fn to_json(&self) -> Value {
+        json!({
+            "path": self.path,
+            "heading": self.heading,
+            "first_line": self.first_line,
+            "last_line": self.last_line,
+            "score": (f64::from(self.score) * 10_000.0).round() / 10_000.0,
+            "snippet": self.snippet,
+            "commit": self.commit,
+        })
+    }
+}
+
 /// The answer of a search.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Answer {
@@ -974,21 +989,7 @@ pub struct Answer {
 impl Answer {
     /// The JSON answer, without the rules.
     pub fn to_json(&self) -> Value {
-        let hits: Vec<Value> = self
-            .hits
-            .iter()
-            .map(|h| {
-                json!({
-                    "path": h.path,
-                    "heading": h.heading,
-                    "first_line": h.first_line,
-                    "last_line": h.last_line,
-                    "score": (f64::from(h.score) * 10_000.0).round() / 10_000.0,
-                    "snippet": h.snippet,
-                    "commit": h.commit,
-                })
-            })
-            .collect();
+        let hits: Vec<Value> = self.hits.iter().map(Hit::to_json).collect();
         json!({
             "hits": hits,
             "indexed_commit": self.indexed_commit,
