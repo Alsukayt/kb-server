@@ -1,4 +1,4 @@
-//! Tests for the ten checks. Every fixture is a small invented notes
+//! Tests for the eleven checks. Every fixture is a small invented notes
 //! folder built in a temporary folder. Fake secrets are put together from
 //! parts at test time, so no string in this file looks like a real token.
 
@@ -2082,4 +2082,143 @@ fn proposals_file_with_another_name_warns() {
             "9\twarn\tusers/ann/proposals/notes.md\t-\ta proposals file is not users/<login>/proposals/YYYY-MM.md"
         ]
     );
+}
+
+// ------------------------------------- v0.3 slice D: people and organisations
+
+fn entity(title: &str, aliases: &str) -> String {
+    format!(
+        "---\ntitle: {title}\nupdated: 2026-12-14\n---\n\n# {title}\n\nAliases: {aliases}\n\n## Now\n\nInvented.\n"
+    )
+}
+
+/// Two entity files that share an alias warn, once on each file, at the
+/// aliases line, naming the other file.
+#[test]
+fn entity_shared_alias_warns() {
+    let fx = Fx::new(&[
+        (
+            "people/lina-haddad.md",
+            &entity("Lina Haddad", "Lina, L. Haddad, لينا"),
+        ),
+        ("people/lina-park.md", &entity("Lina Park", "Lina, L. Park")),
+    ]);
+    assert_eq!(
+        fx.lines(11),
+        vec![
+            "11\twarn\tpeople/lina-haddad.md\t8\talias shared with people/lina-park.md",
+            "11\twarn\tpeople/lina-park.md\t8\talias shared with people/lina-haddad.md",
+        ]
+    );
+}
+
+/// Aliases are compared without case and without extra spaces, and across
+/// people/ and orgs/.
+#[test]
+fn entity_alias_differs_only_in_case_and_spaces_warns() {
+    let fx = Fx::new(&[
+        ("people/omar.md", &entity("Omar", "North  Star")),
+        ("orgs/north-star.md", &entity("North Star", "north star")),
+    ]);
+    assert_eq!(fx.lines(11).len(), 2, "{:?}", fx.lines(11));
+}
+
+/// Distinct aliases, an Arabic alias included, give nothing.
+#[test]
+fn entity_distinct_aliases_pass() {
+    let fx = Fx::new(&[
+        ("people/omar.md", &entity("Omar", "Omar Saleh, عمر")),
+        (
+            "orgs/north-star.md",
+            &entity("North Star", "NSC, نجم الشمال"),
+        ),
+    ]);
+    assert!(fx.lines(11).is_empty(), "{:?}", fx.lines(11));
+}
+
+/// A router line that points at an entity with no file warns, in every
+/// link form, and a line that points at an existing entity does not.
+#[test]
+fn entity_link_without_file_warns() {
+    let fx = Fx::new(&[
+        (
+            "README.md",
+            "- [Omar](people/omar.md)\n- [[people/sara]]\n- `orgs/acme.md`\n",
+        ),
+        ("people/omar.md", &entity("Omar", "Omar Saleh")),
+    ]);
+    assert_eq!(
+        fx.lines(11),
+        vec![
+            "11\twarn\tREADME.md\t2\tentity named in the router has no file",
+            "11\twarn\tREADME.md\t3\tentity named in the router has no file",
+        ]
+    );
+}
+
+/// Files outside people/<slug>.md and orgs/<slug>.md are not entities, and
+/// archive/ is skipped.
+#[test]
+fn entity_rules_skip_other_files() {
+    let fx = Fx::new(&[
+        ("people/README.md", &entity("People", "Same")),
+        ("people/team/omar.md", &entity("Omar", "Same")),
+        ("archive/people/omar.md", &entity("Omar", "Same")),
+        ("people/sara.md", &entity("Sara", "Same")),
+    ]);
+    assert!(fx.lines(11).is_empty(), "{:?}", fx.lines(11));
+}
+
+/// The aliases line may be a list item, a quote, or bold, with the colon
+/// inside or outside the emphasis. Each form is read.
+#[test]
+fn entity_alias_line_forms_are_read() {
+    for (i, form) in [
+        "**Aliases:** Same",
+        "**Aliases**: Same",
+        "__Aliases:__ Same",
+        "- Aliases: Same",
+        "* **Aliases:** Same",
+        "> Aliases: Same",
+        "> - *Aliases*: Same",
+        "  aliases : Same",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let body = format!("---\ntitle: T\nupdated: 2026-12-14\n---\n\n# T\n\n{form}\n");
+        let other = entity("Other", "Same");
+        let fx = Fx::new(&[("people/a.md", &body), ("people/b.md", &other)]);
+        assert_eq!(
+            fx.lines(11).len(),
+            2,
+            "form {i} {form:?}: {:?}",
+            fx.lines(11)
+        );
+    }
+}
+
+/// Every Aliases line counts, not only the first. The finding sits on the
+/// first Aliases line of the file.
+#[test]
+fn entity_second_aliases_line_is_read() {
+    let two = "---\ntitle: T\nupdated: 2026-12-14\n---\n\n# T\n\nAliases: One\n\n- Aliases: Same\n";
+    let other = entity("Other", "Same");
+    let fx = Fx::new(&[("people/a.md", two), ("people/b.md", &other)]);
+    assert_eq!(
+        fx.lines(11),
+        vec![
+            "11\twarn\tpeople/a.md\t8\talias shared with people/b.md",
+            "11\twarn\tpeople/b.md\t8\talias shared with people/a.md",
+        ]
+    );
+}
+
+/// An aliases line in the frontmatter is not an Aliases line.
+#[test]
+fn entity_frontmatter_aliases_is_not_read() {
+    let a = "---\ntitle: T\naliases: Same\nupdated: 2026-12-14\n---\n\n# T\n";
+    let b = entity("Other", "Same");
+    let fx = Fx::new(&[("people/a.md", a), ("people/b.md", &b)]);
+    assert!(fx.lines(11).is_empty(), "{:?}", fx.lines(11));
 }

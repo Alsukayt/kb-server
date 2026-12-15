@@ -1163,7 +1163,7 @@ plan, and the built Worker is well inside it.
 
 ## 14. The checks on the notes repository
 
-Ten checks look after the notes. They run in CI on every push, and you can
+Eleven checks look after the notes. They run in CI on every push, and you can
 run them by hand.
 
 | Check | Fails the push? | What it looks for |
@@ -1178,8 +1178,11 @@ run them by hand.
 | 8 | Warns | No text aimed at instructing the assistant inside notes |
 | 9 | Warns | Log files follow the layout under `logs/`, and names follow the conventions |
 | 10 | Yes for a router or `.kb/limits.toml`, warns for a note | Sizes of notes and routers, with the limits in `.kb/limits.toml` |
+| 11 | Warns | Two files under `people/` or `orgs/` share an alias, or a router names one that has no file |
 
 Details are in `checks/README.md`.
+
+Notes in `people/` and `orgs/` may hold phone numbers. Check 7 warns on them unless a `.sensitive` marker covers the folder. It does not look for email addresses.
 
 Turn them on in the notes repository: copy `checks/notes-ci.yml` from the
 template into the notes repository as

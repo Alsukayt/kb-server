@@ -1,6 +1,6 @@
 [package]
 name = "kb-checks"
-description = "The ten checks that run on a notes repository"
+description = "The eleven checks that run on a notes repository"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -64,6 +64,14 @@ break_check_decisions_date = ["guard-removal"]
 break_check_proposals_routing = ["guard-removal"]
 break_check_proposals_layout = ["guard-removal"]
 break_check_proposals_size = ["guard-removal"]
+# Version 0.3 slice D: check 11, people and organisations.
+break_check_entity_alias = ["guard-removal"]
+break_entity_alias_normalise = ["guard-removal"]
+break_check_entity_missing = ["guard-removal"]
+break_entity_layout = ["guard-removal"]
+break_entity_alias_forms = ["guard-removal"]
+break_entity_alias_multi = ["guard-removal"]
+break_entity_alias_frontmatter = ["guard-removal"]
 
 [dependencies]
 # Pattern matching for the secret, personal data and instruction checks.

@@ -1,4 +1,4 @@
-//! The ten checks that run on a notes repository.
+//! The eleven checks that run on a notes repository.
 //!
 //! The checks read a local folder that is a git clone of the notes. They
 //! write one line per finding (see [`report`]) and the run fails only when a
@@ -14,6 +14,7 @@ compile_error!(
 );
 
 mod content;
+mod entities;
 mod links;
 mod meta;
 mod names;
@@ -29,7 +30,7 @@ use std::path::Path;
 pub use notes::{SENSITIVE_MARKER, looks_encrypted};
 pub use report::{Finding, Level, Report};
 
-/// Runs the ten checks on the notes in `root` and returns the report.
+/// Runs the eleven checks on the notes in `root` and returns the report.
 pub fn run(root: &Path) -> io::Result<Report> {
     let notes = notes::Notes::load(root)?;
     let mut report = Report::default();
@@ -46,6 +47,7 @@ pub fn run(root: &Path) -> io::Result<Report> {
     let limits = sizes::read_limits(root, &mut report);
     sizes::check_sizes(root, &notes, &limits, &mut report);
     names::check_names(&notes, &limits, &mut report);
+    entities::check_entities(&notes, &mut report);
     report.sort();
     Ok(report)
 }
