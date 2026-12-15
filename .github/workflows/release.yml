@@ -40,6 +40,8 @@ jobs:
     steps:
       # actions/checkout v7.0.1, pinned to a full commit sha.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        # A checkout takes seconds. A stalled one ends here, not after an hour.
+        timeout-minutes: 5
         with:
           persist-credentials: false
       - name: Install the pinned toolchain
@@ -58,6 +60,8 @@ jobs:
       # actions/checkout v7.0.1, pinned to a full commit sha. The token is not
       # kept in the checkout.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        # A checkout takes seconds. A stalled one ends here, not after an hour.
+        timeout-minutes: 5
         with:
           persist-credentials: false
       # rustup reads rust-toolchain.toml and installs that exact toolchain,

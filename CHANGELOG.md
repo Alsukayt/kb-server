@@ -4,9 +4,11 @@ All notable changes are listed here, newest first. The versions follow
 semantic versioning. Before 1.0.0 a minor version may change the structure of
 a notes repository. A release that does so ships a migration and says so here.
 
-## Unreleased
+## 0.3.1 (16 December 2026)
 
-No migration, no new secret and no new setting.
+No migration, no new secret and no new setting. The release build of 0.3.0
+stalled before it started, so 0.3.0 has a tag and no download. This release
+holds everything in 0.3.0.
 
 ### Added
 

@@ -68,8 +68,8 @@ guide in Arabic is docs/SETUP.ar.md.
 
 ## Status
 
-Version 0.3.0 is the latest release. It adds search by meaning, proposals,
-history, pages for people and organisations, a search for notes that
+Version 0.3.1 is the latest release. Version 0.3 adds search by meaning,
+proposals, history, pages for people and organisations, a search for notes that
 disagree, a short block of rules on every answer but the router, and a
 closing step in the skill. See CHANGELOG.md. Search has not yet run against
 the real Cloudflare services. Updating from 0.2 is in docs/SETUP.md,
