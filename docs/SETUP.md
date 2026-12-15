@@ -173,31 +173,38 @@ The notes live in their own private repository. It is not the template.
    The folder name is one lowercase word made of a to z, 0 to 9, hyphen or
    underscore. It can be your login in lowercase. Use the same name below.
    The folder is not tracked by git yet, so rename it with the shell, not
-   with `git mv`. The text `sample-user` is also inside two files:
-   `users/<your-folder>/README.md` (five paths) and `.kb/identities.toml`
-   (the `folder` line, which the identity map below sets again). No other
-   file holds it.
+   with `git mv`. The text `sample-user` is also inside three files:
+   `users/<your-folder>/README.md` (five paths),
+   `users/<your-folder>/proposals/2026-12.md` (three targets of the example
+   proposals) and `.kb/identities.toml` (the `folder` line, which the
+   identity map below sets again). No other file holds it.
 
    PowerShell:
 
    ```
    Rename-Item <notes-folder>\users\sample-user <your-folder>
-   $f = "<notes-folder>\users\<your-folder>\README.md"
-   [IO.File]::WriteAllText($f, [IO.File]::ReadAllText($f).Replace("sample-user", "<your-folder>").Replace("`r`n", "`n"), (New-Object Text.UTF8Encoding $false))
+   foreach ($n in "README.md", "proposals\2026-12.md") {
+     $f = "<notes-folder>\users\<your-folder>\$n"
+     [IO.File]::WriteAllText($f, [IO.File]::ReadAllText($f).Replace("sample-user", "<your-folder>").Replace("`r`n", "`n"), (New-Object Text.UTF8Encoding $false))
+   }
    ```
 
    macOS or Linux:
 
    ```
    mv <notes-folder>/users/sample-user <notes-folder>/users/<your-folder>
-   perl -pi -e 's/sample-user/<your-folder>/g' <notes-folder>/users/<your-folder>/README.md
+   perl -pi -e 's/sample-user/<your-folder>/g' <notes-folder>/users/<your-folder>/README.md <notes-folder>/users/<your-folder>/proposals/2026-12.md
    ```
 
 5. Open `users/<your-folder>/profile.md` and the other personal files and
    replace the invented text with your own, or empty them. Every example note
    is invented.
-6. Delete the invented projects and glossary if you do not want them, and
-   remove their lines from the routers (`README.md`, `projects/README.md`).
+6. Delete the invented projects, glossary, `people/` and `orgs/` if you do
+   not want them, and remove their lines from the routers (`README.md`,
+   `projects/README.md`). The file `users/<your-folder>/proposals/2026-12.md`
+   shows what proposals look like (version 0.3). Delete it too, or keep it
+   until you have read it. A proposals file is not a note and no router
+   names it.
 7. Set the `updated:` date of every note to today. The examples carry the
    date they were written. Without this, check 3 (step 14) warns once for
    each note, "updated is older than the last commit", after your first
@@ -496,7 +503,7 @@ rm -rf "$out"
 ```
 
 Check: the output shows a line `Total Upload:` with a size (about 2.2 MiB, about
-670 KiB gzipped), a list of bindings that starts with `env.LOGIN_STORE
+670 KiB gzipped), a list of bindings that includes `env.LOGIN_STORE
 (LoginStore) Durable Object`, and ends with `--dry-run: exiting now.` Wrangler
 may also say a newer version exists. Ignore that.
 
@@ -528,7 +535,8 @@ COMMIT_AUTHOR_EMAIL = "<id>+<your-github-login>@users.noreply.github.com"
 NOTES_BRANCH = "main"
 ```
 
-Leave `DYNAMIC_REGISTRATION` empty. Leave `[observability]` as it is
+Leave `DYNAMIC_REGISTRATION` empty. Leave `KB_SEARCH_REBUILD` empty (see
+the search index below). Leave `[observability]` as it is
 (`enabled = false`, see step 13). Keep this edited `wrangler.toml`: step 17
 never overwrites it.
 
@@ -623,9 +631,29 @@ and the kind of each section, never its text and never its heading.
 The index fills itself. The hourly trigger that sweeps the login store also
 compares the index with the branch head and embeds what changed, at most 30
 storage requests per run on the free plan. A large base takes a few hours
-the first time. Every write through the server re-embeds the sections it
-changed right after its commit. Until the next hourly run, `kb_search`
-says the index is behind the head.
+the first time. Before the first run has saved its state, `kb_search`
+answers that the index is not built yet. While the first pass is running it
+answers from what is embedded so far, with `behind_head` true and no
+`indexed_commit`, so a result may be missing. Every write through the server re-embeds the
+sections it changed right after its commit. Until the next hourly run,
+`kb_search` says the index is behind the head.
+
+The free plan has one limit that matters. The sync lists the notes one
+folder per request, so a notes repository with 30 or more folders (the root
+counts, `archive/` and folders that start with a dot do not) cannot be
+walked in one run. The sync refuses it every hour, logs one line
+`CRON /search-sync` with status 500, and `kb_search` keeps saying that the
+index is not built yet. Keep the folders
+fewer, or move the account to the Workers Paid plan and set
+`KB_FIND_PLAN = "paid"` (see above), which allows 2,000 requests a run.
+Without a built index, `kb_search` refuses and `kb_related` compares shared
+words.
+
+To check that it works, connected as in step 10, ask the assistant to call
+`kb_search` with a short question. A finished index gives an
+`indexed_commit` and a list of sections. It shows `behind_head` as true until the index
+catches up with the latest commit. "Search by meaning is not configured"
+means the two bindings are missing from the deployed `wrangler.toml`.
 
 To rebuild the index from git, set `KB_SEARCH_REBUILD` to `head` or to a
 full commit id with your next deploy. Each new value runs once, on the next
@@ -813,12 +841,31 @@ preferences?". The assistant should call `kb_router` first, and answer from
 the notes. If it does not call `kb_router` first, tell it to start with
 `kb_router`.
 
+The server has fourteen tools. A read grant sees eight: `kb_status`,
+`kb_router`, `kb_read`, `kb_outline`, `kb_find`, `kb_search`, `kb_related`
+and `kb_history`. A write grant sees those and six more: `kb_append`,
+`kb_edit`, `kb_replace_section`, `kb_write`, `kb_move` and `kb_propose`.
+Only `kb_router` returns your rules whole. Every other tool returns the
+short block of absolute rules: the section `## Absolute rules` of your
+`preferences.md`, up to 1000 bytes. Put the rule that is broken most often
+on the last line of that section. If you have no such section, the first 300
+bytes of the first section stand in, so add the section.
+
+`kb_propose` saves a fact for you to accept. It writes to
+`users/<your-folder>/proposals/YYYY-MM.md` and never to a note. It is not a
+read of your notes: the file is made by the first proposal. You accept or
+reject proposals at the monthly tidy (docs/TIDYING.md).
+
 The folder `<template-folder>/skill/kb-notes` holds a skill for the
 assistant. It teaches the order that keeps answers small: the root router,
 then one area, then the outline of a file and one section of it; exact text
-with `kb_find`; the section Now replaced and not appended to; history added
-to the month log; a refusal for size answered by splitting the note. It also
-carries the monthly tidy (docs/TIDYING.md). A skill is a folder with a
+with `kb_find`; meaning with `kb_search`; the section Now replaced and not
+appended to; history added to the month log; `kb_propose` for what you did
+not ask to record; a closing step before the assistant says that work is
+done; a refusal for size answered by splitting the note. It also carries the
+monthly tidy (docs/TIDYING.md). The example `preferences.md` in
+`example-notes` repeats the closing step in plain words, for you to keep or
+change. A skill is a folder with a
 `SKILL.md` file. How to add one depends on your assistant, and this guide has
 not checked the steps for any of them. Read your assistant's own page.
 
@@ -1106,14 +1153,17 @@ connect, and do not share its output.
 ### The hourly sweep
 
 Once an hour, at minute 17 UTC, a cron trigger deletes expired sign ins,
-codes, tokens and failure records from the login store. Nothing else does.
+codes, tokens and failure records from the login store. The same run then
+brings the search index up to date (step 8, The search index), or does
+nothing when the search bindings are not set. Nothing else runs on a schedule.
 
 The free plan allows 5 cron triggers per account
 (https://developers.cloudflare.com/workers/platform/limits/, read 3 December
 2026). If the account has none left, the deploy fails on the trigger. Then
 either delete a cron trigger of another Worker, or move to a paid plan. As a
 last resort, remove the `[triggers]` block from `wrangler.toml` and deploy:
-the server works, but expired records stay in the login store until you
+the server works, but expired records stay in the login store, and the search
+index changes only by the writes that go through the server, until you
 restore the trigger. Cloudflare's cron page says cron runs on UTC and does
 not state what happens at the limit
 (https://developers.cloudflare.com/workers/configuration/cron-triggers/, read
@@ -1152,7 +1202,7 @@ The free plan allows 50 outbound requests per invocation (limits page above).
 The server keeps each tool call under two thirds of that, 33. Measured cold,
 with GitHub simulated: `kb_status` 2, `kb_router` 13, `kb_read` 12,
 `kb_outline` 12, `kb_append` 23, `kb_edit` 23, `kb_replace_section` 23,
-`kb_write` 22, `kb_move` 23, `kb_find` 13 on a
+`kb_write` 22, `kb_move` 23, `kb_propose` 23, `kb_history` 10, `kb_find` 13 on a
 small area (22 on an own area of a few folders; on the paid plan 11 to 12,
 the archive being 2 of them). With the search bindings two tools may pass
 33 but not 50. Measured on the simulated GitHub with the dearest bases their
@@ -1186,6 +1236,10 @@ run them by hand.
 | 11 | Warns | Two files under `people/` or `orgs/` share an alias, or a router names one that has no file |
 
 Details are in `checks/README.md`.
+
+A proposals file (`users/<your-folder>/proposals/YYYY-MM.md`) is not a note.
+Check 2 does not ask a router to name it, and check 9 warns when its name
+is wrong or when it grows above the log warn limit.
 
 Notes in `people/` and `orgs/` may hold phone numbers. Check 7 warns on them unless a `.sensitive` marker covers the folder. It does not look for email addresses.
 
@@ -1264,6 +1318,13 @@ The server's answers are fixed texts. They never echo what you sent.
 | this path cannot be changed through the server: rules/ and other people's folders under users/ are changed in git | Writes refuse `rules/` and other people's folders | Edit those in git |
 | the organization rules cannot be read, so writes are refused | `rules/org.md` is a link or could not be read | Fix the file. Reads still work |
 | the passage was found 0 times (or more than once) | `kb_edit` needs exactly one match | Use a longer passage |
+| search by meaning is not configured on this server; ... | The deployed `wrangler.toml` has no `AI` and `VECTORIZE` bindings | Step 8, The search index. Or use `kb_find`, which needs nothing |
+| the search index is not built yet; the scheduled sync builds it; ... | The first hourly run has not saved its state, or the sync refuses the tree (30 or more folders on the free plan) | Wait for the next run at minute 17. Check the folder count (step 8, The search index) |
+| search by meaning is unavailable: the free allowance of the embedding service or the vector index is used up or rate limited for now; ... | A free allowance of Workers AI or Vectorize ran out, or a rate limit was hit | Wait (Workers AI renews at 00:00 UTC), or use `kb_find` and `kb_outline`. Writes still land |
+| the target must be a note path you may write, outside archive/, logs/ and proposals folders | `kb_propose` was given a target that a write tool would refuse | Name a note in your own folder, `projects/` or the root |
+| stated must be a day as YYYY-MM-DD, not after today, and the server must know today | `kb_propose` got a bad or future day | Give the day the person said it, in the form YYYY-MM-DD |
+| files under users/<login>/proposals/ are written only by kb_propose; kb_edit may change one status line | A write tool other than `kb_propose` touched a proposals file | Use `kb_propose` to add one. To mark one, `kb_edit` changes only its status line |
+| the range holds 200 commits or more, more than one answer can read; ... | The path and dates cover too many commits | Use a later `since`, an earlier `until`, or a deeper path |
 | the destination exists / is a folder | `kb_move` or `kb_write` onto something that exists | Choose another path |
 | The server is not configured: the setting KB_MASTER_KEY is missing while KB_ENCRYPTED_FOLDERS lists folders | A folder is listed but the master key is not set | Set `KB_MASTER_KEY` (step 12) |
 | The server is not configured: the setting KB_MASTER_KEY is not a master key: kbmk1_ followed by 43 base64url characters | The key was cut or has extra text | Set it again from the password manager |
@@ -1331,6 +1392,44 @@ place, set `.kb/schema.toml` there to `version = 1` and remove
 Existing notes need no change. Notes written before 0.2 may have no section
 `## Now`. Add one to each large note at the first monthly tidy
 (docs/TIDYING.md).
+
+### From version 0.2 to 0.3
+
+No new secret and no new required setting. A server at 0.3 works on a notes
+base at schema version 2, so there is no migration. What changed:
+
+- New tools: `kb_search`, `kb_related`, `kb_history` and `kb_propose`.
+- Only `kb_router` returns your rules whole. Every other tool returns the
+  short block of absolute rules, from the section `## Absolute rules` of
+  `users/<your-folder>/preferences.md`, up to 1000 bytes. The success key
+  `rules` is gone from those tools. Check that your `preferences.md` has
+  that section, and put the rule broken most often on its last line.
+- Search by meaning needs two bindings, which your edited `wrangler.toml`
+  does not have. Without them the server works as 0.2 and `kb_search` says
+  that search is not configured. To turn search on: copy the block between
+  `# BEGIN search bindings` and `# END search bindings` from the new
+  `wrangler.toml` into yours, and `KB_SEARCH_REBUILD = ""` into `[vars]`.
+  Log in, create the index once, then deploy:
+
+  ```
+  npx.cmd wrangler vectorize create kb-search --dimensions=1024 --metric=cosine
+  ```
+
+  The deploy fails while the index does not exist. The index then fills
+  itself within a few hourly runs (step 8, The search index).
+- Proposals live in `users/<your-folder>/proposals/`. People and
+  organisations are optional folders, `people/` and `orgs/`.
+- Check 11 is new, and check 2 and check 9 treat proposals files in a new way.
+  In your notes repository, set `TEMPLATE_REVISION` in
+  `.github/workflows/notes-checks.yml` to the full commit sha of the new
+  release (step 14). With the old checks, a proposals file warns in check 2.
+- The skill in `skill/kb-notes` changed, and so did the example
+  `preferences.md`, which now has a section `## Closing a piece of work`.
+  Copy that section into your own `preferences.md` if you want it, and load
+  the new skill.
+
+Update the Worker as in the next part, and copy the search block by hand as
+step 4 there says.
 
 ### The Worker
 
