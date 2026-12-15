@@ -12,3 +12,4 @@ node_modules/
 src/adapters/platform/cloudflare/worker/build/
 src/adapters/platform/cloudflare/worker/dist/
 src/adapters/platform/cloudflare/worker/wrangler.local-test.toml
+report.txt
