@@ -6,6 +6,14 @@ a notes repository. A release that does so ships a migration and says so here.
 
 ## Unreleased
 
+Version 0.3. A server at 0.3 works on a base at schema version 2, so there is
+no migration and no new secret. Nothing in your `wrangler.toml` has to change
+for the server to run: without the two search bindings it works as 0.2, and
+`kb_search` says that search is not configured. To get search, copy the
+search block of the new `wrangler.toml` into yours and create the index
+first (docs/SETUP.md, step 17). Calls to Workers AI and Vectorize have not
+yet run against the real services; the tests use fakes.
+
 ### Added
 
 - `kb_search(query, include_logs, include_proposals)`: search by meaning
@@ -28,6 +36,40 @@ a notes repository. A release that does so ships a migration and says so here.
   sensitive or another person's private notes, and never embeds a note
   from a marked folder. `complete`, `stopped` and `section_cut` say what
   an answer may miss. No new binding and no new setting.
+- `kb_propose(fact, source, stated, target, reason)`: a write tool that
+  appends one proposed fact to the caller's own file
+  `users/<login>/proposals/YYYY-MM.md` and returns its id. A proposal holds
+  the fact, its source, the day it was stated, the day it was proposed, the
+  note it should go into, the client and the status `proposed`. Proposals
+  are not notes: `kb_router` never routes them, `kb_find` skips them unless
+  the area is a proposals folder, `kb_search` unless `include_proposals` is
+  set, and another person's proposals are private like `personal/`. Only
+  the owner accepts one: the assistant writes the fact into the target
+  with the normal tools, then marks the entry with `kb_edit`, changing
+  `status: proposed` to `status: accepted <commit>` or `status: rejected`.
+  `kb_edit` in a proposals file changes that one line and nothing else, so
+  an entry is never deleted. The other write tools refuse proposals files.
+  The server needs its clock for the month, so the Worker sets it.
+  kb-checks: check 2 does not ask a router to name a proposals file, check 9
+  warns on a wrong layout or a size above the log warn limit, and check 10
+  skips them. The monthly tidy lists the open proposals
+  (docs/TIDYING.md).
+- `kb_history(path, since, until)`: the commits that changed one file or
+  folder between two dates, newest first, at most 50, each with its id, its
+  date, and the reason and the client of its commit message. Read grants
+  have it. It never returns note text or a diff. A range with 200 commits or
+  more is refused. Another person's personal folder is answered as a path
+  with no history. Commits to logs and proposals are left out unless the
+  path is inside them. It answers "what changed in project X this week".
+- Closing a piece of work, in `skill/kb-notes` and in the example
+  `preferences.md`: before an assistant says that work is done, it records
+  what was decided and done, with the reason and the date, in the file each
+  belongs to, updates `open-threads.md` of every project it touched, and
+  writes these now (with a read grant only, it lists them for the person).
+  Nothing in the server enforces it, because a server cannot see when a
+  chat ends.
+- The skill now teaches all fourteen tools, including `kb_search`,
+  `kb_propose` and `kb_history`, and the use of proposals.
 - The monthly tidy has a step that looks for notes that disagree, in
   `skill/kb-notes` and docs/TIDYING.md. It lists the pairs and fixes
   nothing by itself.
@@ -36,6 +78,11 @@ a notes repository. A release that does so ships a migration and says so here.
   to where the entity appears. kb-checks check 11 warns when two entity
   files share an alias, compared without case, and when a router names an
   entity that has no file. No migration: the folders are optional.
+- The setup guides: docs/SETUP.md step 8 and docs/SETUP.ar.md create the
+  search index and say what happens without it; step 17 has a part for
+  updating from 0.2 to 0.3. The ARCHITECTURE document has sections on
+  search by meaning and on proposals, and a row in the tool table for each
+  new tool.
 
 ### Changed
 

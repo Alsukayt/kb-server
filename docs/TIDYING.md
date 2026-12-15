@@ -99,9 +99,32 @@ words. Once a month, after the writes above:
 Without the search index the pairs come from shared words, and the answer
 says so. Notes in folders marked sensitive are never compared.
 
+## Proposals that wait
+
+During the month the assistant calls kb_propose for anything worth keeping
+that you did not ask it to record. Each proposal sits in
+`users/<your-folder>/proposals/YYYY-MM.md` with the status `proposed`. No
+router names it and no search reads it unless asked. At the tidy:
+
+1. The assistant finds the open ones: kb_find with the text
+   `status: proposed` in the area `users/<your-folder>/proposals`, then
+   kb_read of each month file.
+2. It shows you each one: id, fact, source, the day it was stated and the
+   target note.
+3. You decide each one. The assistant never accepts on its own word.
+4. Accepted: the assistant writes the fact into the target with the normal
+   write tools, with a reason that names the proposal id, and keeps the
+   commit that write returns. Then kb_edit on the proposals file marks it:
+   the passage is the id line with the line `  status: proposed` under it,
+   and the replacement has `  status: accepted <full commit id>`.
+5. Rejected: the same kb_edit with `  status: rejected`.
+6. Undecided ones stay as they are. An entry is never deleted: kb_edit
+   changes that one status line and no other, and only from `proposed`.
+
 ## What the pass never does
 
-- It never deletes. Old text goes to a log or to archive/.
+- It never deletes. Old text goes to a log or to archive/. A proposal that
+  is rejected is marked, not removed.
 - It never edits `rules/` or another person's folder. The tools refuse
   both.
 - It never changes meaning to make a note shorter. When in doubt, keep the

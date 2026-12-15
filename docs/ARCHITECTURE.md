@@ -15,7 +15,7 @@ Version 1 is built for one person. Every interface is designed so it can carry a
 Design principles:
 
 - **Git is the source of truth.** The server is a cache that can be rebuilt. If it is abandoned, the notes and their full history survive.
-- **Structure before search.** A hand written index file sends each question to a path. Version 1 has no embeddings and no ranking.
+- **Structure before search.** A hand written index file sends each question to a path. Versions 1 and 0.2 have no embeddings and no ranking. Version 0.3 adds search by meaning as one more tool, for a question that no router line covers. It never replaces the router.
 - **Rules travel with every answer.** kb_router returns the owner's standing rules whole, and every other answer but kb_status's carries the short absolute rules, rather than leaving them in a file the assistant may skip.
 - **Every write is guarded.** A write that could land in the wrong place fails and says why.
 - **Measure before building.** Each part was kept only after a test whose failure would have changed what got built.
@@ -31,7 +31,7 @@ Assistant (any client with remote MCP support)
 Server
     Login check            <---->  GitHub login (confirms who signs in)
     Router and standing rules
-    Ten tools, write guards
+    Fourteen tools, write guards
     Storage adapter
     |
     |  reads, commits
@@ -79,6 +79,7 @@ users/<login>/          one folder per person, even when there is only one
     about-me.md         who the person is, beyond the profile
     stack.md            the person's tools, machines, versions
     personal/           private notes
+    proposals/YYYY-MM.md  facts the assistant proposed, waiting for the owner (not notes)
 people/<slug>.md        one person outside the base: Now, aliases, where they appear (optional)
 orgs/<slug>.md          one organisation, the same shape (optional)
 logs/<name>/YYYY-MM.md  run logs of agents and the like, one file for each month
@@ -96,6 +97,8 @@ Conventions:
 - **Headings name topics.** A heading that names a session or a date ("Session of 3 December") is a warning of check 9. A log is ordered by date on purpose, so logs, archive/, skills/ and a project's log/ folder are not checked for this.
 - **Run logs apart from notes.** `logs/<name>/YYYY-MM.md` (name: lowercase letters, month 01 to 12) holds the output of agents and similar writers. It is in no router and kb_router never reads it. kb_read opens it. Only kb_append changes it: it adds under the heading `## Entries`, and creates a missing month file with the title `# <name> log` and that heading. kb_edit, kb_replace_section, kb_write and kb_move refuse every path under logs/, as source and as destination. Logs have their own limits (see Size limits): check 9 warns above `log_warn_bytes` (64 KiB by default) and kb_append refuses a result above `log_max_bytes` (128 KiB by default). kb_find skips logs/ unless the area is logs/ or a folder inside it.
 - **People and organisations.** One file for each person or organisation the notes mention, `people/<slug>.md` or `orgs/<slug>.md`. It holds a `## Now` section, one line `Aliases: a, b, c` with the other spellings in Arabic and English, and links to the notes where the entity appears. The folders are optional and need no migration. Check 11 warns when two entity files share an alias, compared without case, and when a router names an entity that has no file. A person who signs in keeps their own folder under users/; a people/ file is about someone, not for them.
+- **Proposals, not notes.** An assistant that hears something worth keeping, which the owner did not ask to record, calls kb_propose instead of writing a note. The fact goes into `users/<login>/proposals/YYYY-MM.md` of the caller, with a status. See Proposals below.
+- **Closing a piece of work.** The skill teaches a last step before an assistant says that work is done: record what was decided and done in the file each belongs to, with the reason and the date the person said it, update `open-threads.md` of every project it touched, and write these now through the write tools (with a read grant only, list them for the person). The server does not enforce it, because it cannot see when a chat ends. The rule is in the skill and in the example preferences.md, not in the text the server adds to answers, because that text is the owner's rules, not the template's.
 - **Archive quarantine.** Raw documents go into archive/ and the router says never to open them unless the user names them. The write tools refuse archive/, except for renames.
 - **Plain path names.** Lowercase ASCII with hyphens between words. Names in other scripts go inside notes, never in a path.
 - **Two dates, kept apart.** A note records the date a fact was stated. It records the date it happened only if someone gave that date.
@@ -112,9 +115,9 @@ Conventions:
 
 ## Retrieval
 
-The assistant reads the router, matches what the user typed against its trigger phrases, and reads the file the matching line names, by path. There is no index, no ranking and no embedding model anywhere in the loop.
+The assistant reads the router, matches what the user typed against its trigger phrases, and reads the file the matching line names, by path. The router path has no index, no ranking and no embedding model in the loop. Search by meaning (kb_search, below) is a separate tool that the assistant calls only when the router does not name a file.
 
-Why no search index: on the reference build, the router found the right file in every measured run, six of six at 11 notes and twelve of twelve at 30 notes. The storage provider's code search returned nothing for the private repository throughout, and it never changed an answer. A search stack was planned, then cut, because nothing measured justified it.
+Why no search index: on the reference build, the router found the right file in every measured run, six of six at 11 notes and twelve of twelve at 30 notes. The storage provider's code search returned nothing for the private repository throughout, and it never changed an answer. A search stack was planned, then cut, because nothing measured justified it. Version 0.3 adds one for bases that grew, as an extra tool over a derived index. The router stays the first step.
 
 The matching happens in the model. The server only returns the router and the file; it has no matcher of its own.
 
@@ -146,6 +149,32 @@ How it reads the area depends on the Cloudflare plan, set with `KB_FIND_PLAN`:
 
 The budget guard counts bytes and requests, not time: on Workers the clock does not move while code runs. Each limit is checked before the work it bounds or while it runs, so the server refuses before the platform would end the request. The limits are invented and not yet measured on a deployed Worker.
 
+### Search by meaning: kb_search
+
+Version 0.3 adds a second search tool. kb_find matches exact words. kb_search matches meaning, so a question in Arabic finds an English note and the reverse. It is for a question that no router line covers and whose words the assistant cannot guess. The router stays the first step.
+
+How it works:
+
+- The unit is one section: a heading line down to the next heading of the same or a higher level, as kb_read cuts a section. Lines before the first heading are one more section. At most 8 KiB of a section are embedded.
+- Workers AI makes the embedding with the model `@cf/baai/bge-m3` (1024 dimensions). A Vectorize index named `kb-search`, cosine, keeps the vectors. Both are bindings of the Worker, named `AI` and `VECTORIZE`.
+- The index is derived data. Git stays the source of truth. Setting `KB_SEARCH_REBUILD` to `head` or to a full commit id makes the whole index again from git at that commit, on the next hourly run.
+- Every write through the server re-embeds the sections it changed, after its commit lands. A failed re-embed never fails the write. An hourly trigger (minute 17, the same trigger as the login sweep) compares the indexed commit with the branch head and embeds what changed outside the server, a few notes at a time, so a large base takes several runs. The indexed commit moves only when a whole pass has finished, so after a write kb_search says `behind_head` until the next run, although the written sections are already new.
+- The sync walks the tree one folder per request. On the free plan one run makes at most 30 storage requests, so a tree of 30 or more folders cannot be walked and is refused. `KB_FIND_PLAN = "paid"` raises the budget.
+
+What an answer holds: up to 10 sections, nearest first, each with its path, heading, first and last line, score and a short snippet (200 bytes), read from git at the head; the short absolute rules; `indexed_commit`; `behind_head`; `complete`, and `stopped` when it is false. A query is one line of at most 500 bytes. One answer reads at most 30 folders and notes. The index returns 50 nearest vectors before the filters, so many hits in logs or in other people's folders can crowd out notes; `complete` says so.
+
+What it never does:
+
+- Embed anything under a folder marked sensitive (every encrypted folder is one) or a file that is still sealed. The scheduled sync reads through the plain store, never the encrypting one, and a folder marked after it was indexed loses its vectors at the next update.
+- Put note text in vector metadata. The metadata is the path, the first and last line, the commit and the kind, and nothing else. The heading is note text, so it is not stored.
+- Return another person's `users/<login>/personal/` or proposals, dot folders or `archive/`. Run logs and the caller's own proposals only when asked (`include_logs`, `include_proposals`).
+
+The text of each section leaves the notes repository only to Workers AI, inside the owner's Cloudflare account.
+
+Allowances, read on 14 December 2026 on Cloudflare's pages. Workers AI gives 10,000 Neurons a day on both plans, and `bge-m3` costs 1,075 Neurons per million input tokens; past the allowance the service fails with an error until 00:00 UTC. Vectorize on the free plan allows 30 million queried and 5 million stored dimensions a month, about 4,800 sections at 1024 dimensions; its page does not say what happens past that. Any error of the service that names a limit, a quota, an allowance or a rate limit counts as used up. Then kb_search refuses and points to kb_find and kb_outline, and kb_related falls back to words. Writes still land. Not configured, not built yet and used up are three different answers, and each says so.
+
+Not measured: the calls to Workers AI and Vectorize have not run against the real services. The tests use a fake embedder that hashes words and an in memory index, so the ranking by meaning, and the quality of `bge-m3` on Arabic and English pairs, are not measured.
+
 ### Notes that may disagree: kb_related
 
 The checks find broken structure. They cannot see two notes that say opposite things in different words. kb_related helps a reader look for them: given a note and one whole heading line, it returns up to 5 sections of other notes that are nearest to that section, each with its path, heading, line range, score, a short snippet and the commit. The server runs no language model and judges nothing. The answer says that these are candidates only, and the assistant reads both sections before it says that they disagree. The monthly tidy uses it (docs/TIDYING.md).
@@ -174,6 +203,30 @@ What it leaves out: another person's `users/<login>/personal/` is answered like 
 
 What it accepts, as metadata only. A commit made by hand that touched another person's personal folder as well as the path asked for still shows its id and date in a listing that is not wide, because the server cannot see which files a commit touched without reading it. The refusal at 200 commits counts the commits that are hidden from the caller, so a wide query can show that another folder holds 200 commits or more in that range. Neither shows a note, a path or a reason. The first cause is that git lists a commit by any file it touched, and the second is that the count is made before the commits are filtered.
 
+### Proposals: kb_propose
+
+The memory is the record of what is true and accepted. An assistant that hears something worth keeping, which the owner did not ask to record, must not write it into a note. It calls kb_propose. The tool appends one entry to the caller's own file for the current month, `users/<login>/proposals/YYYY-MM.md`, and makes the file when it is missing. The caller never names the file: the folder comes from the login and the month from the server's clock. An entry is:
+
+```
+- id: p-0123456789ab
+  status: proposed
+  stated: 2026-12-13
+  proposed: 2026-12-14
+  target: projects/alpha/decisions.md
+  client: <client>
+  source: <one line>
+  fact:
+    <the fact, each line indented by four spaces>
+```
+
+`stated` is the day the person said it, not after today. `target` is the note the fact should go into; it may not exist yet, and it must be a note the caller may write, outside archive/, logs/ and proposals folders. `source` is one line of 1 to 300 bytes. The fact holds no heading line, no line that is only Now and no control character but a line feed.
+
+Proposals are not notes. kb_router never routes them. kb_find skips them unless the area is a proposals folder, and kb_search unless `include_proposals` is set. Another person's proposals are as private as their personal folder: kb_read, kb_outline and kb_find answer as if the file did not exist, and kb_history as a path with no history. Check 2 does not ask a router to name them. They hold to the log size limits.
+
+Only the owner accepts. The tidying procedure (docs/TIDYING.md) lists them. To accept one, the assistant writes the fact into the target note with the normal write tools, then marks the entry with kb_edit: `  status: proposed` becomes `  status: accepted <full commit id>`. To reject one, it becomes `  status: rejected`. kb_edit in a proposals file changes exactly that one line and nothing else, and only from proposed, so an entry is never deleted, reworded or taken back. kb_append, kb_replace_section, kb_write and kb_move refuse proposals files.
+
+Known limit, kept for version 2: any write grant can mark an entry accepted, because kb_edit on the caller's own folder needs only a write grant. The owner's approval is a procedure in the skill, not a permission. Real approval by a person arrives with agent identities.
+
 ## Tools and write guards
 
 Fourteen tools. Eight read (kb_status, kb_router, kb_read, kb_find, kb_search, kb_related, kb_outline, kb_history) and six write (kb_append, kb_edit, kb_replace_section, kb_write, kb_move, kb_propose). All six writes go through one commit function, so there is exactly one write path to test. A read grant is never shown the write tools.
@@ -187,11 +240,13 @@ Fourteen tools. Eight read (kb_status, kb_router, kb_read, kb_find, kb_search, k
 | kb_find | Searches one area for an exact text at one commit: path, heading, line and snippet per hit, capped, and says when it stopped at a cap. See Retrieval. | Another person's personal folder, answered like a missing area. Dot folders, archive/ unless named, folders marked sensitive. An area too large for the plan. |
 | kb_search | Searches the base by meaning (version 0.3): up to 10 sections with path, heading, line range, score and snippet, the rules, the commit the index was built at and whether it is behind the head. Logs and proposals only when asked. The index is derived data, rebuilt from git at any commit; writes re-embed after their commit, an hourly sync catches the rest. One answer reads at most 30 folders and notes, dropped hits included; `complete` is false, and `stopped` says why, when that or the 50 nearest sections ran out first. | Embedding a folder marked sensitive or a sealed file. Note text in vector metadata. Another person's personal folder, archive/, dot folders. A used up or rate limited allowance: it refuses and names kb_find and kb_outline. |
 | kb_related | Returns up to 5 sections of other notes nearest to one section, as candidates for a disagreement, by meaning or, without the index, by shared words, and says which. See Retrieval. | A note the caller may not read, answered like a missing file. A note in a folder marked sensitive, encrypted, in archive/ or in more than 10 folders. A heading that is missing (it lists them) or appears twice. A base too large to compare by words on the plan. |
-| kb_append | Adds text at the end of a named section. | A heading that does not exist (it lists the ones that do). A heading that appears twice. Only ATX headings are read. The section Now (it points to kb_replace_section). archive/. A result above the size limit, unless the file gets smaller. In logs/, a path outside logs/<name>/YYYY-MM.md, a text that holds a heading, and any heading but `## Entries`. |
-| kb_edit | Replaces one exact passage. | A passage found zero times or more than once. A stale expect_sha. A file with Windows line endings, rather than rewriting every line. A result above the size limit, unless the file gets smaller. archive/. Anything under logs/. |
-| kb_replace_section | Replaces the body of one section by its heading and keeps the heading line. Made for Now. | A heading that is missing (it lists them) or appears twice. A stale expect_sha. Windows line endings. A text that holds a heading of the same or a higher level, or leaves a code fence open. A result under half the old length of the file, unless allow_shrink is set. A result above the size limit, unless the file gets smaller. archive/. Anything under logs/. |
-| kb_write | Creates or replaces a whole file. | Replacing an existing file without its sha. A replacement under half the old length, unless allow_shrink is set. A result above the size limit, unless the file gets smaller. archive/. Anything under logs/. |
-| kb_move | Renames a file in one commit. | A destination that exists. A source that reads back empty. A router destination above its router limit. Anything under logs/, as source or destination. |
+| kb_history | Lists the commits that changed one file or folder from a date, newest first, at most 50: the commit id, its date, and the reason and the client of its message. `since` is required, `until` optional, each `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM:SSZ` in UTC. Answers "what changed in project X this week". See Who changed what. | Note text or a diff, never returned. Another person's personal folder, answered as a path with no history. A path outside the base, a date that is not a real day. A range with 200 commits or more. Commits to logs or proposals, unless the path is inside them. |
+| kb_append | Adds text at the end of a named section. | A heading that does not exist (it lists the ones that do). A heading that appears twice. Only ATX headings are read. The section Now (it points to kb_replace_section). archive/. A proposals file. A result above the size limit, unless the file gets smaller. In logs/, a path outside logs/<name>/YYYY-MM.md, a text that holds a heading, and any heading but `## Entries`. |
+| kb_edit | Replaces one exact passage. In a proposals file it only marks an entry. | A passage found zero times or more than once. In a proposals file, any change but one line `  status: proposed` to `  status: accepted <full commit id>` or `  status: rejected`. A stale expect_sha. A file with Windows line endings, rather than rewriting every line. A result above the size limit, unless the file gets smaller. archive/. Anything under logs/. |
+| kb_replace_section | Replaces the body of one section by its heading and keeps the heading line. Made for Now. | A heading that is missing (it lists them) or appears twice. A stale expect_sha. Windows line endings. A proposals file. A text that holds a heading of the same or a higher level, or leaves a code fence open. A result under half the old length of the file, unless allow_shrink is set. A result above the size limit, unless the file gets smaller. archive/. Anything under logs/. |
+| kb_write | Creates or replaces a whole file. | A proposals file. Replacing an existing file without its sha. A replacement under half the old length, unless allow_shrink is set. A result above the size limit, unless the file gets smaller. archive/. Anything under logs/. |
+| kb_move | Renames a file in one commit. | A destination that exists. A source that reads back empty. A router destination above its router limit. Anything under logs/ or a proposals folder, as source or destination. |
+| kb_propose | Appends one proposed fact to the caller's own file `users/<login>/proposals/YYYY-MM.md` with an id and the status proposed, and returns the id. See Proposals. | A fact with a heading line, a line that is only Now, a control character other than a line feed, or Windows line endings. A source that is empty, over 300 bytes or on several lines. A target the caller may not write, or in archive/, logs/ or a proposals folder. A stated day after today or not a real day. A result above the log size limit. |
 
 Every write commits with a check that the branch has not moved, so a change made elsewhere at the same moment makes the write fail rather than overwrite it. The write tools also refuse rules/ and every folder under users/ except the caller's own, so a planted note can never change the organization rules. Rules are edited in git. When rules/org.md exists but cannot be read, every write is refused.
 
@@ -396,7 +451,7 @@ What the numbers say: finding the right file was never the problem. The failures
 
 ## Related work
 
-Git backed markdown served over MCP is a crowded idea in 2026. This template does not claim to be first. It differs in three ways: nothing to host, a router instead of a search index, and measured evidence for that choice.
+Git backed markdown served over MCP is a crowded idea in 2026. This template does not claim to be first. It differs in three ways: nothing to host, a router before any search, and measured evidence for that choice. Search by meaning exists since 0.3, as a second step over an index that git can always rebuild.
 
 | Project | Storage | Runs where | Finding notes | Teams | Licence |
 | --- | --- | --- | --- | --- | --- |
@@ -450,7 +505,11 @@ Licence: Apache 2.0, chosen for its explicit patent grant.
 
 قدام المستودع خادم صغير يطلب تسجيل الدخول، ويدل المساعد على الملف المناسب، ويرفق قواعد صاحب القاعدة مع كل جواب، ويحفظ التعديلات.
 
-ما فيه محرك بحث. فيه ملف فهرس يكتبه صاحب القاعدة بيده، وكل عبارة فيه تشير لملف واحد. وفي التجارب وصل المساعد للملف الصحيح في كل مرة.
+الطريق الأساسي ملف فهرس يكتبه صاحب القاعدة بيده، وكل عبارة فيه تشير لملف واحد. وفي التجارب وصل المساعد للملف الصحيح في كل مرة.
+
+وفي النسخة 0.3 أداة اختيارية للبحث بالمعنى، تجد الملاحظة الإنجليزية من سؤال بالعربية والعكس. فهرسها مشتق من المستودع، ويمكن بناؤه من جديد في أي وقت، ولا يحفظ نص الملاحظات.
+
+وفيها أداة تقترح معلومة على صاحب القاعدة بدل أن تكتبها في ملاحظة، فلا تصير ملاحظة إلا إذا قبلها.
 
 الأمان: الدخول إلزامي، ومفتاح الخادم يوصل لمستودع الملاحظات فقط، والتشفير خيار للمجلدات الحساسة.
 

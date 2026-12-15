@@ -17,6 +17,11 @@ what it is, so no tags are needed.
   a log/ folder with one file for each month, YYYY-MM.md.
 - users/<login>/ is one folder per person, with their own router, profile,
   preferences, about me, stack and a private folder.
+- users/<login>/proposals/YYYY-MM.md holds facts the assistant proposed with
+  kb_propose, each with a status. They are not notes: no router names them.
+  The owner accepts or rejects them at the monthly tidy.
+- people/<slug>.md and orgs/<slug>.md describe one person or organisation
+  each, with a Now section, an Aliases line and links. They are optional.
 - archive/ holds raw documents and retired notes. Open it only by name.
 - docs/ holds notes about the system itself, like this one.
 - logs/<name>/YYYY-MM.md would hold run logs of agents and similar, one file
@@ -56,9 +61,16 @@ line, because it is read last before a reply. A rule file with no such
 section sends the first 300 bytes of its first section instead. An empty
 section sends nothing.
 
+## Closing a piece of work
+
+Before an assistant says that work is done, it records what was decided and
+done, updates open-threads.md of each project it touched, and writes these
+now. The preferences note of the person says so in plain words. Nothing in
+the server enforces it.
+
 ## Checks
 
-kb-checks runs ten checks on this folder. It reports no failure and no
+kb-checks runs eleven checks on this folder. It reports no failure and no
 warning on the example. To run them on every push, copy the file
 checks/notes-ci.yml of the template repository into your notes repository as
 .github/workflows/notes-checks.yml, and set the two values it names. The
