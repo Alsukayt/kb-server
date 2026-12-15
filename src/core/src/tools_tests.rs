@@ -77,8 +77,9 @@ const ALL_TOOLS: [&str; 12] = [
     "kb_propose",
 ];
 
-/// The tools as listed: kb_search (v0.3) comes right after kb_find. The
-/// lists above leave it out, because without an index it always refuses.
+/// The tools as listed: kb_search and kb_related (v0.3) come right after
+/// kb_find. The lists above leave them out: without an index kb_search
+/// always refuses, and kb_related has its own tests.
 fn listed(tools: &[&'static str]) -> Vec<&'static str> {
     let mut v = tools.to_vec();
     let at = v
@@ -86,6 +87,7 @@ fn listed(tools: &[&'static str]) -> Vec<&'static str> {
         .position(|t| *t == "kb_find")
         .map_or(v.len(), |i| i + 1);
     v.insert(at, "kb_search");
+    v.insert(at + 1, "kb_related");
     v
 }
 
@@ -582,7 +584,7 @@ fn empty_reason_is_refused() {
 
 #[test]
 fn input_schemas_are_strict() {
-    let want: [(&str, &[&str], &[&str]); 13] = [
+    let want: [(&str, &[&str], &[&str]); 14] = [
         ("kb_status", &[], &[]),
         ("kb_router", &["area"], &[]),
         ("kb_read", &["path", "at", "section"], &["path"]),
@@ -592,6 +594,7 @@ fn input_schemas_are_strict() {
             &["query", "include_logs", "include_proposals"],
             &["query"],
         ),
+        ("kb_related", &["path", "section"], &["path", "section"]),
         ("kb_outline", &["path", "at"], &["path"]),
         (
             "kb_history",
@@ -660,7 +663,7 @@ fn input_schemas_are_strict() {
         }
         assert!(!def.description.is_empty());
     }
-    let write = &defs[10].input_schema["properties"];
+    let write = &defs[11].input_schema["properties"];
     assert_eq!(write["allow_shrink"]["type"], json!("boolean"));
     assert_eq!(write["content"]["type"], json!("string"));
 }

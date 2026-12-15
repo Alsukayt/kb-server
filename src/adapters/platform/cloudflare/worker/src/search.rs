@@ -163,7 +163,7 @@ impl VectorIndex for VectorizeIndex {
         let answer = self
             .call("query", &[to_js(&v)?, to_js(&query_options(top_k))?])
             .await?;
-        Ok(matches_from(&answer))
+        matches_from(&answer)
     }
 
     async fn load_state(&self) -> Result<Option<String>, SearchError> {

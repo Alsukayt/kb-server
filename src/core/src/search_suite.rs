@@ -18,7 +18,8 @@ use crate::caller::{Caller, Scope};
 use crate::guard_suite::context;
 use crate::search::fake::{FakeEmbedder, MemoryIndex};
 use crate::search::{
-    self, Backend, Include, MAX_RESULTS, META_KEYS, Meta, SYNC_LOOKS_PAID, SearchError,
+    self, Backend, Include, MAX_RESULTS, META_KEYS, Meta, QUERY_TOP_K, SEARCH_MAX_LOOKS,
+    SYNC_LOOKS_PAID, SearchError, Stopped,
 };
 use crate::storage::{Change, CommitId, Storage};
 use crate::writes::{self, WriteRequest};
@@ -44,6 +45,9 @@ macro_rules! search_guard_suite {
             search_caps_its_answer,
             search_finds_the_nearest_section,
             search_drops_a_hit_whose_folder_was_marked_at_head,
+            search_stays_within_its_reads,
+            search_counts_the_reads_of_dropped_hits,
+            search_says_when_the_nearest_ran_out,
         );
     };
 }
@@ -83,7 +87,7 @@ pub fn backend() -> (FakeEmbedder, MemoryIndex) {
     (FakeEmbedder::default(), MemoryIndex::default())
 }
 
-async fn seed<S: Storage>(s: &S, files: &[(&str, &str)]) -> CommitId {
+pub(crate) async fn seed<S: Storage>(s: &S, files: &[(&str, &str)]) -> CommitId {
     let head = s.head().await.expect("head");
     let changes: Vec<Change> = files
         .iter()
@@ -97,7 +101,7 @@ async fn seed<S: Storage>(s: &S, files: &[(&str, &str)]) -> CommitId {
         .expect("seed commit")
 }
 
-async fn delete<S: Storage>(s: &S, path: &str) -> CommitId {
+pub(crate) async fn delete<S: Storage>(s: &S, path: &str) -> CommitId {
     let head = s.head().await.expect("head");
     let d = Change::Delete {
         path: path.to_owned(),
@@ -107,13 +111,13 @@ async fn delete<S: Storage>(s: &S, path: &str) -> CommitId {
         .expect("delete commit")
 }
 
-async fn sync_all<S: Storage>(s: &S, b: &Backend<'_, FakeEmbedder, MemoryIndex>) {
+pub(crate) async fn sync_all<S: Storage>(s: &S, b: &Backend<'_, FakeEmbedder, MemoryIndex>) {
     let r = search::sync(s, b, SYNC_LOOKS_PAID).await.expect("sync");
     assert!(r.done, "{r:?}");
 }
 
 /// The paths that have at least one vector.
-fn indexed_paths(i: &MemoryIndex) -> Vec<String> {
+pub(crate) fn indexed_paths(i: &MemoryIndex) -> Vec<String> {
     let mut v: Vec<String> = i
         .vectors
         .borrow()
@@ -505,6 +509,9 @@ pub async fn search_caps_its_answer<S: Storage>(s: S) {
         .await
         .expect("search");
     assert_eq!(a.hits.len(), MAX_RESULTS);
+    assert_eq!(a.stopped, None);
+    assert_eq!(a.to_json()["complete"], serde_json::json!(true));
+    assert!(a.to_json().get("stopped").is_none());
 }
 
 /// The nearest section comes first, with its heading, lines and snippet
@@ -551,4 +558,83 @@ pub async fn search_drops_a_hit_whose_folder_was_marked_at_head<S: Storage>(s: S
         .expect("search");
     assert!(paths(&a).is_empty(), "{:?}", paths(&a));
     assert!(!a.to_json().to_string().contains("sandpiper"));
+}
+
+/// Indexes `files`, then applies `change` and searches for egret.
+async fn egret<S: Storage>(
+    s: &S,
+    files: &[(String, String)],
+    change: &[(String, String)],
+) -> search::Answer {
+    let pairs = |v: &[(String, String)]| -> Vec<(String, String)> { v.to_vec() };
+    let (e, i) = backend();
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
+    for (n, set) in [pairs(files), pairs(change)].iter().enumerate() {
+        let set: Vec<(&str, &str)> = set.iter().map(|(p, c)| (p.as_str(), c.as_str())).collect();
+        if !set.is_empty() {
+            seed(s, &set).await;
+        }
+        if n == 0 {
+            sync_all(s, &b).await;
+        }
+    }
+    search::search(s, &b, &reader(), "egret", Include::default())
+        .await
+        .expect("search")
+}
+
+/// Ten notes, each in three folders of its own.
+fn deep_egrets() -> Vec<(String, String)> {
+    (0..MAX_RESULTS)
+        .map(|n| {
+            (
+                format!("t{n}/a/b/n.md"),
+                "# Egret\n\negret egret\n".to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// Hits in deep folders of their own cost many reads: the answer stops at
+/// SEARCH_MAX_LOOKS and says so.
+pub async fn search_stays_within_its_reads<S: Storage>(s: S) {
+    let a = egret(&s, &deep_egrets(), &[]).await;
+    // The root once, then three folders and a note for each hit.
+    assert_eq!(a.hits.len(), (SEARCH_MAX_LOOKS - 1) / 4);
+    assert_eq!(a.stopped, Some(Stopped::Reads));
+    let v = a.to_json();
+    assert_eq!(v["complete"], serde_json::json!(false));
+    assert_eq!(v["stopped"], Stopped::Reads.as_str());
+}
+
+/// A hit dropped at the head cost its reads too, so it counts.
+pub async fn search_counts_the_reads_of_dropped_hits<S: Storage>(s: S) {
+    let mut files = deep_egrets();
+    let far = "# Far\n\negret lake swims north today\n";
+    files.push(("notes/far.md".to_owned(), far.to_owned()));
+    let marks: Vec<(String, String)> = (0..MAX_RESULTS)
+        .map(|n| (format!("t{n}/a/b/.sensitive"), String::new()))
+        .collect();
+    let a = egret(&s, &files, &marks).await;
+    assert!(a.hits.is_empty(), "{:?}", paths(&a));
+    assert_eq!(a.stopped, Some(Stopped::Reads));
+}
+
+/// The index gives a fixed number of vectors. When sections that are not
+/// shown fill it, the answer says that there may be more.
+pub async fn search_says_when_the_nearest_ran_out<S: Storage>(s: S) {
+    let log = "# Egret\n\negret egret\n\n".repeat(QUERY_TOP_K);
+    let files = [
+        ("logs/run/2026-12.md".to_owned(), log),
+        (
+            "notes/far.md".to_owned(),
+            "# Far\n\negret lake swims north today\n".to_owned(),
+        ),
+    ];
+    let a = egret(&s, &files, &[]).await;
+    assert!(a.hits.is_empty(), "{:?}", paths(&a));
+    assert_eq!(a.stopped, Some(Stopped::Nearest));
 }

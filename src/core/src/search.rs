@@ -25,6 +25,10 @@
 //!   or `archive/`, and caps its answer at [`MAX_RESULTS`].
 //! - Every answer names the commit the index was built at and says
 //!   whether it is behind the branch head.
+//! - The folders and notes read for one answer are at most
+//!   [`SEARCH_MAX_LOOKS`], hits that were dropped included. `complete` is
+//!   false when that ended the answer early, or when the nearest sections
+//!   ran out before it was full ([`Stopped`]).
 //! - When the provider's allowance is used up, kb_search refuses with
 //!   [`SearchError::Exhausted`], whose message names kb_find and
 //!   kb_outline.
@@ -33,8 +37,8 @@
 //! changed, after the commit landed. The scheduled sync ([`sync`]) walks
 //! the tree at the head, reads each note and re-embeds those whose blob
 //! sha changed, a budget of storage requests at a time, so a large base is
-//! done over several runs. kb_related (v0.3 slice F) reuses
-//! [`VectorIndex::query`] and [`vector_id`].
+//! done over several runs. kb_related ([`crate::related`])
+//! asks the same index.
 
 use crate::caller::Caller;
 use crate::markdown;
@@ -72,6 +76,12 @@ pub const EMBED_BATCH: usize = 32;
 
 /// The most vectors in one upsert. Vectorize takes 1000 from a Worker.
 pub const UPSERT_BATCH: usize = 1000;
+
+/// The most storage requests the hits of one kb_search may cost: each
+/// folder above a note and each note, shown or dropped, as the GitHub
+/// adapter reads them. Invented. With the rest of a cold call it stays
+/// under the free plan's 50 subrequests.
+pub const SEARCH_MAX_LOOKS: usize = 30;
 
 /// The storage requests one sync run may make on the Workers Free plan
 /// (50 subrequests per invocation). Invented: it leaves room for the
@@ -222,7 +232,8 @@ pub struct Match {
 pub enum SearchError {
     /// The platform has no embedder or no index.
     NotConfigured,
-    /// The provider's allowance is used up.
+    /// The provider's allowance is used up, or it limits the rate. The
+    /// provider's words do not always tell the two apart.
     Exhausted,
     /// The index was never built.
     NotBuilt,
@@ -249,7 +260,7 @@ impl fmt::Display for SearchError {
             ),
             Self::Exhausted => write!(
                 f,
-                "search by meaning is unavailable: the free allowance of the embedding service or the vector index is used up for now; {FALLBACK}"
+                "search by meaning is unavailable: the free allowance of the embedding service or the vector index is used up or rate limited for now; {FALLBACK}"
             ),
             Self::NotBuilt => write!(
                 f,
@@ -444,16 +455,19 @@ fn floor_boundary(s: &str, mut i: usize) -> usize {
     i
 }
 
+/// The first [`MAX_EMBED_BYTES`] of a text sent to the embedder.
+pub(crate) fn cut_for_embedding(mut t: String) -> String {
+    t.truncate(floor_boundary(&t, MAX_EMBED_BYTES));
+    t
+}
+
 /// The sections of a note. Blank sections before the first heading are
 /// left out.
 pub fn sections(path: &str, content: &str) -> Vec<Section> {
     let lines = markdown::lines_of(content);
     let hs = markdown::headings(&lines);
     let mut out = Vec::new();
-    let cut = |t: String| -> String {
-        let end = floor_boundary(&t, MAX_EMBED_BYTES);
-        t[..end].to_owned()
-    };
+    let cut = cut_for_embedding;
     let first = hs.first().map_or(lines.len(), |h| h.line);
     let pre = lines[..first].join("\n");
     if !pre.trim().is_empty() {
@@ -490,7 +504,7 @@ pub fn path_indexable(path: &str) -> bool {
 }
 
 /// Every folder above `path`, the root as `""`.
-fn folders_above(path: &str) -> Vec<String> {
+pub(crate) fn folders_above(path: &str) -> Vec<String> {
     let mut out = vec![String::new()];
     let seg: Vec<&str> = path.split('/').collect();
     for i in 1..seg.len() {
@@ -507,6 +521,45 @@ fn under_marker(markers: &BTreeSet<String>, path: &str) -> bool {
     folders_above(path).iter().any(|f| markers.contains(f))
 }
 
+/// The budget of storage requests of one answer: each folder above a note
+/// and each note costs one, once, as the GitHub adapter reads them. Spent
+/// before the read, so a note that is dropped counts too.
+pub(crate) struct Reads {
+    max: usize,
+    seen: BTreeSet<String>,
+}
+
+impl Reads {
+    /// A budget of `max` requests, none spent.
+    pub(crate) fn new(max: usize) -> Self {
+        Self {
+            max,
+            seen: BTreeSet::new(),
+        }
+    }
+
+    /// Spends what reading `path` and the markers above it costs. False,
+    /// with nothing spent, when it does not fit.
+    pub(crate) fn spend(&mut self, path: &str) -> bool {
+        let mut new = folders_above(path);
+        new.push(path.to_owned());
+        new.retain(|p| !self.seen.contains(p));
+        if self.seen.len() + new.len() > self.max {
+            return false;
+        }
+        self.seen.extend(new);
+        true
+    }
+}
+
+/// True when the index gave all the sections it may and each is near, so
+/// more near ones may lie behind them.
+pub(crate) fn ran_out(matches: &[Match]) -> bool {
+    matches.len() >= QUERY_TOP_K
+        && matches.iter().all(|m| m.score > 0.0)
+        && !cfg!(feature = "break_search_nearest")
+}
+
 fn marker_path(folder: &str) -> String {
     if folder.is_empty() {
         seal::MARKER.to_owned()
@@ -516,7 +569,7 @@ fn marker_path(folder: &str) -> String {
 }
 
 /// True when the text is an encrypted file or looks like one.
-fn sealed(content: &str) -> bool {
+pub(crate) fn sealed(content: &str) -> bool {
     !cfg!(feature = "break_search_sealed") && !matches!(seal::parse_file(content), FileForm::Plain)
 }
 
@@ -548,7 +601,7 @@ struct Ready {
     sections: Vec<Section>,
 }
 
-async fn load<V: VectorIndex>(index: &V) -> Result<Option<IndexState>, SearchError> {
+pub(crate) async fn load<V: VectorIndex>(index: &V) -> Result<Option<IndexState>, SearchError> {
     match index.load_state().await? {
         None => Ok(None),
         Some(t) => Ok(Some(
@@ -958,6 +1011,50 @@ pub struct Hit {
     pub commit: String,
 }
 
+impl Hit {
+    /// The hit as the tools answer it.
+    pub fn to_json(&self) -> Value {
+        json!({
+            "path": self.path,
+            "heading": self.heading,
+            "first_line": self.first_line,
+            "last_line": self.last_line,
+            "score": (f64::from(self.score) * 10_000.0).round() / 10_000.0,
+            "snippet": self.snippet,
+            "commit": self.commit,
+        })
+    }
+}
+
+/// Why an answer of kb_search or kb_related may miss something.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stopped {
+    /// The budget of folders and notes read ended it.
+    Reads,
+    /// The index gives [`QUERY_TOP_K`] sections at most, and too few of
+    /// them could be shown.
+    Nearest,
+    /// The section has text that cannot be compared by words.
+    Words,
+}
+
+impl Stopped {
+    /// The text in the answer. It names no hidden note and no count.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Reads => {
+                "stopped at the cap of notes read in one call: there may be more results"
+            }
+            Self::Nearest => {
+                "the index gives a fixed number of nearest sections, and they ran out before the answer was full, because sections that are never returned here take places too: there may be more results"
+            }
+            Self::Words => {
+                "this section has text that matching by words cannot compare (only words under 3 characters, or a script written without spaces): related notes may be missing"
+            }
+        }
+    }
+}
+
 /// The answer of a search.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Answer {
@@ -969,36 +1066,29 @@ pub struct Answer {
     pub head: String,
     /// True when the index is behind the head.
     pub behind_head: bool,
+    /// Why more hits may exist. `None` when the answer is complete.
+    pub stopped: Option<Stopped>,
 }
 
 impl Answer {
     /// The JSON answer, without the rules.
     pub fn to_json(&self) -> Value {
-        let hits: Vec<Value> = self
-            .hits
-            .iter()
-            .map(|h| {
-                json!({
-                    "path": h.path,
-                    "heading": h.heading,
-                    "first_line": h.first_line,
-                    "last_line": h.last_line,
-                    "score": (f64::from(h.score) * 10_000.0).round() / 10_000.0,
-                    "snippet": h.snippet,
-                    "commit": h.commit,
-                })
-            })
-            .collect();
-        json!({
+        let hits: Vec<Value> = self.hits.iter().map(Hit::to_json).collect();
+        let mut v = json!({
             "hits": hits,
             "indexed_commit": self.indexed_commit,
             "head": self.head,
             "behind_head": self.behind_head,
-        })
+            "complete": self.stopped.is_none(),
+        });
+        if let Some(s) = self.stopped {
+            v["stopped"] = json!(s.as_str());
+        }
+        v
     }
 }
 
-fn snippet(lines: &[&str], first: usize, last: usize, has_heading: bool) -> String {
+pub(crate) fn snippet(lines: &[&str], first: usize, last: usize, has_heading: bool) -> String {
     let start = if has_heading { first } else { first - 1 };
     let text: Vec<&str> = lines
         .get(start..last.min(lines.len()))
@@ -1062,6 +1152,13 @@ pub async fn search<S: Storage, E: Embedder, V: VectorIndex>(
     let mut marked: BTreeMap<String, bool> = BTreeMap::new();
     let mut hits = Vec::new();
     let mut seen = BTreeSet::new();
+    let mut reads = Reads::new(if cfg!(feature = "break_search_looks") {
+        usize::MAX
+    } else {
+        SEARCH_MAX_LOOKS
+    });
+    let ran_out = ran_out(&matches);
+    let mut stopped = None;
     for m in matches {
         if hits.len() >= cap {
             break;
@@ -1071,6 +1168,10 @@ pub async fn search<S: Storage, E: Embedder, V: VectorIndex>(
         };
         if !shown(caller, &meta, include) || !seen.insert(m.id.clone()) {
             continue;
+        }
+        if !reads.spend(&meta.path) {
+            stopped = Some(Stopped::Reads);
+            break;
         }
         // The index may be older than the head: a folder marked or a file
         // sealed or removed since is never shown, and the text comes from
@@ -1118,6 +1219,9 @@ pub async fn search<S: Storage, E: Embedder, V: VectorIndex>(
             commit: read_at,
         });
     }
+    if stopped.is_none() && ran_out && hits.len() < MAX_RESULTS {
+        stopped = Some(Stopped::Nearest);
+    }
     let behind = !cfg!(feature = "break_search_behind")
         && (state.commit.as_deref() != Some(head.as_str()) || state.pass.is_some());
     Ok(Answer {
@@ -1125,12 +1229,13 @@ pub async fn search<S: Storage, E: Embedder, V: VectorIndex>(
         indexed_commit: state.commit,
         head: head.as_str().to_owned(),
         behind_head: behind,
+        stopped,
     })
 }
 
 /// True when a folder above `path` holds a marker at `at`. Answers are
 /// kept in `seen` by folder.
-async fn marked_at<S: Storage>(
+pub(crate) async fn marked_at<S: Storage>(
     store: &S,
     at: &CommitId,
     path: &str,

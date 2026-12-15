@@ -107,23 +107,27 @@ pub fn query_options(top_k: usize) -> Value {
 }
 
 /// The matches out of a Vectorize answer. Entries of an unknown form are
-/// left out.
-pub fn matches_from(answer: &Value) -> Vec<Match> {
-    answer
-        .get("matches")
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(|m| {
-                    Some(Match {
-                        id: m.get("id")?.as_str()?.to_owned(),
-                        score: m.get("score")?.as_f64()? as f32,
-                        metadata: m.get("metadata").cloned().unwrap_or(Value::Null),
-                    })
-                })
-                .collect()
+/// left out. An answer without the list is a failure: an empty list would
+/// say that the search was complete and found nothing.
+pub fn matches_from(answer: &Value) -> Result<Vec<Match>, SearchError> {
+    let Some(list) = answer.get("matches").and_then(Value::as_array) else {
+        if cfg!(feature = "break_search_matches_missing") {
+            return Ok(Vec::new());
+        }
+        return Err(SearchError::Failed(
+            "the vector index answered an unknown form",
+        ));
+    };
+    Ok(list
+        .iter()
+        .filter_map(|m| {
+            Some(Match {
+                id: m.get("id")?.as_str()?.to_owned(),
+                score: m.get("score")?.as_f64()? as f32,
+                metadata: m.get("metadata").cloned().unwrap_or(Value::Null),
+            })
         })
-        .unwrap_or_default()
+        .collect())
 }
 
 /// Sorts a provider error into used up or failed. The message is read
@@ -214,7 +218,7 @@ mod tests {
             {"id": "x-0", "score": 0.5, "metadata": {"path": "a.md"}},
             {"score": 0.1}
         ]});
-        let m = matches_from(&a);
+        let m = matches_from(&a).expect("matches");
         assert_eq!(m.len(), 1);
         assert_eq!(m[0].id, "x-0");
         let v = Vector {
@@ -227,6 +231,32 @@ mod tests {
             json!([{"id": "x-0", "values": [0.5], "metadata": {"path": "a.md"}}])
         );
         assert_eq!(query_options(500)["topK"], json!(50));
+    }
+
+    /// An answer without its list is a fault, not an empty result: an
+    /// empty list would read as a complete search that found nothing.
+    #[test]
+    fn an_answer_without_matches_is_a_failure() {
+        for bad in [
+            Value::Null,
+            json!({}),
+            json!({"count": 0}),
+            json!({"matches": null}),
+            json!({"matches": {"0": {}}}),
+        ] {
+            let got = matches_from(&bad);
+            assert!(matches!(got, Err(SearchError::Failed(_))), "{bad}: {got:?}");
+        }
+        assert_eq!(matches_from(&json!({"matches": []})), Ok(Vec::new()));
+    }
+
+    /// A rate limit is taken as used up, so the refusal names both.
+    #[test]
+    fn a_rate_limit_is_named_in_the_refusal() {
+        for m in ["error 429", "Too many requests"] {
+            let text = classify(m).to_string();
+            assert!(text.contains("used up or rate limited"), "{text}");
+        }
     }
 
     #[test]

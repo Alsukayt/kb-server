@@ -36,7 +36,11 @@ the rule broken most often on its last line: it is read last before a reply.
    case included, and does not rank. It returns path, heading and line.
    Then read that section. If it says it stopped at a cap or refuses a large
    area, narrow the area or go back to the router.
-6. Never open archive/ unless the user names the file. kb_find and
+6. To see where else a fact may be written, call kb_related with the path
+   and one whole heading line. It returns the nearest sections of other
+   notes. They are candidates, not contradictions: read both sections with
+   kb_read before you say that they disagree.
+7. Never open archive/ unless the user names the file. kb_find and
    kb_router never read it. kb_find also skips logs/ unless the area you
    give is logs/ or a folder in it.
 
@@ -104,5 +108,30 @@ When the user asks to tidy the notes, or once a month when they agree:
    that says it is the monthly tidy.
 4. After the writes, read the outline of each changed note and report its
    new size.
+5. Look for notes that disagree, as the next section says.
+
+### Notes that disagree
+
+1. List the notes changed since the last tidy: kb_history with an empty
+   path and since set to the date of the last tidy shows the commits. If it
+   refuses the range or does not name the notes, ask per area, or ask the
+   owner which notes changed.
+2. For each changed note, call kb_outline, then kb_related for each section
+   that states facts, the section Now first.
+3. Read both sections of each pair with kb_read and section. Near does not
+   mean wrong: most pairs agree.
+4. List every pair that disagrees, for the owner: both paths, both
+   headings, the two sentences word for word, and which one is newer. Use
+   kb_history on each path for the dates. When the dates do not settle it,
+   say so.
+5. Fix nothing by yourself. The owner decides which one is true. Then make
+   the fix with the normal write tools.
+
+When method is words, the pairs come from shared words only, so a
+disagreement in other words can be missed. When behind_head is true, a
+recent change can be missing. When complete is false, pairs can be missing,
+and stopped says why. When section_cut is true, only the start of a long
+section was compared. Tell the owner in each case. Notes in
+folders marked sensitive are refused: say that they were not compared.
 
 The full procedure is docs/TIDYING.md in the template.

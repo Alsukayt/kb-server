@@ -19,6 +19,7 @@ rust-version.workspace = true
 guard-removal = []
 break_settings_required = ["guard-removal"]
 break_worker_tool_list = ["guard-removal"]
+break_search_matches_missing = ["guard-removal"]
 break_settings_base_url = ["guard-removal"]
 break_settings_local_switch = ["guard-removal"]
 break_settings_find_plan = ["guard-removal"]

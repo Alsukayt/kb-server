@@ -55,6 +55,175 @@ mod search_guard_suite {
     ));
 }
 
+/// The related guard suite, the same way.
+mod related_guard_suite {
+    kb_core::related_guard_suite!(|test: &str| (
+        super::guard_suite_in_folder_store(),
+        format!("related-suite/{test}")
+    ));
+}
+
+/// A tool call that reads the index, cold over the GitHub store, and its
+/// requests: those to GitHub, the three of the index (state, embedding,
+/// query) and the two login reads that the Worker adds. `changed` lands
+/// after the index was built. `words`: the index is found used up, so its
+/// calls count and the words cost their reads on top.
+fn cold_call(
+    files: &[(String, String)],
+    changed: &[Change],
+    words: bool,
+    tool: &str,
+    args: &serde_json::Value,
+) -> (Result<serde_json::Value, serde_json::Value>, usize) {
+    use kb_core::search::fake::{FakeEmbedder, MemoryIndex};
+    use kb_core::search::{self, Backend};
+    const INDEX: usize = 3;
+    const LOGIN: usize = 2;
+    let mut all = vec![
+        (
+            "rules/org.md",
+            "# Org\n\n## Absolute rules\n\n- Be brief.\n",
+        ),
+        (
+            "users/sample-user/preferences.md",
+            "# P\n\n## Absolute rules\n\n- A\n",
+        ),
+    ];
+    all.extend(files.iter().map(|(p, c)| (p.as_str(), c.as_str())));
+    let sim = Sim::with_files(&all);
+    let (e, i) = (FakeEmbedder::default(), MemoryIndex::default());
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
+    block_on(search::sync(&store(&sim), &b, 1000)).expect("sync");
+    if !changed.is_empty() {
+        let s = store(&sim);
+        let head = block_on(s.head()).expect("head");
+        block_on(s.commit(&head, changed, "change")).expect("commit");
+    }
+    i.exhausted.set(words);
+    sim.clear_log();
+    let caller = kb_core::Caller::new(
+        "sample-user",
+        kb_core::Scope::Read,
+        "test-client",
+        "test-session-0001",
+    )
+    .expect("caller");
+    let server = kb_core::ServerInfo {
+        build: "test".to_owned(),
+        credential: None,
+        find_plan: kb_core::FindPlan::Free,
+        today: None,
+    };
+    let got = block_on(kb_core::dispatch_with(
+        &store(&sim),
+        &server,
+        &caller,
+        tool,
+        args,
+        Some(&b),
+    ));
+    let got = got.map_err(|f| f.to_json());
+    (got, sim.calls().len() + INDEX + LOGIN)
+}
+
+/// A note with a section Day. Its text names its path: folders that hold
+/// the same content have one tree, which the store reads once, and the
+/// count would come out too low.
+fn day(path: String) -> (String, String) {
+    let text = format!("# T\n\n## Day\n\nosprey crates delivery warehouse\n\n{path}\n");
+    (path, text)
+}
+
+/// kb_related on the bases that cost it the most stays within the 50
+/// subrequests of the free plan: by meaning with every read of the budget
+/// spent, by words with every read spent, and by words refused after a
+/// source as deep as allowed.
+#[test]
+fn related_stays_within_fifty_requests() {
+    const SOURCE: &str = "projects/alpha/overview.md";
+    let ask = |source: &str, others: Vec<String>, words: bool| {
+        let mut files = vec![day(source.to_owned())];
+        files.extend(others.into_iter().map(day));
+        let args = serde_json::json!({"path": source, "section": "## Day"});
+        cold_call(&files, &[], words, "kb_related", &args)
+    };
+    // The source costs 4 of the 22 looks and each note 6, so three notes
+    // spend them all and the fourth does not fit.
+    let wide = (0..5).map(|n| format!("t{n}/a/b/c/d/n.md")).collect();
+    let (got, meaning) = ask(SOURCE, wide, false);
+    let v = got.expect("by meaning");
+    assert_eq!(v["method"], "meaning");
+    assert_eq!(v["candidates"].as_array().map(Vec::len), Some(3), "{v}");
+    assert_eq!(v["complete"], false, "{v}");
+
+    // Seven listings and 15 notes: 22 looks.
+    let flat = (0..12).map(|n| format!("notes/n{n}.md")).collect();
+    let (got, words) = ask(SOURCE, flat, true);
+    let v = got.expect("by words");
+    assert_eq!(v["method"], "words");
+    assert_eq!(v["candidates"].as_array().map(Vec::len), Some(5), "{v}");
+    assert_eq!(v["complete"], true, "{v}");
+
+    // Ten folders above the source; the listing walks another deep branch
+    // until its budget ends, and shares only the root with the source.
+    let deep = format!("{}n.md", "a/".repeat(10));
+    let branch = vec![format!("{}n.md", "z/".repeat(40))];
+    let (got, refused) = ask(&deep, branch, true);
+    let v = got.expect_err("refused by words");
+    assert!(v["error"].to_string().contains("too many notes"), "{v}");
+
+    println!("kb_related: {meaning} by meaning, {words} by words, {refused} refused by words");
+    for n in [meaning, words, refused] {
+        assert!(n <= 50, "{n}");
+    }
+}
+
+/// A source deeper than kb_related allows costs no read of its folders.
+#[test]
+fn related_refuses_a_deep_source_without_reading_it() {
+    let deep = format!("{}n.md", "a/".repeat(60));
+    let files = [day(deep.clone())];
+    let args = serde_json::json!({"path": deep, "section": "## Day"});
+    let (got, n) = cold_call(&files, &[], false, "kb_related", &args);
+    got.expect_err("refused");
+    assert!(n <= 20, "{n}");
+}
+
+/// kb_search with many hits in deep folders stays within the 50
+/// subrequests of the free plan, also when every hit is dropped because
+/// its folder was marked after it was indexed.
+#[test]
+fn search_stays_within_fifty_requests() {
+    // One section each, so that every hit is a note of its own. The note
+    // at the root is the nearest and costs the root and itself; seven of
+    // the others cost four each: 30 looks, all that one call may spend.
+    let mut files: Vec<(String, String)> = (0..12)
+        .map(|n| {
+            let text = format!("# Osprey\n\nosprey crates delivery t{n}\n");
+            (format!("t{n}/a/b/n.md"), text)
+        })
+        .collect();
+    files.push((
+        "n.md".to_owned(),
+        "# Osprey\n\nosprey crates delivery\n".to_owned(),
+    ));
+    let marks: Vec<Change> = (0..12)
+        .map(|n| put(&format!("t{n}/a/b/.sensitive"), &format!("{n}\n")))
+        .collect();
+    let args = serde_json::json!({"query": "osprey crates delivery"});
+    for (what, changed) in [("shown", &[][..]), ("dropped", &marks[..])] {
+        let (got, n) = cold_call(&files, changed, false, "kb_search", &args);
+        let v = got.expect("search");
+        println!("kb_search, hits {what}: {n} requests");
+        assert!(n <= 50, "{what}: {n}");
+        assert_eq!(v["complete"], false, "{what}: {v}");
+        assert!(v["stopped"].is_string(), "{what}: {v}");
+    }
+}
+
 fn guard_suite_in_folder_store() -> GitHubStore<Sim> {
     let sim = Sim::with_files(&[("README.md", "# Notes\n"), ("notes/a.md", "# A note\n")]);
     store(&sim)

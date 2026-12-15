@@ -611,7 +611,8 @@ npx.cmd wrangler vectorize create kb-search --dimensions=1024 --metric=cosine
 
 A deploy fails while that index does not exist. To run without search,
 delete the block between the two marker lines before you deploy. Then
-`kb_search` answers that search is not configured and points to `kb_find`.
+`kb_search` answers that search is not configured and points to `kb_find`,
+and `kb_related` compares shared words instead and says so.
 
 What leaves the notes repository: the text of each section is sent to
 Workers AI to be embedded, inside your Cloudflare account. A note in a
@@ -644,8 +645,9 @@ Free allowances, read on 14 December 2026:
   vector dimensions a month, so about 4,800 sections at 1024 dimensions
   (https://developers.cloudflare.com/vectorize/platform/pricing/).
 
-When an allowance is used up, `kb_search` refuses and points to `kb_find`
-and `kb_outline`. Writes still land; the index catches up later.
+When an allowance is used up or rate limited, `kb_search` refuses and points to `kb_find`
+and `kb_outline`, and `kb_related` compares shared words instead. Writes
+still land; the index catches up later.
 
 ### First deploy: the code and the six secrets together
 
@@ -1152,9 +1154,12 @@ with GitHub simulated: `kb_status` 2, `kb_router` 13, `kb_read` 12,
 `kb_outline` 12, `kb_append` 23, `kb_edit` 23, `kb_replace_section` 23,
 `kb_write` 22, `kb_move` 23, `kb_find` 13 on a
 small area (22 on an own area of a few folders; on the paid plan 11 to 12,
-the archive being 2 of them). With the search bindings, counted, not
-measured: `kb_search` adds 3 calls (the index state, the embedding, the
-query) and one note read per file it returns, at most 10, so at most 24.
+the archive being 2 of them). With the search bindings two tools may pass
+33 but not 50. Measured on the simulated GitHub with the dearest bases their
+limits allow, with 3 index calls (the state, the embedding, the query) and 2
+login reads counted in: `kb_search` at most 42, because it reads at most 30
+folders and notes; `kb_related` 34 by meaning, 32 by shared words, and 46
+when the words are refused because the notes are too many.
 Each write adds about 9 for its re-embed, and `kb_move` about 16 for its two
 paths, so a move may reach about 39, inside 50 but above 33. The sign in
 callback adds 2 requests to GitHub and 5 for the identity map. A deep folder

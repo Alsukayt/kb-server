@@ -68,7 +68,8 @@ required = [
 # deploy, as docs/SETUP.md says:
 #   npx wrangler vectorize create kb-search --dimensions=1024 --metric=cosine
 # A deploy fails while the index named here does not exist. Without these
-# bindings kb_search answers that search is not configured.
+# bindings kb_search answers that search is not configured, and kb_related
+# compares shared words instead.
 # BEGIN search bindings
 [ai]
 binding = "AI"

@@ -5,7 +5,8 @@
 //! [`tool_definitions`] for the caller's scope and passes every call to
 //! [`dispatch`], which returns a JSON result or a [`ToolFailure`].
 //!
-//! Scope: a read grant sees kb_status, kb_router, kb_read, kb_find, kb_outline and kb_history only. When it
+//! Scope: a read grant sees kb_status, kb_router, kb_read, kb_find,
+//! kb_search, kb_related, kb_outline and kb_history only. When it
 //! calls a write tool by name, the answer is exactly the answer to a tool
 //! that does not exist, so it learns nothing about the write tools.
 //!
@@ -60,6 +61,7 @@ use crate::history;
 use crate::markdown;
 use crate::path::{ReadPath, ReadRule};
 use crate::proposals::{self, ProposeRequest};
+use crate::related::{self, RelatedError};
 use crate::router;
 use crate::rules::{AbsoluteRules, ORG_RULES, Rules};
 use crate::search::{self, Backend, Embedder, NoEmbedder, NoIndex, SearchError, VectorIndex};
@@ -213,7 +215,7 @@ pub const TOOLS: &[ToolSpec] = &[
     },
     ToolSpec {
         name: "kb_search",
-        description: "Searches the whole base by meaning, not by exact words: a question in Arabic finds an English note and the reverse. Returns up to 10 sections, nearest first, each with path, heading, first and last line, a score and a short snippet, with the short absolute rules. It names the commit the index was built at and says whether the index is behind the head; then a recent change may be missing, so check with kb_read. Run logs and proposals are skipped unless asked. Read a hit with kb_read and section. When search is unavailable, use kb_find and kb_outline.",
+        description: "Searches the whole base by meaning, not by exact words: a question in Arabic finds an English note and the reverse. Returns up to 10 sections, nearest first, each with path, heading, first and last line, a score and a short snippet, with the short absolute rules. It names the commit the index was built at and says whether the index is behind the head; then a recent change may be missing, so check with kb_read. complete false means that there may be more results, and stopped says why. Run logs and proposals are skipped unless asked. Read a hit with kb_read and section. When search is unavailable, use kb_find and kb_outline.",
         writes: false,
         fields: &[
             Field {
@@ -233,6 +235,20 @@ pub const TOOLS: &[ToolSpec] = &[
                 kind: Kind::Flag,
                 required: false,
                 description: "Also search the proposals under users/<login>/proposals/. Default false.",
+            },
+        ],
+    },
+    ToolSpec {
+        name: "kb_related",
+        description: "Given one section of one note, returns up to 5 sections of other notes that are nearest to it, nearest first, each with path, heading, first and last line, a score, a short snippet and the commit, with the short absolute rules. Use it to look for notes that disagree: the results are candidates only, so read both sections with kb_read and judge yourself. method says how they were found: meaning, or words when search by meaning is unavailable, and then fallback says why. behind_head true means that a recent change may be missing. complete false means that there may be more, and stopped says why. section_cut true means that only the start of a long section was compared. Run logs, proposals, archive/, folders marked sensitive and other people's personal folders are never returned, and a note in a folder marked sensitive or in archive/ is refused. It changes nothing.",
+        writes: false,
+        fields: &[
+            PATH,
+            Field {
+                name: "section",
+                kind: Kind::Text,
+                required: true,
+                description: "The whole heading line of the section, for example ## Now, as kb_outline lists it. Refuses a heading that is missing (it lists the headings) or that appears more than once.",
             },
         ],
     },
@@ -578,6 +594,8 @@ pub enum ToolError {
     Find(FindRefusal),
     /// kb_search refused or failed.
     Search(SearchError),
+    /// kb_related refused or failed.
+    Related(RelatedError),
     /// kb_history refused the listing.
     History(history::Refusal),
 }
@@ -600,6 +618,7 @@ impl fmt::Display for ToolError {
             ToolError::Storage(e) => write!(f, "{e}"),
             ToolError::Find(r) => write!(f, "{r}"),
             ToolError::Search(e) => write!(f, "{e}"),
+            ToolError::Related(e) => write!(f, "{e}"),
             ToolError::History(r) => write!(f, "{r}"),
         }
     }
@@ -620,6 +639,19 @@ impl From<WriteError> for ToolError {
 impl From<StorageError> for ToolError {
     fn from(e: StorageError) -> Self {
         ToolError::Storage(e)
+    }
+}
+
+impl From<RelatedError> for ToolError {
+    /// The answers kb_read also gives are the same errors.
+    fn from(e: RelatedError) -> Self {
+        match e {
+            RelatedError::Path(rule) => ToolError::InvalidPath(rule),
+            RelatedError::NotFound => ToolError::FileNotFound,
+            RelatedError::Section(e) => ToolError::Write(e),
+            RelatedError::Storage(e) => ToolError::Storage(e),
+            e => ToolError::Related(e),
+        }
     }
 }
 
@@ -744,9 +776,9 @@ pub async fn dispatch<S: Storage>(
     dispatch_with::<S, NoEmbedder, NoIndex>(store, server, caller, name, args, None).await
 }
 
-/// [`dispatch_with`], where the re-embed after a write reads the notes
-/// through `plain`, the store below any encrypting layer, so text still
-/// encrypted is never decrypted for the embedder.
+/// [`dispatch_with`], where the re-embed after a write and kb_related read
+/// the notes through `plain`, the store below any encrypting layer, so text
+/// still encrypted is never decrypted for the embedder.
 pub async fn dispatch_with_plain<S: Storage, P: Storage, E: Embedder, V: VectorIndex>(
     store: &S,
     plain: &P,
@@ -842,6 +874,10 @@ async fn run<S: Storage, P: Storage, E: Embedder, V: VectorIndex>(
         "kb_read" => read(store, caller, args).await,
         "kb_find" => find_tool(store, server, caller, args).await,
         "kb_search" => search_tool(store, caller, args, search).await,
+        "kb_related" if cfg!(feature = "break_related_plain_store") => {
+            related_tool(store, store, server, caller, args, search).await
+        }
+        "kb_related" => related_tool(store, plain, server, caller, args, search).await,
         "kb_outline" => outline(store, caller, args).await,
         "kb_history" => history_tool(store, caller, args).await,
         "kb_append" => {
@@ -1289,6 +1325,28 @@ async fn search_tool<S: Storage, E: Embedder, V: VectorIndex>(
         Err(e) => return Err(ToolError::Search(e)),
     };
     let head = CommitId::new(answer.head.clone());
+    let rules = Rules::read(store, &head, caller).await?;
+    let mut v = answer.to_json();
+    with_rules(&mut v, &rules);
+    Ok(v)
+}
+
+/// kb_related: the candidates at the head, read through `plain`, and the
+/// rules at the head. See [`crate::related`].
+async fn related_tool<S: Storage, P: Storage, E: Embedder, V: VectorIndex>(
+    store: &S,
+    plain: &P,
+    server: &ServerInfo,
+    caller: &Caller,
+    args: &Args<'_>,
+    search: Option<&Backend<'_, E, V>>,
+) -> Result<Value, ToolError> {
+    let source = related::Source {
+        path: args.text("path"),
+        section: args.text("section"),
+    };
+    let head = store.head().await?;
+    let answer = related::related(plain, server.find_plan, caller, source, &head, search).await?;
     let rules = Rules::read(store, &head, caller).await?;
     let mut v = answer.to_json();
     with_rules(&mut v, &rules);

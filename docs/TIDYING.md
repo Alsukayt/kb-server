@@ -82,6 +82,23 @@ approve part of a proposal. After approval:
 Each write is one commit, so git keeps every old version. A tidy that went
 wrong is undone by reading the old file at its commit and writing it back.
 
+## Notes that disagree
+
+The checks cannot see two notes that say opposite things in different
+words. Once a month, after the writes above:
+
+1. List the notes changed since the last tidy (kb_history).
+2. For each section that states facts, the assistant calls kb_related. It
+   returns the nearest sections of other notes. They are candidates only.
+3. The assistant reads both sections of each pair.
+4. It lists every pair that disagrees: both paths, both headings, the two
+   sentences, and which one is newer.
+5. It fixes nothing by itself. The owner decides, then the fix goes through
+   the normal write tools.
+
+Without the search index the pairs come from shared words, and the answer
+says so. Notes in folders marked sensitive are never compared.
+
 ## What the pass never does
 
 - It never deletes. Old text goes to a log or to archive/.
