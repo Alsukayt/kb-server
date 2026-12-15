@@ -4,6 +4,7 @@
 
 use std::borrow::Cow;
 use std::io;
+use std::ops::Range;
 use std::path::Path;
 
 use crate::notes::{Notes, Scanned, is_archive, is_router, re, scan, skipped_as_archive, user_of};
@@ -111,7 +112,8 @@ fn without_cut_notes(line: &str) -> String {
         let after = &line[c.get(0).map_or(line.len(), |m| m.end())..];
         let plain = is_note(inner) && ends_value(after);
         if plain || cfg!(feature = "break_cut_note") {
-            format!("{} ", &c[1])
+            // As many bytes as before, so positions stay the same.
+            format!("{}{}", &c[1], " ".repeat(c[0].len() - c[1].len()))
         } else {
             c[0].to_string()
         }
@@ -143,13 +145,11 @@ fn is_note(inner: &str) -> bool {
 }
 
 /// True when the value does not go on after the note: a space or the end of
-/// the line follows, after closing punctuation at most, and the next word
-/// does not look like a secret itself.
+/// the line follows, after closing punctuation at most.
 fn ends_value(after: &str) -> bool {
     let closing = |c: char| "\"'`*_,;:.)]|".contains(c);
     let rest = after.trim_start_matches(closing);
-    (rest.is_empty() || rest.starts_with(char::is_whitespace))
-        && !rest.split_whitespace().next().is_some_and(looks_random)
+    rest.is_empty() || rest.starts_with(char::is_whitespace)
 }
 
 /// A masked value: four of the same mask character in a row (`****`), or
@@ -166,15 +166,14 @@ fn is_masked(v: &str) -> bool {
             .all(|w| w.len() >= 4 && w.chars().all(|c| c == 'x')))
 }
 
-/// True when the value is a placeholder: a template, a mask, a value cut
-/// short to fewer than `usable` characters, a placeholder word as the whole
-/// value, or a short value with a placeholder word in it.
-fn is_placeholder(v: &str, usable: usize) -> bool {
+/// True when the value is a placeholder: a template, a mask, a placeholder
+/// word as the whole value, or a short value with a placeholder word in it.
+fn is_placeholder(v: &str) -> bool {
     if cfg!(feature = "break_placeholder_whole") {
         let l = v.to_lowercase();
         return v.starts_with('$') || PLACEHOLDER_WORDS.iter().any(|p| l.contains(p));
     }
-    if is_template(v) || is_masked(v) || is_cut_short(v, usable) {
+    if is_template(v) || is_masked(v) {
         return true;
     }
     let ws = words(v);
@@ -192,6 +191,83 @@ fn looks_random(v: &str) -> bool {
         && v.chars().any(|c| c.is_ascii_digit())
         && v.chars().any(|c| c.is_alphabetic())
         && entropy(v) >= 3.0
+}
+
+/// [`looks_random`] with the dots of a cut or without them. Dots can make a
+/// value look more random and less random, and neither may hide it.
+fn looks_random_cut(v: &str) -> bool {
+    (looks_random(v) && !cfg!(feature = "break_cut_entropy")) || looks_random(&without_cuts(v))
+}
+
+/// A value found on a line, and the place of the whole match it came from.
+struct Found {
+    value: String,
+    start: usize,
+    span: Range<usize>,
+}
+
+fn found(re: &regex::Regex, line: &str) -> Vec<Found> {
+    re.captures_iter(line)
+        .filter_map(|c| {
+            let (all, v) = (c.get(0)?, c.get(1)?);
+            Some(Found {
+                value: v.as_str().to_string(),
+                start: v.start(),
+                span: all.range(),
+            })
+        })
+        .collect()
+}
+
+/// True when a value is cut short and nothing else on the line could be the
+/// rest of it. A whole secret may stand beside its own short form.
+fn is_excused(line: &str, f: &Found, usable: usize) -> bool {
+    if !is_cut_short(&f.value, usable) {
+        return false;
+    }
+    let rest = format!("{} {}", &line[..f.span.start], &line[f.span.end..]);
+    cfg!(feature = "break_cut_rest_of_line") || !holds_secret_word(&rest)
+}
+
+/// True when a word of the text could be a secret. A word is judged whole
+/// and in its parts, so that `(example:Zq8w...)` does not hide one. A part
+/// of letters and digits that is long enough counts however few different
+/// characters it has.
+fn holds_secret_word(text: &str) -> bool {
+    let judged =
+        |w: &str| looks_random_cut(w) && !is_placeholder(w) && !is_cut_short(w, MIN_SECRET);
+    let long = |p: &str| {
+        p.len() >= MIN_SECRET
+            && p.bytes().any(|b| b.is_ascii_digit())
+            && p.bytes().any(|b| b.is_ascii_alphabetic())
+    };
+    text.split_whitespace().any(|w| {
+        judged(w)
+            || w.split(|c: char| !(c.is_alphanumeric() || "_-+/.~\u{2026}".contains(c)))
+                .any(judged)
+            || w.split(|c: char| !c.is_ascii_alphanumeric()).any(long)
+    })
+}
+
+/// True when one of the values found on the line is a secret. A bracketed
+/// note after a cut counts where the value is asked to look random, as it
+/// did before notes were read. It is not part of the value otherwise.
+fn holds_value(line: &str, values: Vec<Found>) -> bool {
+    let unnoted = without_cut_notes(line);
+    values.into_iter().any(|mut f| {
+        let random = looks_random_cut(&f.value);
+        // The note is blank in `unnoted`, so the value ends where it began.
+        let end = f.start + f.value.len();
+        f.value = unnoted[f.start..end]
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .to_string();
+        (random || looks_random_cut(&f.value))
+            && !f.value.contains("://")
+            && !is_placeholder(&f.value)
+            && !is_excused(&unnoted, &f, MIN_SECRET)
+    })
 }
 
 /// The kinds of secret found on one line.
@@ -227,22 +303,16 @@ fn secret_kinds(line: &str) -> Vec<&'static str> {
     if re!(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}").is_match(line) {
         kinds.push("json-web-token");
     }
-    let unnoted = without_cut_notes(line);
-    if re!(r"(?i)\bbearer\s+([A-Za-z0-9._~+/-]{24,})")
-        .captures_iter(&unnoted)
-        .any(|c| looks_random(&without_cuts(&c[1])) && !is_placeholder(&c[1], MIN_SECRET))
-    {
+    let bearer = re!(r"(?i)\bbearer\s+([A-Za-z0-9._~+/-]{24,})");
+    if holds_value(line, found(bearer, line)) {
         kinds.push("bearer-token");
     }
-    if url_passwords(line)
-        .iter()
-        .any(|p| !is_port(p) && !is_placeholder(p, MIN_URL_PASSWORD))
-    {
+    if url_passwords(line).iter().any(|f| {
+        !is_port(&f.value) && !is_placeholder(&f.value) && !is_excused(line, f, MIN_URL_PASSWORD)
+    }) {
         kinds.push("url-with-password");
     }
-    if credential_values(&unnoted).iter().any(|v| {
-        !v.contains("://") && looks_random(&without_cuts(v)) && !is_placeholder(v, MIN_SECRET)
-    }) {
+    if holds_value(line, credential_values(line)) {
         kinds.push("credential-assignment");
     }
     kinds
@@ -251,13 +321,13 @@ fn secret_kinds(line: &str) -> Vec<&'static str> {
 /// The passwords of `scheme://user:password@host` forms on one line. The
 /// password runs to the last `@` before the host, so a password that holds
 /// `@` or `/` is found whole. The user may be empty.
-fn url_passwords(line: &str) -> Vec<String> {
+fn url_passwords(line: &str) -> Vec<Found> {
     let re = if cfg!(feature = "break_url_password_span") {
         re!(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s:/@]+:([^\s/@]{3,})@")
     } else {
         re!(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s:/@]*:(\S{3,})@[^\s@/?#]+")
     };
-    re.captures_iter(line).map(|c| c[1].to_string()).collect()
+    found(re, line)
 }
 
 /// `host:8443/path@x` is a port and a path, not a password.
@@ -268,7 +338,7 @@ fn is_port(p: &str) -> bool {
 /// The values assigned to a credential name on one line. The name may sit
 /// inside a longer name joined by `_` or `-` (`GITHUB_TOKEN`,
 /// `DB_PASSWORD`), in quotes, or in markdown emphasis (`**token**:`).
-fn credential_values(line: &str) -> Vec<String> {
+fn credential_values(line: &str) -> Vec<Found> {
     let re = if cfg!(feature = "break_credential_names") {
         re!(
             r#"(?i)\b(?:password|passwd|pwd|secret|api[_-]?key|apikey|access[_-]?token|auth[_-]?token|token|client[_-]?secret)\b["']?\s*[:=]\s*["']?([^\s"'`,;]{12,})"#
@@ -278,7 +348,7 @@ fn credential_values(line: &str) -> Vec<String> {
             r#"(?i)(?:^|[^A-Za-z0-9])(?:(?:aws[_ -]?)?secret[_ -]?access[_ -]?key|secret[_ -]?key|private[_ -]?key|password|passwd|pwd|secret|api[_-]?key|apikey|access[_-]?token|auth[_-]?token|token|client[_-]?secret)["'*_`]*\s*[:=]\s*["'*_`]*([^\s"'`,;*]{12,})"#
         )
     };
-    re.captures_iter(line).map(|c| c[1].to_string()).collect()
+    found(re, line)
 }
 
 /// Check 6. Fails the push. It has its own walk over every file but

@@ -1291,8 +1291,10 @@ the files and takes the base from schema version 0 to 1. The second adds
 folder with uncommitted changes, so the commit cannot wait.
 
 1. Run the command above without `--dry-run`. It never commits. It prints
-   what it moved, then each line in your notes that still names an old path,
-   with its file and line number, then that a second run is needed.
+   what it moved, then the lines it found in your notes that still name an
+   old path, with file and line number, then that a second run is needed. It
+   does not find a path with a space in its name in plain text or backticks:
+   search for those by hand.
 2. Fix the lines it listed. It does not change them for you. For example,
    `stack.md` becomes `users/<your-folder>/stack.md`. Keep the list: the
    second run does not print it again.

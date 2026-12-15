@@ -2475,7 +2475,7 @@ fn a_cut_value_does_not_hide_the_rest_of_the_line() {
         format!("token: {head}...[truncated] (example:{tail})"),
         format!("token: {head}... {tail}"),
         format!("{tail} is the end of token: {head}..."),
-        format!("token: {head}\u{2026} then more words and {tail}."),
+        format!("token: {}\u{2026} then more words and {tail}.", part(11)),
         // Long, with a digit, but made of few characters.
         format!("token: {head}... aabbaabbaab1"),
     ] {
@@ -2532,8 +2532,9 @@ fn reported_in_0_3_0(line: &str) -> bool {
             && v.chars().any(char::is_alphabetic)
             && entropy >= 3.0
     };
-    let token = regex::Regex::new(r#"token:\s*([^\s"'`,;*]{12,})"#).unwrap();
-    let bearer = regex::Regex::new(r"Bearer\s+([A-Za-z0-9._~+/-]{24,})").unwrap();
+    use crate::notes::re;
+    let token = re!(r#"token:\s*([^\s"'`,;*]{12,})"#);
+    let bearer = re!(r"Bearer\s+([A-Za-z0-9._~+/-]{24,})");
     [token, bearer]
         .iter()
         .flat_map(|r| r.captures_iter(line))

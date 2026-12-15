@@ -288,6 +288,11 @@ fn plain_words(l: &str) -> impl Iterator<Item = &str> {
             let w = w.trim_matches(|c: char| {
                 "[]*'!?\u{2018}\u{2019}\u{201c}\u{201d}\u{ab}\u{bb}\u{61f}".contains(c)
             });
+            // `overview.md's` names overview.md.
+            let w = w
+                .strip_suffix("'s")
+                .or_else(|| w.strip_suffix("\u{2019}s"))
+                .unwrap_or(w);
             let w = w.trim_end_matches('.');
             w.strip_prefix('_')
                 .and_then(|w| w.strip_suffix('_'))

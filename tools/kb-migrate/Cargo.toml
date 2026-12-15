@@ -37,6 +37,7 @@ break_migrate_old_paths = ["guard-removal"]
 break_migrate_longer_path = ["guard-removal"]
 break_migrate_unread = ["guard-removal"]
 break_migrate_second_run = ["guard-removal"]
+break_migrate_control = ["guard-removal"]
 
 [dependencies]
 # The same rule for a person's folder name that the server applies.

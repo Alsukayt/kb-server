@@ -10,9 +10,10 @@ No migration, no new secret and no new setting.
 
 ### Added
 
-- `kb-migrate` lists every line that still names a path it moves, with the
-  file and the line number, after the first run and on a dry run. It does not
-  change them.
+- `kb-migrate` lists the lines it finds that still name a path it moves, with
+  the file and the line number, after the first run and on a dry run. It does
+  not change them. A path with a space in its name is not found in plain text
+  or backticks.
 - `kb-migrate` says at the end of the first run on a flat base that a second
   run is needed, and prints the command. docs/SETUP.md and docs/SETUP.ar.md
   describe both runs in step 15, with what to look at in the notes after them.
@@ -25,7 +26,8 @@ No migration, no new secret and no new setting.
   dots, or with the one character ellipsis, when fewer than 12 characters of
   it are left (3 for a password in an address). A note of plain words in
   brackets right after the dots, such as `...[truncated token]`, does not
-  count as part of the value.
+  count as part of the value. The value is still reported when another word
+  on its line could be the rest of it.
 
 ### Security
 

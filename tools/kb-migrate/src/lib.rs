@@ -148,10 +148,21 @@ pub enum Action {
 impl fmt::Display for Action {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Action::Move { from, to } => write!(f, "move {from} -> {to}"),
-            Action::Create { path } => write!(f, "create {path}"),
+            Action::Move { from, to } => write!(f, "move {} -> {}", clean(from), clean(to)),
+            Action::Create { path } => write!(f, "create {}", clean(path)),
         }
     }
+}
+
+/// Control characters never reach the output, so a file name cannot forge a
+/// line or steer the terminal. kb-checks does the same in its report.
+fn clean(s: &str) -> String {
+    if cfg!(feature = "break_migrate_control") {
+        return s.to_owned();
+    }
+    s.chars()
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect()
 }
 
 /// Why the script did nothing.
@@ -519,13 +530,16 @@ pub fn closing_lines(done: &Done, folder: &Path, dry_run: bool) -> Vec<String> {
         for o in &done.old_paths {
             out.push(format!(
                 "  {} line {}: {} {verb} {}",
-                o.file, o.line, o.from, o.to
+                clean(&o.file),
+                o.line,
+                clean(&o.from),
+                clean(&o.to)
             ));
         }
     }
     if !done.unread.is_empty() {
         out.push("these could not be searched for old paths. Look at them by hand:".to_owned());
-        out.extend(done.unread.iter().map(|u| format!("  {u}")));
+        out.extend(done.unread.iter().map(|u| format!("  {}", clean(u))));
     }
     if cfg!(feature = "break_migrate_second_run") {
         return out;
@@ -536,7 +550,7 @@ pub fn closing_lines(done: &Done, folder: &Path, dry_run: bool) -> Vec<String> {
     ));
     out.push("  1. fix the lines listed above, if any".to_owned());
     out.push("  2. review with git status, then commit".to_owned());
-    let folder = folder.display().to_string();
+    let folder = clean(&folder.display().to_string());
     let quote = if folder.contains(' ') { "\"" } else { "" };
     out.push(format!(
         "  3. cargo run -p kb-migrate -- {quote}{folder}{quote}"

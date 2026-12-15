@@ -5,6 +5,8 @@
 //! path counts from the root of the notes, the way the tools read it, and a
 //! path with `..` counts from the folder of the note. A path that is only a
 //! part of a longer one, such as `users/<login>/stack.md`, is another path.
+//! A path with a space in it is found in a link only, not in backticks or
+//! plain text, because nothing there says where it ends.
 
 use std::collections::HashSet;
 use std::fs;
@@ -158,7 +160,8 @@ impl Moved<'_> {
         let mut rest = blank(line, re!(r#"[A-Za-z][A-Za-z0-9+.-]*://[^\s)>\]"'`|]*"#));
         let wiki = re!(r"\[\[([^\]|#]+)[^\]]*\]\]");
         for c in wiki.captures_iter(&rest) {
-            let target = c[1].trim();
+            // In a table the bar of an alias is written `\|`.
+            let target = c[1].trim().trim_end_matches('\\');
             // Obsidian leaves out `.md`. A wikilink names a note, never a
             // folder.
             let named = match self.judge(target, file, Form::Whole) {
@@ -259,8 +262,11 @@ fn path_words(line: &str) -> Vec<(usize, &str)> {
         if bare.starts_with(|c: char| c.is_ascii_alphanumeric()) {
             word = bare;
         }
-        if let Some(w) = word.strip_prefix('_').and_then(|w| w.strip_suffix('_')) {
-            word = w;
+        // Emphasis on both sides: `_a.md_`, `__a.md__`, `~~a.md~~`.
+        for mark in ['_', '~'] {
+            while let Some(w) = word.strip_prefix(mark).and_then(|w| w.strip_suffix(mark)) {
+                word = w;
+            }
         }
         out.push((m.start(), word));
     }

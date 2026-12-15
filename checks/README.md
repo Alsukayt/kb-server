@@ -222,7 +222,8 @@ A value is a placeholder, and is skipped, when:
   right after the dots, as in `...[truncated token]`, is not part of the
   value when it holds plain words only (letters, no word of 12 or more, no
   capital inside a word, a number of up to three digits) and the value does
-  not go on after it;
+  not go on after it. A cut value is still reported when another word on its
+  line could be the rest of it;
 - it is one placeholder word, or it is 40 characters or shorter and one of
   its words is a placeholder word. A word is a run of letters and digits, so
   `your-token-here` is a placeholder and `yourZq8w...` is not.
@@ -230,6 +231,11 @@ A value is a placeholder, and is skipped, when:
 The placeholder words: example, changeme, placeholder, your, dummy, sample,
 redacted, todo, password, passwd, pass, secret, here, fake, none, null,
 hidden, masked.
+
+Accepted trade-offs: a secret cut into pieces that are each shorter than 12
+characters is not found, and neither is the real start of a cut secret. In
+return, a cut value is reported when an unrelated long code, such as a commit
+sha, stands on its line.
 
 Known limits: a token split across two lines is not found, and neither is
 the body of a private key whose `-----BEGIN` line was removed.

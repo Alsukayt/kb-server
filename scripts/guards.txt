@@ -862,3 +862,12 @@ kb-checks break_cut_length a_full_token_before_a_bracketed_note_is_found
 # A bracketed note after the dots is skipped only when it is plain words and
 # the value does not go on inside or after it.
 kb-checks break_cut_note a_token_that_continues_at_a_bracketed_note_is_found
+# A cut value does not hide another word of its line that could be the rest
+# of it, and dots do not make a whole token look less random.
+kb-checks break_cut_rest_of_line a_cut_value_does_not_hide_the_rest_of_the_line
+kb-checks break_cut_rest_of_line no_line_with_a_long_run_is_quieter_than_in_0_3_0
+kb-checks break_cut_entropy a_whole_token_of_few_characters_before_dots_is_found
+kb-checks break_cut_entropy no_line_with_a_long_run_is_quieter_than_in_0_3_0
+# The list of old paths reads every form, and prints no control character.
+kb-migrate break_migrate_old_paths old_paths_are_found_in_every_form
+kb-migrate break_migrate_control control_characters_in_a_path_are_not_printed
