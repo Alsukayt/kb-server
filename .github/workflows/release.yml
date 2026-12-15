@@ -17,6 +17,14 @@ on:
 # Nothing may write by default. Only the release job asks for contents write.
 permissions: {}
 
+env:
+  # No incremental data: no job builds the same code twice.
+  CARGO_INCREMENTAL: "0"
+  # Limits of scripts/disk-check.sh. The runners have small drives, so these are
+  # lower than the local defaults of 50 and 20.
+  KB_DISK_MIN_FREE_GB: "5"
+  KB_TARGET_MAX_GB: "10"
+
 jobs:
   guards:
     runs-on: ubuntu-latest

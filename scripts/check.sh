@@ -2,6 +2,7 @@
 # Runs every local check in order. Output goes to logs/check.log.
 set -u -o pipefail
 cd "$(dirname "$0")/.."
+bash scripts/disk-check.sh || exit 1
 mkdir -p logs
 log=logs/check.log
 : > "$log"

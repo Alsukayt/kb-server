@@ -5,8 +5,12 @@
 $ErrorActionPreference = 'Continue'
 $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 $root = Split-Path -Parent $PSScriptRoot
-New-Item -ItemType Directory -Force "$root\target\selftest" | Out-Null
-$env:CARGO_TARGET_DIR = "$root\target\selftest"
+# A folder inside the target folder in use, as a full path because the
+# scenarios run in other folders.
+$inUse = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'target' }
+$oldTarget = $env:CARGO_TARGET_DIR
+$env:CARGO_TARGET_DIR = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($root, $inUse, 'selftest'))
+New-Item -ItemType Directory -Force $env:CARGO_TARGET_DIR | Out-Null
 # The scenarios must not depend on how full this drive is. The disk check has
 # scenarios of its own, which set their own limits.
 $env:KB_DISK_MIN_FREE_GB = '0'; $env:KB_TARGET_MAX_GB = '1000'
@@ -509,6 +513,7 @@ Write-Output "FAILCOUNT=`$(`$global:KbStepFail)"
 }
 finally {
     Remove-Item -Recurse -Force -LiteralPath $work -ErrorAction SilentlyContinue
+    [Environment]::SetEnvironmentVariable('CARGO_TARGET_DIR', $oldTarget)
 }
 Write-Output "self test: $($script:pass) passed, $($script:failn) failed"
 if ($script:failn -ne 0) { exit 1 }

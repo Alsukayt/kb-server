@@ -63,6 +63,21 @@ run every guard. To run one shard yourself, set the two variables and run
 Read the header of `scripts/guards.txt` for the line format. A pass criterion
 that a broken system would also satisfy measures nothing.
 
+## Build size
+
+Every guard line builds its crate once more, so a full run writes many
+gigabytes. The guard removal builds without incremental data in a folder of
+its own, `guard-removal` inside the target folder, and removes it when it
+ends. Set `KB_GUARD_TARGET_DIR` to use another folder. Set `CARGO_TARGET_DIR`
+to build on another drive. The check scripts refuse to start with under 50 GB
+free on that drive, or with a target folder over 20 GB. Change these limits
+with `KB_DISK_MIN_FREE_GB` and `KB_TARGET_MAX_GB`. The dev and test profiles
+keep line numbers only, so remove `debug` from `Cargo.toml` for a while if you
+need a debugger. While you work on one crate, run its guards alone with
+`bash scripts/remove-guards.sh --crate kb-core` or
+`scripts/remove-guards.ps1 -Crate kb-core`. That is a partial run: run the
+whole check before you send the change.
+
 ## Fixes start with failing tests
 
 For a review finding or a bug, write the tests first. Run them and see them

@@ -8,6 +8,14 @@ on:
 permissions:
   contents: read
 
+env:
+  # No incremental data: no job builds the same code twice.
+  CARGO_INCREMENTAL: "0"
+  # Limits of scripts/disk-check.sh. The runners have small drives, so these are
+  # lower than the local defaults of 50 and 20.
+  KB_DISK_MIN_FREE_GB: "5"
+  KB_TARGET_MAX_GB: "10"
+
 # The guard removal runs cargo test once per line of scripts/guards.txt, so it
 # is split. The check job runs every other check and skips the guard step
 # (KB_SKIP_GUARDS, which check.sh accepts only in CI). The guards job runs
@@ -54,6 +62,9 @@ jobs:
     env:
       KB_GUARD_SHARD: ${{ matrix.shard }}
       KB_GUARD_SHARDS: 6
+      # Build in target/, which the cache action below saves, and remove
+      # nothing. The runner is thrown away after the job.
+      KB_GUARD_KEEP: "1"
     steps:
       # actions/checkout v7.0.1, pinned to a full commit sha.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

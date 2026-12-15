@@ -6,8 +6,10 @@
 set -u -o pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 export PATH="$HOME/.cargo/bin:$PATH"
-mkdir -p "$root/target/selftest"
-CARGO_TARGET_DIR=$(cygpath -m "$root/target/selftest" 2>/dev/null || echo "$root/target/selftest")
+# A folder inside the target folder in use, as a full path because the
+# scenarios run in other folders.
+selftarget=$(cd "$root" && mkdir -p "${CARGO_TARGET_DIR:-target}/selftest" && cd "${CARGO_TARGET_DIR:-target}/selftest" && pwd) || exit 1
+CARGO_TARGET_DIR=$(cygpath -m "$selftarget" 2>/dev/null || echo "$selftarget")
 export CARGO_TARGET_DIR
 # The scenarios must not depend on how full this drive is. The disk check has
 # scenarios of its own, which set their own limits.

@@ -78,6 +78,14 @@ getrandom03 = { package = "getrandom", version = "0.3", features = ["wasm_js"] }
 getrandom04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
 uuid = { version = "1", features = ["js"] }
 
+# Line numbers in backtraces, without the data a debugger needs. The same
+# setting as in the workspace Cargo.toml.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.test]
+debug = "line-tables-only"
+
 [profile.release]
 opt-level = "z"
 lto = true

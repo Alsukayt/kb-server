@@ -27,6 +27,14 @@ rust-version = "1.100"
 [workspace.dependencies]
 kb-core = { path = "src/core" }
 
+# Line numbers in backtraces, without the data a debugger needs. It keeps the
+# test programs small: every guard line builds one more of them.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.test]
+debug = "line-tables-only"
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
