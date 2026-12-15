@@ -453,15 +453,52 @@ pub fn plan(opts: &Options) -> Result<Vec<Action>, Refusal> {
     Ok(actions)
 }
 
+/// One place in the base that names a path the migration moves.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OldPath {
+    /// The file that names it: where it is now, or on a dry run still is.
+    pub file: String,
+    /// The line, counted from 1.
+    pub line: usize,
+    /// The old path as it is named, relative to the root of the notes.
+    pub from: String,
+    /// The path that takes its place.
+    pub to: String,
+}
+
+/// What a run did, or on a dry run would do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Done {
+    /// The changes.
+    pub actions: Vec<Action>,
+    /// Every place that still names a moved path. Listed, never rewritten.
+    pub old_paths: Vec<OldPath>,
+    /// Notes that could not be searched for old paths.
+    pub unread: Vec<String>,
+}
+
 /// Plans, and unless this is a dry run, makes the changes. Returns what was
 /// done, or what would be done on a dry run. Never commits.
-pub fn run(opts: &Options) -> Result<Vec<Action>, Refusal> {
+pub fn migrate(opts: &Options) -> Result<Done, Refusal> {
     let actions = plan(opts)?;
-    if opts.dry_run && !cfg!(feature = "break_migrate_dry_run") {
-        return Ok(actions);
+    if !opts.dry_run || cfg!(feature = "break_migrate_dry_run") {
+        apply(opts, &actions)?;
     }
-    apply(opts, &actions)?;
-    Ok(actions)
+    Ok(Done {
+        actions,
+        old_paths: Vec::new(),
+        unread: Vec::new(),
+    })
+}
+
+/// The changes of [`migrate`] alone.
+pub fn run(opts: &Options) -> Result<Vec<Action>, Refusal> {
+    migrate(opts).map(|d| d.actions)
+}
+
+/// The lines the tool prints after the changes of the first migration.
+pub fn closing_lines(_done: &Done, _folder: &Path, _dry_run: bool) -> Vec<String> {
+    Vec::new()
 }
 
 /// What `apply` did so far, so that it can be undone.

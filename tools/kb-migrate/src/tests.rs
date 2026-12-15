@@ -831,3 +831,180 @@ fn migrate2_writes_the_log_limits() {
     assert!(text.contains("\nlog_warn_bytes = 65536\n"), "{text}");
     assert!(text.contains("\nlog_max_bytes = 131072\n"), "{text}");
 }
+
+// Notes that still name the old paths, and the second run.
+
+fn dry(fx: &Fx) -> Options {
+    let mut o = fx.opts();
+    o.dry_run = true;
+    o
+}
+
+/// `file:line from` for each old path listed.
+fn named(list: &[crate::OldPath]) -> Vec<String> {
+    list.iter()
+        .map(|o| format!("{}:{} {}", o.file, o.line, o.from))
+        .collect()
+}
+
+/// The old paths a dry run lists for one line in guide.md.
+fn named_in(line: &str) -> Vec<String> {
+    let mut files = FLAT.to_vec();
+    files.push(("guide.md", line));
+    let fx = Fx::plain(&files);
+    let done = crate::migrate(&dry(&fx)).expect("dry run");
+    done.old_paths.into_iter().map(|o| o.from).collect()
+}
+
+#[test]
+fn old_paths_are_listed_with_file_and_line() {
+    let mut files = FLAT.to_vec();
+    files.push((
+        "guide.md",
+        "# Guide\n\nTone: [tone](preferences.md#tone).\nTools: `stack.md` and\nabout-me.md, then personal/diary.md.\n",
+    ));
+    files.push(("projects/boat/overview.md", "See ../../about-me.md\n"));
+    files.push(("personal/plan.md", "Read stack.md\n"));
+    let guide = [
+        "guide.md:3 preferences.md",
+        "guide.md:4 stack.md",
+        "guide.md:5 about-me.md",
+        "guide.md:5 personal/diary.md",
+    ];
+    let fx = Fx::clone(&files);
+    let before = fx.snapshot();
+    let listed = crate::migrate(&dry(&fx)).expect("dry run");
+    let mut want = guide.to_vec();
+    want.extend([
+        "personal/plan.md:1 stack.md",
+        "projects/boat/overview.md:1 about-me.md",
+    ]);
+    assert_eq!(named(&listed.old_paths), want);
+    assert_eq!(before, fx.snapshot(), "the list must change nothing");
+    // After the move the same places, at the paths the files have now.
+    let done = crate::migrate(&fx.opts()).expect("migration");
+    let mut want = guide.to_vec();
+    want.extend([
+        "projects/boat/overview.md:1 about-me.md",
+        "users/sample-user/personal/plan.md:1 stack.md",
+    ]);
+    assert_eq!(named(&done.old_paths), want);
+    assert_eq!(done.old_paths[3].to, "users/sample-user/personal/diary.md");
+    assert!(done.unread.is_empty());
+    // Listed, never rewritten.
+    assert_eq!(fx.text("guide.md"), files[files.len() - 3].1);
+}
+
+#[test]
+fn old_paths_are_found_in_every_form() {
+    for (line, want) in [
+        ("[a](stack.md)", "stack.md"),
+        ("[a](<stack.md>)", "stack.md"),
+        ("[a](./stack.md \"Tools\")", "stack.md"),
+        ("[a](/stack.md)", "stack.md"),
+        ("[a]: stack.md", "stack.md"),
+        ("[[stack]]", "stack.md"),
+        ("[[stack.md|tools]]", "stack.md"),
+        ("![[stack#Phone]]", "stack.md"),
+        ("[[personal/diary]]", "personal/diary"),
+        ("`stack.md`", "stack.md"),
+        ("`cat stack.md`", "stack.md"),
+        ("`personal`", "personal"),
+        ("[a](personal/)", "personal"),
+        ("Read stack.md.", "stack.md"),
+        ("Read **stack.md**, then _stack.md_", "stack.md"),
+        ("(stack.md)", "stack.md"),
+        ("@stack.md", "stack.md"),
+        ("اقرأ stack.md، ثم وstack.md", "stack.md"),
+        ("Keep it in personal/ only", "personal"),
+        ("Keep it in personal/diary.", "personal/diary"),
+        ("Gone: personal/lost.md", "personal/lost.md"),
+        ("    stack.md", "stack.md"),
+        ("personal\\diary.md", "personal/diary.md"),
+    ] {
+        assert_eq!(named_in(line), vec![want], "{line}");
+    }
+    assert_eq!(named_in("```\ncat stack.md\n```"), vec!["stack.md"]);
+}
+
+#[test]
+fn a_longer_path_is_not_an_old_path() {
+    for line in [
+        "users/sample-user/stack.md",
+        "`users/sample-user/stack.md`",
+        "[a](users/sample-user/personal/diary.md)",
+        "[[users/sample-user/stack]]",
+        "`users/<login>/stack.md` and users/<login>/personal/",
+        "users/*/stack.md and users/{login}/stack.md",
+        "projects/boat/stack.md",
+        "my-stack.md and stack.md.bak and stack.mdx and ~/stack.md",
+        "قديم/stack.md",
+        "https://example.invalid/stack.md",
+        "[a](https://example.invalid/personal/diary.md)",
+        "../stack.md",
+        "impersonal/diary.md",
+    ] {
+        assert_eq!(named_in(line), Vec::<String>::new(), "{line}");
+    }
+}
+
+#[test]
+fn ordinary_words_and_files_that_do_not_move_are_not_listed() {
+    for line in [
+        "A personal note about the stack, my preferences and a profile.",
+        "personal/professional balance",
+        "[[personal]]",
+        // FLAT has no profile.md, so nothing moves from there.
+        "profile.md",
+        "glossary.md",
+    ] {
+        assert_eq!(named_in(line), Vec::<String>::new(), "{line}");
+    }
+}
+
+#[test]
+fn a_note_that_cannot_be_searched_is_named() {
+    let fx = Fx::plain(FLAT);
+    fs::write(fx.dir.join("wide.md"), [0xFF, 0xFE, b's', 0, b't', 0]).unwrap();
+    fs::write(fx.dir.join("photo.png"), [0u8, 1, 2, 0xFF]).unwrap();
+    let done = crate::migrate(&dry(&fx)).expect("dry run");
+    assert_eq!(done.unread, vec!["wide.md"]);
+}
+
+#[test]
+fn the_first_run_says_a_second_is_needed_and_the_second_works() {
+    let fx = Fx::clone(FLAT);
+    let says = |d: &crate::Done, dry_run| {
+        crate::closing_lines(d, Path::new("my-notes"), dry_run).join("\n")
+    };
+    let listed = crate::migrate(&dry(&fx)).expect("dry run");
+    let text = says(&listed, true);
+    assert!(text.contains("second run"), "{text}");
+    let done = crate::migrate(&fx.opts()).expect("first run");
+    let text = says(&done, false);
+    assert!(text.contains("schema version 1"), "{text}");
+    assert!(text.contains("second run"), "{text}");
+    assert!(text.contains("commit"), "{text}");
+    assert!(text.contains("kb-migrate -- my-notes"), "{text}");
+    // Why the commit stands between: the second run wants a clean clone.
+    assert_eq!(
+        crate::run_limits(&fx.dir, false).expect_err("dirty"),
+        Refusal::Dirty
+    );
+    fx.commit_all();
+    crate::run_limits(&fx.dir, false).expect("second run");
+    assert_eq!(fx.text(SCHEMA_PATH), "version = 2\n");
+}
+
+#[test]
+fn the_closing_lines_name_each_old_path() {
+    let mut files = FLAT.to_vec();
+    files.push(("guide.md", "x\nstack.md\n"));
+    let fx = Fx::plain(&files);
+    let done = crate::migrate(&fx.opts()).expect("migration");
+    let text = crate::closing_lines(&done, &fx.dir, false).join("\n");
+    assert!(
+        text.contains("guide.md line 2: stack.md is now users/sample-user/stack.md"),
+        "{text}"
+    );
+}

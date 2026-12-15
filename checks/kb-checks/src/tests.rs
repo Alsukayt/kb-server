@@ -2222,3 +2222,183 @@ fn entity_frontmatter_aliases_is_not_read() {
     let fx = Fx::new(&[("people/a.md", a), ("people/b.md", &b)]);
     assert!(fx.lines(11).is_empty(), "{:?}", fx.lines(11));
 }
+
+// Check 1 in plain text: a path written without a link or backticks.
+
+const W_PLAIN: &str = "path named in plain text is not in the notes";
+
+fn router(text: &str) -> Fx {
+    Fx::new(&[
+        ("README.md", text),
+        ("glossary.md", "x\n"),
+        ("projects/boat/overview.md", "x\n"),
+        ("recipes/soup.md", "x\n"),
+    ])
+}
+
+/// The lines of the router that check 1 warns about for plain text.
+fn plain_lines(text: &str) -> Vec<usize> {
+    let mut out = Vec::new();
+    for l in router(text).lines(1) {
+        let f: Vec<&str> = l.split('\t').collect();
+        assert_eq!(f[..3], ["1", "warn", "README.md"], "{l}");
+        assert_eq!(f[4], W_PLAIN, "{l}");
+        out.push(f[3].parse().unwrap());
+    }
+    out
+}
+
+#[test]
+fn router_plain_text_missing_path_warns() {
+    for line in [
+        "- Garden plan: projects/garden/overview.md",
+        "- Garden plan: projects/garden/overview.md.",
+        "- Garden plan (projects/garden/overview.md#now)",
+        "- Garden plan: **projects/garden/overview.md**, read it first",
+        "- Garden plan: ./projects/garden/overview.md",
+        "- Garden plan: projects/garden/overview",
+        "- Garden plan: recipes/bread",
+        "| garden | projects/garden/overview.md |",
+        "|garden|projects/garden/overview.md|",
+        "- Garden plan: seeds/list.md",
+        "- Garden plan: garden.md",
+        "- خطة الحديقة: projects/garden/overview.md، اقرأه أولا",
+        "- خطة الحديقة وprojects/garden/overview.md",
+        "- Garden plan: ../garden.md",
+    ] {
+        assert_eq!(plain_lines(&format!("# R\n\n{line}\n")), vec![3], "{line}");
+    }
+}
+
+#[test]
+fn router_plain_text_path_that_exists_is_quiet() {
+    let text = "- Words: glossary.md, ./glossary.md and /glossary.md#terms\n\
+                - Boat: projects/boat/overview.md or projects/boat/overview\n\
+                - The folder projects/boat holds it, وglossary.md too\n";
+    assert_eq!(plain_lines(text), Vec::<usize>::new());
+}
+
+#[test]
+fn router_plain_text_warning_never_fails_the_run() {
+    let fx = router("- Garden plan: projects/garden/overview.md\n");
+    assert_eq!(fx.lines(1).len(), 1);
+    assert!(!fx.report().has_failures());
+}
+
+#[test]
+fn router_plain_text_urls_are_not_paths() {
+    let text = "See https://example.invalid/projects/gone.md and\n\
+                www.example.invalid/gone.md and example.invalid/docs/gone.md\n\
+                or mailto:ann@example.invalid or C:/notes/gone.md\n\
+                or C:\\notes\\gone.md or ~/gone.md or <https://example.invalid/a.md>\n";
+    assert_eq!(plain_lines(text), Vec::<usize>::new());
+}
+
+#[test]
+fn router_plain_text_placeholders_are_not_paths() {
+    let text = "Each person has users/<login>/README.md and users/<login>/stack.md.\n\
+                Logs are projects/boat/log/YYYY-MM.md and projects/*/overview.md.\n\
+                Also projects/{name}/overview.md, projects/$NAME/overview.md,\n\
+                projects/[slug]/overview.md, projects/.../overview.md and *.md files.\n";
+    assert_eq!(plain_lines(text), Vec::<usize>::new());
+}
+
+#[test]
+fn router_plain_text_code_blocks_are_not_read() {
+    let text = "---\ntitle: gone.md\n---\n# R\n\n\
+                ```\nprojects/gone/a.md\n```\n\n\
+                ~~~\nprojects/gone/b.md\n~~~\n\n\
+                Run this:\n\n    cat projects/gone/c.md\n\n    cat projects/gone/d.md\n\n\
+                Run `cat projects/gone/e.md` too.\n";
+    assert_eq!(plain_lines(text), Vec::<usize>::new());
+}
+
+#[test]
+fn router_plain_text_in_a_nested_list_is_read() {
+    let text = "- Garden\n\n    - Plan: projects/garden/overview.md\n";
+    assert_eq!(plain_lines(text), vec![3]);
+}
+
+#[test]
+fn router_plain_text_ordinary_words_are_quiet() {
+    let text = "Use and/or, CI/CD, 24/7, 12/2026, n/a and read/write freely.\n\
+                The folders projects/ and projects/boat/log/ hold more.\n\
+                An image is projects/boat/hull.png.\n";
+    assert_eq!(plain_lines(text), Vec::<usize>::new());
+}
+
+#[test]
+fn router_link_is_judged_once() {
+    let fx = router("- [projects/gone.md](projects/gone.md) and [[projects/gone]]\n");
+    assert_eq!(
+        fx.lines(1),
+        vec!["1\tfail\tREADME.md\t1\tpath named in the router does not exist"]
+    );
+}
+
+// Check 6 and a value that was cut short with dots.
+
+/// Letters and digits, `n` of them, all different enough to look random.
+fn part(n: usize) -> String {
+    join(&["Ab1Cd2Ef3Gh4", "Ij5Kl6Mn7Op8Qr9"])[..n].to_string()
+}
+
+#[test]
+fn a_value_cut_short_with_dots_is_quiet() {
+    let text = [
+        format!("token: {}...", part(9)),
+        format!("token: {}...", part(11)),
+        format!("token: {}....", part(9)),
+        format!("password = \"{}......\"", part(8)),
+        format!("api_key: {}\u{2026}", part(11)),
+        format!("api_key: {}...{}", part(4), &part(9)[5..]),
+        format!("api_key: ...{}", part(10)),
+        "postgres://admin:...@db.example.invalid/x".to_string(),
+        "postgres://admin:....@db.example.invalid/x".to_string(),
+    ]
+    .join("\n");
+    let fx = Fx::new(&[("a.md", &text)]);
+    assert_eq!(fx.lines(6), Vec::<String>::new());
+}
+
+#[test]
+fn a_full_token_followed_by_dots_is_found() {
+    for dots in ["...", "....", "..........", "\u{2026}", "\u{2026}..."] {
+        for n in [12, 14, 27] {
+            assert_secret(
+                &format!("token: {}{dots}", part(n)),
+                "credential-assignment",
+            );
+            assert_secret(
+                &format!("token: {dots}{}", part(n)),
+                "credential-assignment",
+            );
+        }
+        assert_secret(
+            &format!("Authorization: Bearer {}{dots}", part(27)),
+            "bearer-token",
+        );
+        assert_secret(&format!("{}{dots}", github_token()), "github-token");
+        assert_secret(
+            &format!("postgres://admin:{}{dots}@db.example.invalid/x", part(8)),
+            "url-with-password",
+        );
+    }
+}
+
+#[test]
+fn a_token_with_dots_inside_is_found() {
+    for value in [
+        // Dots that cut nothing: the parts together are long enough.
+        format!("{}...{}", part(7), &part(14)[7..]),
+        format!("{}....{}", part(7), &part(14)[7..]),
+        format!("{}\u{2026}{}", part(6), &part(12)[6..]),
+        // Many short parts add up too.
+        format!("{}...{}...{}", part(4), &part(8)[4..], &part(12)[8..]),
+        // One or two dots are never a cut.
+        format!("{}.{}", part(4), &part(11)[4..]),
+        format!("{}..{}", part(4), &part(11)[4..]),
+    ] {
+        assert_secret(&format!("token: {value}"), "credential-assignment");
+    }
+}
