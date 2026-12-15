@@ -10,6 +10,8 @@ if ($env:KB_SKIP_GUARDS) {
     if ($env:KB_SKIP_GUARDS -eq '1' -and $env:GITHUB_ACTIONS -eq 'true') { $skipGuards = $true }
     else { Write-Output 'KB_SKIP_GUARDS is allowed only as 1 in CI, where the guard jobs run elsewhere. Unset it to run every check.'; exit 1 }
 }
+& "$PSScriptRoot/disk-check.ps1"
+if ($LASTEXITCODE -ne 0) { exit 1 }
 New-Item -ItemType Directory -Force logs | Out-Null
 . "$PSScriptRoot/step-lib.ps1"
 Initialize-Steps (Join-Path (Get-Location) 'logs/check.log')

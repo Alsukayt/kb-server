@@ -6,9 +6,14 @@
 set -u -o pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 export PATH="$HOME/.cargo/bin:$PATH"
-mkdir -p "$root/target/selftest"
-CARGO_TARGET_DIR=$(cygpath -m "$root/target/selftest" 2>/dev/null || echo "$root/target/selftest")
+# A folder inside the target folder in use, as a full path because the
+# scenarios run in other folders.
+selftarget=$(cd "$root" && mkdir -p "${CARGO_TARGET_DIR:-target}/selftest" && cd "${CARGO_TARGET_DIR:-target}/selftest" && pwd) || exit 1
+CARGO_TARGET_DIR=$(cygpath -m "$selftarget" 2>/dev/null || echo "$selftarget")
 export CARGO_TARGET_DIR
+# The scenarios must not depend on how full this drive is. The disk check has
+# scenarios of its own, which set their own limits.
+export KB_DISK_MIN_FREE_GB=0 KB_TARGET_MAX_GB=1000
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 pass=0; failn=0
@@ -225,6 +230,124 @@ check "guards: a shard with no lines passes when the file has guards" empty_shar
 shard_run 'kb-core g0 g0\nkb-core g1\n' KB_GUARD_SHARD=1 KB_GUARD_SHARDS=2
 check "guards: a bad line fails every shard" failed_with "BAD LINE"
 
+# The build folder of the guard removal. This fake cargo records how it was
+# called, leaves a file in the target folder as a build would, and can stop
+# the script that called it, named in STOP_PID_FILE.
+mkdir -p "$work/buildcargo"
+cat > "$work/buildcargo/cargo" <<'EOF2'
+#!/usr/bin/env bash
+echo "incremental=${CARGO_INCREMENTAL:-unset} target=${CARGO_TARGET_DIR:-unset} $*" >> "$REC"
+mkdir -p "$CARGO_TARGET_DIR/debug"; echo x > "$CARGO_TARGET_DIR/debug/built"
+if [ -n "${STOP_PID_FILE:-}" ]; then kill -TERM "$(cat "$STOP_PID_FILE")"; exit 1; fi
+prev=''; f=''
+for a in "$@"; do [ "$prev" = "--features" ] && f=$a; prev=$a; done
+if [ -n "$f" ]; then printf 'failures:\n    tests::%s\n' "$f"; exit 101; fi
+exit 0
+EOF2
+chmod +x "$work/buildcargo/cargo"
+bt="$work/bt"; rec="$work/rec.txt"
+two='kb-core g0 g0\nkb-keys g1 g1\n'
+build_run() { # guards file content, env assignments, then -- and script arguments
+  c=$1; shift; envs=()
+  while [ $# -gt 0 ] && [ "$1" != "--" ]; do envs+=("$1"); shift; done
+  [ $# -gt 0 ] && shift
+  rm -f "$rec"; : > "$rec"; mkdir -p "$bt"
+  printf "$c" > "$work/guards/scripts/guards.txt"
+  run "$work/guards" env -u GITHUB_ACTIONS -u KB_GUARD_SHARD -u KB_GUARD_SHARDS -u KB_GUARD_TARGET_DIR -u KB_GUARD_KEEP \
+    PATH="$work/buildcargo:$PATH" REC="$rec" CARGO_TARGET_DIR="$bt" ${envs[@]+"${envs[@]}"} bash scripts/remove-guards.sh "$@"
+}
+built_in() { [ -s "$rec" ] && ! grep -Fvq "target=$1 " "$rec"; } # every call used this folder
+no_build() { [ ! -s "$rec" ]; }
+
+build_run "$two" CARGO_INCREMENTAL=1
+incr_off() { [ "$code" -eq 0 ] && [ -s "$rec" ] && ! grep -Fvq "incremental=0 " "$rec"; }
+check "guard build: every cargo call has CARGO_INCREMENTAL=0" incr_off
+own_folder() { [ "$code" -eq 0 ] && built_in "$bt/guard-removal" && [ ! -e "$bt/guard-removal" ] && [ -d "$bt" ]; }
+check "guard build: runs in guard-removal inside the target folder and removes it" own_folder
+build_run 'kb-core g0 other\n'
+gone_after_fail() { failed_with "NOT NOTICED" && built_in "$bt/guard-removal" && [ ! -e "$bt/guard-removal" ]; }
+check "guard build: the folder is removed after a failed run" gone_after_fail
+build_run "$two" KB_GUARD_TARGET_DIR="$work/elsewhere"
+override_ok() { [ "$code" -eq 0 ] && built_in "$work/elsewhere" && [ ! -e "$work/elsewhere" ]; }
+check "guard build: KB_GUARD_TARGET_DIR names another folder, removed too" override_ok
+
+printf "$two" > "$work/guards/scripts/guards.txt"; : > "$rec"
+run "$work/guards" env -u GITHUB_ACTIONS -u KB_GUARD_TARGET_DIR PATH="$work/buildcargo:$PATH" REC="$rec" CARGO_TARGET_DIR="$bt" \
+  STOP_PID_FILE="$work/pid.txt" bash -c 'echo $$ > "$STOP_PID_FILE"; exec bash scripts/remove-guards.sh'
+stopped_clean() { [ "$code" -eq 143 ] && [ "$(wc -l < "$rec")" -eq 1 ] && built_in "$bt/guard-removal" && [ ! -e "$bt/guard-removal" ]; }
+check "guard build: the folder is removed when the run is stopped" stopped_clean
+
+mkdir -p "$bt/guard-removal"; echo keep > "$bt/guard-removal/keep.txt"
+build_run "$two"
+unmarked_kept() { failed_with "GUARD FOLDER REFUSED" && no_build && [ "$(cat "$bt/guard-removal/keep.txt")" = keep ]; }
+check "guard build: a folder without the marker is refused and kept" unmarked_kept
+echo "something else" > "$bt/guard-removal/.kb-guard-removal"
+build_run "$two"
+check "guard build: a folder with a marker of other content is refused and kept" unmarked_kept
+rm -rf "$bt/guard-removal"; mkdir -p "$bt/guard-removal"
+build_run "$two"
+empty_kept() { failed_with "GUARD FOLDER REFUSED" && no_build && [ -d "$bt/guard-removal" ]; }
+check "guard build: an empty folder it did not make is refused and kept" empty_kept
+rm -rf "$bt/guard-removal"
+build_run "$two" KB_GUARD_TARGET_DIR="$bt"
+base_kept() { failed_with "GUARD FOLDER REFUSED" && no_build && [ -d "$bt" ]; }
+check "guard build: the target folder in use is refused as the guard folder" base_kept
+mkdir -p "$bt/guard-removal"; echo old > "$bt/guard-removal/old.txt"
+echo "made by scripts/remove-guards" > "$bt/guard-removal/.kb-guard-removal"
+build_run "$two"
+check "guard build: a marked folder left by a killed run is cleaned and reused" own_folder
+rm -rf "$bt/guard-removal"
+
+build_run "$two" KB_GUARD_KEEP=1
+keep_refused() { failed_with "KB_GUARD_KEEP" && no_build; }
+check "guard build: KB_GUARD_KEEP is refused outside CI" keep_refused
+build_run "$two" KB_GUARD_KEEP=1 GITHUB_ACTIONS=true
+keep_ci() { [ "$code" -eq 0 ] && built_in "$bt" && [ -f "$bt/debug/built" ]; }
+check "guard build: KB_GUARD_KEEP in CI builds in the cached target folder and keeps it" keep_ci
+
+# The guard lines of one crate only.
+build_run "$two" -- --crate kb-keys
+one_crate() { [ "$code" -eq 0 ] && [ "$(only_noticed)" = "g1 " ] && printf '%s' "$out" | grep -Fq "PARTIAL RUN" && printf '%s' "$out" | grep -Fq "1 of 2 guards"; }
+check "guards: --crate runs only that crate and says the run is partial" one_crate
+build_run "$two" -- --crate kb-nothing
+no_crate() { failed_with "NO GUARDS" && no_build; }
+check "guards: --crate with a crate that has no line fails" no_crate
+for a in "--crate" "--crat kb-core"; do
+  build_run "$two" -- $a
+  bad_arg() { failed_with "BAD ARGUMENT" && no_build; }
+  check "guards: the argument '$a' is refused" bad_arg
+done
+build_run "$two"
+not_partial() { [ "$code" -eq 0 ] && [ "$(only_noticed)" = "g0 g1 " ] && ! printf '%s' "$out" | grep -Fq "PARTIAL RUN"; }
+check "guards: a full run does not say it is partial" not_partial
+
+# The disk check. Limits no drive meets, or that any file breaks, stand in
+# for a full drive and a large folder.
+mkdir -p "$work/full"; head -c 200000 /dev/zero > "$work/full/file"
+disk_run() { run "$work/guards" env -u KB_DISK_MIN_FREE_GB -u KB_TARGET_MAX_GB "$@"; }
+disk_run KB_DISK_MIN_FREE_GB=0 KB_TARGET_MAX_GB=1 bash scripts/disk-check.sh "$work/full"
+check "disk check: enough space and a small folder pass" ok_with "disk:"
+disk_run KB_DISK_MIN_FREE_GB=999999 bash scripts/disk-check.sh "$work/full"
+check "disk check: a drive under the free limit is refused" failed_with "DISK REFUSED: the drive"
+disk_run KB_DISK_MIN_FREE_GB=0 KB_TARGET_MAX_GB=0 bash scripts/disk-check.sh "$work/full"
+check "disk check: a folder over the size limit is refused" failed_with "DISK REFUSED: the folder"
+disk_run KB_DISK_MIN_FREE_GB=0 KB_TARGET_MAX_GB=0 bash scripts/disk-check.sh "$work/not/there/yet"
+check "disk check: a folder that does not exist yet passes" ok_with "disk:"
+disk_run bash scripts/disk-check.sh "$work/full"
+disk_defaults() { printf '%s' "$out" | grep -Fq "need 50" && printf '%s' "$out" | grep -Fq "limit 20"; }
+check "disk check: the default limits are 50 GB free and 20 GB" disk_defaults
+disk_run KB_DISK_MIN_FREE_GB=0 KB_TARGET_MAX_GB=0 CARGO_TARGET_DIR="$work/full" bash scripts/disk-check.sh
+check "disk check: without an argument it reads CARGO_TARGET_DIR" failed_with "DISK REFUSED: the folder"
+for v in x -1 1.5; do
+  disk_run KB_DISK_MIN_FREE_GB=$v bash scripts/disk-check.sh "$work/full"
+  check "disk check: a free limit of $v is refused" failed_with "BAD DISK LIMIT"
+  disk_run KB_TARGET_MAX_GB=$v bash scripts/disk-check.sh "$work/full"
+  check "disk check: a size limit of $v is refused" failed_with "BAD DISK LIMIT"
+done
+build_run "$two" KB_DISK_MIN_FREE_GB=999999
+disk_first() { failed_with "DISK REFUSED" && no_build && [ ! -e "$bt/guard-removal" ]; }
+check "guards: the disk check runs before any build" disk_first
+
 # check.sh can skip the guard step only where the guard jobs run elsewhere,
 # which is CI. The copy keeps only the steps that do not call cargo, and the
 # other scripts are stubs, so the copy never runs the real checks or itself.
@@ -242,6 +365,9 @@ skipped_ci() { ok_with "SKIP guard removal" && printf '%s' "$out" | grep -Fq "PA
 check "check.sh: KB_SKIP_GUARDS in CI skips only the guard step" skipped_ci
 skip_run GITHUB_ACTIONS=true
 check "check.sh: CI without KB_SKIP_GUARDS still runs the guards" ok_with "PASS guard removal"
+skip_run KB_DISK_MIN_FREE_GB=999999
+disk_stops_check() { failed_with "DISK REFUSED" && ! printf '%s' "$out" | grep -Fq "PASS "; }
+check "check.sh: the disk check stops it before any step" disk_stops_check
 
 # Docs style scenarios.
 fresh style-rs
@@ -334,6 +460,17 @@ ci_shards() {
     grep -Eq 'KB_SKIP_GUARDS: "?1"?' "$f" && grep -Fq "bash scripts/remove-guards.sh" "$f"
 }
 check "ci: the shard list is 0 to N-1 and N is the shard count" ci_shards
+build_env() { # every workflow that builds sets these three for all its jobs
+  for f in ci release; do
+    y=$(tr -d '\r' < "$root/.github/workflows/$f.yml" | sed -n '/^env:$/,/^$/p')
+    printf '%s\n' "$y" | grep -Fqx '  CARGO_INCREMENTAL: "0"' &&
+      printf '%s\n' "$y" | grep -Eqx '  KB_DISK_MIN_FREE_GB: "[0-9]+"' &&
+      printf '%s\n' "$y" | grep -Eqx '  KB_TARGET_MAX_GB: "[0-9]+"' || return 1
+  done
+}
+check "ci and release: no incremental builds, and disk limits for the runners" build_env
+keep_cached() { [ "$(grep -Ec '^[[:space:]]+KB_GUARD_KEEP: "1"' "$root/.github/workflows/ci.yml")" -eq 1 ]; }
+check "ci: the guard jobs build in the target folder that is cached" keep_cached
 ci_main() { tr -d '\r' < "$root/.github/workflows/ci.yml" | grep -Pzoq 'push:\n\s+branches:\s*\[?\s*main\s*\]?\n\s+pull_request:'; }
 check "ci: runs on push to main and on pull_request only" ci_main
 guards_real() { ! grep -Eq '^[[:space:]]*allow-empty[[:space:]]*$' "$root/scripts/guards.txt" && grep -Eq '^kb-core break_' "$root/scripts/guards.txt"; }
