@@ -23,7 +23,9 @@ No migration, no new secret and no new setting.
 
 - Check 6 no longer reports a value that was cut short with three or more
   dots, or with the one character ellipsis, when fewer than 12 characters of
-  it are left (3 for a password in an address).
+  it are left (3 for a password in an address). A note of plain words in
+  brackets right after the dots, such as `...[truncated token]`, does not
+  count as part of the value.
 
 ### Security
 

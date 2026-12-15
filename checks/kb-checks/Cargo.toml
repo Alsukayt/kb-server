@@ -79,6 +79,7 @@ break_router_plain_placeholder = ["guard-removal"]
 break_router_plain_code = ["guard-removal"]
 break_router_plain_words = ["guard-removal"]
 break_cut_length = ["guard-removal"]
+break_cut_note = ["guard-removal"]
 
 [dependencies]
 # Pattern matching for the secret, personal data and instruction checks.

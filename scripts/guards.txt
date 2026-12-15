@@ -858,3 +858,7 @@ kb-checks break_router_plain_words router_plain_text_ordinary_words_are_quiet
 # Check 6 skips a value cut short with dots only when little of it is left.
 kb-checks break_cut_length a_full_token_followed_by_dots_is_found
 kb-checks break_cut_length a_token_with_dots_inside_is_found
+kb-checks break_cut_length a_full_token_before_a_bracketed_note_is_found
+# A bracketed note after the dots is skipped only when it is plain words and
+# the value does not go on inside or after it.
+kb-checks break_cut_note a_token_that_continues_at_a_bracketed_note_is_found

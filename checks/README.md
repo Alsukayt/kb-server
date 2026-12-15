@@ -218,7 +218,11 @@ A value is a placeholder, and is skipped, when:
 - it was cut short with three or more dots or the one character ellipsis, and
   fewer than 12 characters are left, or fewer than 3 for a password in an
   address. The characters on both sides of the dots count together. A whole
-  token with dots before, after or inside it is reported;
+  token with dots before, after or inside it is reported. A note in brackets
+  right after the dots, as in `...[truncated token]`, is not part of the
+  value when it holds plain words only (letters, no word of 12 or more, no
+  capital inside a word, a number of up to three digits) and the value does
+  not go on after it;
 - it is one placeholder word, or it is 40 characters or shorter and one of
   its words is a placeholder word. A word is a run of letters and digits, so
   `your-token-here` is a placeholder and `yourZq8w...` is not.

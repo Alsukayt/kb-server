@@ -100,6 +100,58 @@ fn without_cuts(v: &str) -> Cow<'_, str> {
     re!(r"\.{3,}|\u{2026}").replace_all(v, "")
 }
 
+/// The line without the bracketed notes that follow a cut at once, as in
+/// `Ab1C...[truncated token]`, so that a value ends at its dots. Brackets
+/// stay when they could hold or hide more of the value, see [`is_note`] and
+/// [`ends_value`].
+fn without_cut_notes(line: &str) -> String {
+    let note = re!(r"(\.{3,}|\x{2026})(?:\[([^\[\]]*)\]|\(([^()]*)\))");
+    note.replace_all(line, |c: &regex::Captures<'_>| {
+        let inner = c.get(2).or_else(|| c.get(3)).map_or("", |m| m.as_str());
+        let after = &line[c.get(0).map_or(line.len(), |m| m.end())..];
+        let plain = is_note(inner) && ends_value(after);
+        if plain || cfg!(feature = "break_cut_note") {
+            format!("{} ", &c[1])
+        } else {
+            c[0].to_string()
+        }
+    })
+    .into_owned()
+}
+
+/// True for ordinary words: letters only, shorter than a secret, with no
+/// capital after the first letter. A number of up to three digits may stand
+/// among them (`40 chars`).
+fn is_note(inner: &str) -> bool {
+    let word = |w: &str| {
+        w.chars().count() < MIN_SECRET
+            && w.chars().all(char::is_alphabetic)
+            && !w.chars().skip(1).any(char::is_uppercase)
+    };
+    let number = |w: &str| w.len() <= 3 && w.bytes().all(|b| b.is_ascii_digit());
+    let mut words = inner
+        .split([' ', ',', '\u{60c}'])
+        .filter(|w| !w.is_empty())
+        .peekable();
+    let mut any = false;
+    words.peek().is_some()
+        && words.all(|w| {
+            any |= word(w);
+            word(w) || number(w)
+        })
+        && any
+}
+
+/// True when the value does not go on after the note: a space or the end of
+/// the line follows, after closing punctuation at most, and the next word
+/// does not look like a secret itself.
+fn ends_value(after: &str) -> bool {
+    let closing = |c: char| "\"'`*_,;:.)]|".contains(c);
+    let rest = after.trim_start_matches(closing);
+    (rest.is_empty() || rest.starts_with(char::is_whitespace))
+        && !rest.split_whitespace().next().is_some_and(looks_random)
+}
+
 /// A masked value: four of the same mask character in a row (`****`), or
 /// words made only of x (`xxxx-xxxx`).
 fn is_masked(v: &str) -> bool {
@@ -175,8 +227,9 @@ fn secret_kinds(line: &str) -> Vec<&'static str> {
     if re!(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}").is_match(line) {
         kinds.push("json-web-token");
     }
+    let unnoted = without_cut_notes(line);
     if re!(r"(?i)\bbearer\s+([A-Za-z0-9._~+/-]{24,})")
-        .captures_iter(line)
+        .captures_iter(&unnoted)
         .any(|c| looks_random(&without_cuts(&c[1])) && !is_placeholder(&c[1], MIN_SECRET))
     {
         kinds.push("bearer-token");
@@ -187,7 +240,7 @@ fn secret_kinds(line: &str) -> Vec<&'static str> {
     {
         kinds.push("url-with-password");
     }
-    if credential_values(line).iter().any(|v| {
+    if credential_values(&unnoted).iter().any(|v| {
         !v.contains("://") && looks_random(&without_cuts(v)) && !is_placeholder(v, MIN_SECRET)
     }) {
         kinds.push("credential-assignment");
