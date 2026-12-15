@@ -115,6 +115,12 @@ Version 0.3 adds check 11. Every finding warns. The folders are optional.
 - Two entity files that share an alias warn, once on each file, at the
   aliases line, and name the other file. Aliases are compared without case,
   with runs of spaces made one space. An Arabic comma also separates.
+  Arabic diacritics, tatweel, alef variants and Unicode composition are not
+  folded, so two spellings that differ only in those count as different.
+- The aliases line may start with list, quote or emphasis marks, such as
+  `- Aliases: a`, `> Aliases: a` or `**Aliases:** a, b`. The key is read
+  without case. Every aliases line in the file counts, and a finding sits on
+  the first one. Frontmatter is not read for aliases.
 - A path under `people/` or `orgs/` named in a router that has no file
   warns. Check 1 judges the same path as a route.
 - archive/ is skipped.

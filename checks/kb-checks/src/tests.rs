@@ -2087,7 +2087,9 @@ fn proposals_file_with_another_name_warns() {
 // ------------------------------------- v0.3 slice D: people and organisations
 
 fn entity(title: &str, aliases: &str) -> String {
-    format!("---\ntitle: {title}\nupdated: 2026-12-14\n---\n\n# {title}\n\nAliases: {aliases}\n\n## Now\n\nInvented.\n")
+    format!(
+        "---\ntitle: {title}\nupdated: 2026-12-14\n---\n\n# {title}\n\nAliases: {aliases}\n\n## Now\n\nInvented.\n"
+    )
 }
 
 /// Two entity files that share an alias warn, once on each file, at the
@@ -2095,7 +2097,10 @@ fn entity(title: &str, aliases: &str) -> String {
 #[test]
 fn entity_shared_alias_warns() {
     let fx = Fx::new(&[
-        ("people/lina-haddad.md", &entity("Lina Haddad", "Lina, L. Haddad, لينا")),
+        (
+            "people/lina-haddad.md",
+            &entity("Lina Haddad", "Lina, L. Haddad, لينا"),
+        ),
         ("people/lina-park.md", &entity("Lina Park", "Lina, L. Park")),
     ]);
     assert_eq!(
@@ -2123,7 +2128,10 @@ fn entity_alias_differs_only_in_case_and_spaces_warns() {
 fn entity_distinct_aliases_pass() {
     let fx = Fx::new(&[
         ("people/omar.md", &entity("Omar", "Omar Saleh, عمر")),
-        ("orgs/north-star.md", &entity("North Star", "NSC, نجم الشمال")),
+        (
+            "orgs/north-star.md",
+            &entity("North Star", "NSC, نجم الشمال"),
+        ),
     ]);
     assert!(fx.lines(11).is_empty(), "{:?}", fx.lines(11));
 }
@@ -2181,7 +2189,12 @@ fn entity_alias_line_forms_are_read() {
         let body = format!("---\ntitle: T\nupdated: 2026-12-14\n---\n\n# T\n\n{form}\n");
         let other = entity("Other", "Same");
         let fx = Fx::new(&[("people/a.md", &body), ("people/b.md", &other)]);
-        assert_eq!(fx.lines(11).len(), 2, "form {i} {form:?}: {:?}", fx.lines(11));
+        assert_eq!(
+            fx.lines(11).len(),
+            2,
+            "form {i} {form:?}: {:?}",
+            fx.lines(11)
+        );
     }
 }
 

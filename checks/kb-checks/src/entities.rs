@@ -31,25 +31,72 @@ pub fn is_entity(path: &str) -> bool {
     !name.contains('/') && name != "README.md"
 }
 
-/// The aliases line and its aliases, normalised, or `None` when the file
-/// has no aliases line.
+/// Line numbers of the frontmatter, which holds no Aliases line.
+fn frontmatter_end(text: &str) -> usize {
+    if cfg!(feature = "break_entity_alias_frontmatter") {
+        return 0;
+    }
+    let mut lines = text.lines();
+    if lines.next().map(str::trim_end) != Some("---") {
+        return 0;
+    }
+    for (i, l) in lines.enumerate() {
+        if l.trim_end() == "---" {
+            return i + 2;
+        }
+    }
+    0
+}
+
+/// The text of an Aliases line after its key, or `None`. Leading list,
+/// quote and emphasis marks and spaces are dropped, and so are the marks
+/// that close the emphasis after the key or after the colon.
+fn aliases_value(line: &str) -> Option<&str> {
+    let marks = |c: char| c.is_whitespace() || matches!(c, '-' | '*' | '+' | '>' | '_');
+    let t = if cfg!(feature = "break_entity_alias_forms") {
+        line.trim()
+    } else {
+        line.trim_start_matches(marks)
+    };
+    let (key, rest) = t.split_once(':')?;
+    let key = if cfg!(feature = "break_entity_alias_forms") {
+        key.trim()
+    } else {
+        key.trim_matches(marks)
+    };
+    if !key.eq_ignore_ascii_case("aliases") {
+        return None;
+    }
+    if cfg!(feature = "break_entity_alias_forms") {
+        return Some(rest);
+    }
+    Some(rest.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '*' | '_')))
+}
+
+/// The first aliases line and the aliases of every aliases line, normalised,
+/// or `None` when the file has no aliases line.
 fn aliases(text: &str) -> Option<(usize, Vec<String>)> {
+    let skip = frontmatter_end(text);
+    let mut first = None;
+    let mut list = Vec::new();
     for (line, l) in prose_lines(text) {
-        let t = l.trim();
-        let Some((key, rest)) = t.split_once(':') else {
-            continue;
-        };
-        if !key.trim().eq_ignore_ascii_case("aliases") {
+        if line <= skip {
             continue;
         }
-        let list = rest
-            .split([',', '،'])
-            .map(normalise)
-            .filter(|a| !a.is_empty())
-            .collect();
-        return Some((line, list));
+        let Some(rest) = aliases_value(l) else {
+            continue;
+        };
+        first.get_or_insert(line);
+        list.extend(
+            rest.split([',', '\u{060C}'])
+                .map(normalise)
+                .filter(|a| !a.is_empty()),
+        );
+        if cfg!(feature = "break_entity_alias_multi") {
+            break;
+        }
     }
-    None
+    first.map(|f| (f, list))
 }
 
 fn normalise(alias: &str) -> String {
@@ -95,7 +142,13 @@ pub fn check_entities(notes: &Notes, report: &mut Report) {
         }
     }
     for (p, line, other) in shared.keys() {
-        report.push(11, Level::Warn, p, *line, &format!("alias shared with {other}"));
+        report.push(
+            11,
+            Level::Warn,
+            p,
+            *line,
+            &format!("alias shared with {other}"),
+        );
     }
     if cfg!(feature = "break_check_entity_missing") {
         return;
@@ -103,7 +156,13 @@ pub fn check_entities(notes: &Notes, report: &mut Report) {
     for (router, line, path) in router_named_paths(notes) {
         let under = path.starts_with("people/") || path.starts_with("orgs/");
         if under && !notes.has(&path) {
-            report.push(11, Level::Warn, &router, line, "entity named in the router has no file");
+            report.push(
+                11,
+                Level::Warn,
+                &router,
+                line,
+                "entity named in the router has no file",
+            );
         }
     }
 }

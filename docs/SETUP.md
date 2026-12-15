@@ -1182,6 +1182,8 @@ run them by hand.
 
 Details are in `checks/README.md`.
 
+Notes in `people/` and `orgs/` may hold phone numbers. Check 7 warns on them unless a `.sensitive` marker covers the folder. It does not look for email addresses.
+
 Turn them on in the notes repository: copy `checks/notes-ci.yml` from the
 template into the notes repository as
 `.github/workflows/notes-checks.yml`. In its install step set
