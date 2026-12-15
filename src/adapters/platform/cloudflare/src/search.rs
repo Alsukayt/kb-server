@@ -107,23 +107,27 @@ pub fn query_options(top_k: usize) -> Value {
 }
 
 /// The matches out of a Vectorize answer. Entries of an unknown form are
-/// left out.
+/// left out. An answer without the list is a failure: an empty list would
+/// say that the search was complete and found nothing.
 pub fn matches_from(answer: &Value) -> Result<Vec<Match>, SearchError> {
-    Ok(answer
-        .get("matches")
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(|m| {
-                    Some(Match {
-                        id: m.get("id")?.as_str()?.to_owned(),
-                        score: m.get("score")?.as_f64()? as f32,
-                        metadata: m.get("metadata").cloned().unwrap_or(Value::Null),
-                    })
-                })
-                .collect()
+    let Some(list) = answer.get("matches").and_then(Value::as_array) else {
+        if cfg!(feature = "break_search_matches_missing") {
+            return Ok(Vec::new());
+        }
+        return Err(SearchError::Failed(
+            "the vector index answered an unknown form",
+        ));
+    };
+    Ok(list
+        .iter()
+        .filter_map(|m| {
+            Some(Match {
+                id: m.get("id")?.as_str()?.to_owned(),
+                score: m.get("score")?.as_f64()? as f32,
+                metadata: m.get("metadata").cloned().unwrap_or(Value::Null),
+            })
         })
-        .unwrap_or_default())
+        .collect())
 }
 
 /// Sorts a provider error into used up or failed. The message is read

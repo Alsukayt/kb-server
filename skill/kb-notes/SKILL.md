@@ -129,7 +129,9 @@ When the user asks to tidy the notes, or once a month when they agree:
 
 When method is words, the pairs come from shared words only, so a
 disagreement in other words can be missed. When behind_head is true, a
-recent change can be missing. Tell the owner in both cases. Notes in
+recent change can be missing. When complete is false, pairs can be missing,
+and stopped says why. When section_cut is true, only the start of a long
+section was compared. Tell the owner in each case. Notes in
 folders marked sensitive are refused: say that they were not compared.
 
 The full procedure is docs/TIDYING.md in the template.

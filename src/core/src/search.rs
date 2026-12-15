@@ -25,6 +25,10 @@
 //!   or `archive/`, and caps its answer at [`MAX_RESULTS`].
 //! - Every answer names the commit the index was built at and says
 //!   whether it is behind the branch head.
+//! - The folders and notes read for one answer are at most
+//!   [`SEARCH_MAX_LOOKS`], hits that were dropped included. `complete` is
+//!   false when that ended the answer early, or when the nearest sections
+//!   ran out before it was full ([`Stopped`]).
 //! - When the provider's allowance is used up, kb_search refuses with
 //!   [`SearchError::Exhausted`], whose message names kb_find and
 //!   kb_outline.
@@ -228,7 +232,8 @@ pub struct Match {
 pub enum SearchError {
     /// The platform has no embedder or no index.
     NotConfigured,
-    /// The provider's allowance is used up.
+    /// The provider's allowance is used up, or it limits the rate. The
+    /// provider's words do not always tell the two apart.
     Exhausted,
     /// The index was never built.
     NotBuilt,
@@ -255,7 +260,7 @@ impl fmt::Display for SearchError {
             ),
             Self::Exhausted => write!(
                 f,
-                "search by meaning is unavailable: the free allowance of the embedding service or the vector index is used up for now; {FALLBACK}"
+                "search by meaning is unavailable: the free allowance of the embedding service or the vector index is used up or rate limited for now; {FALLBACK}"
             ),
             Self::NotBuilt => write!(
                 f,
@@ -514,6 +519,45 @@ fn under_marker(markers: &BTreeSet<String>, path: &str) -> bool {
         return false;
     }
     folders_above(path).iter().any(|f| markers.contains(f))
+}
+
+/// The budget of storage requests of one answer: each folder above a note
+/// and each note costs one, once, as the GitHub adapter reads them. Spent
+/// before the read, so a note that is dropped counts too.
+pub(crate) struct Reads {
+    max: usize,
+    seen: BTreeSet<String>,
+}
+
+impl Reads {
+    /// A budget of `max` requests, none spent.
+    pub(crate) fn new(max: usize) -> Self {
+        Self {
+            max,
+            seen: BTreeSet::new(),
+        }
+    }
+
+    /// Spends what reading `path` and the markers above it costs. False,
+    /// with nothing spent, when it does not fit.
+    pub(crate) fn spend(&mut self, path: &str) -> bool {
+        let mut new = folders_above(path);
+        new.push(path.to_owned());
+        new.retain(|p| !self.seen.contains(p));
+        if self.seen.len() + new.len() > self.max {
+            return false;
+        }
+        self.seen.extend(new);
+        true
+    }
+}
+
+/// True when the index gave all the sections it may and each is near, so
+/// more near ones may lie behind them.
+pub(crate) fn ran_out(matches: &[Match]) -> bool {
+    matches.len() >= QUERY_TOP_K
+        && matches.iter().all(|m| m.score > 0.0)
+        && !cfg!(feature = "break_search_nearest")
 }
 
 fn marker_path(folder: &str) -> String {
@@ -1108,6 +1152,13 @@ pub async fn search<S: Storage, E: Embedder, V: VectorIndex>(
     let mut marked: BTreeMap<String, bool> = BTreeMap::new();
     let mut hits = Vec::new();
     let mut seen = BTreeSet::new();
+    let mut reads = Reads::new(if cfg!(feature = "break_search_looks") {
+        usize::MAX
+    } else {
+        SEARCH_MAX_LOOKS
+    });
+    let ran_out = ran_out(&matches);
+    let mut stopped = None;
     for m in matches {
         if hits.len() >= cap {
             break;
@@ -1117,6 +1168,10 @@ pub async fn search<S: Storage, E: Embedder, V: VectorIndex>(
         };
         if !shown(caller, &meta, include) || !seen.insert(m.id.clone()) {
             continue;
+        }
+        if !reads.spend(&meta.path) {
+            stopped = Some(Stopped::Reads);
+            break;
         }
         // The index may be older than the head: a folder marked or a file
         // sealed or removed since is never shown, and the text comes from
@@ -1164,6 +1219,9 @@ pub async fn search<S: Storage, E: Embedder, V: VectorIndex>(
             commit: read_at,
         });
     }
+    if stopped.is_none() && ran_out && hits.len() < MAX_RESULTS {
+        stopped = Some(Stopped::Nearest);
+    }
     let behind = !cfg!(feature = "break_search_behind")
         && (state.commit.as_deref() != Some(head.as_str()) || state.pass.is_some());
     Ok(Answer {
@@ -1171,7 +1229,7 @@ pub async fn search<S: Storage, E: Embedder, V: VectorIndex>(
         indexed_commit: state.commit,
         head: head.as_str().to_owned(),
         behind_head: behind,
-        stopped: None,
+        stopped,
     })
 }
 

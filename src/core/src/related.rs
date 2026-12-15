@@ -10,7 +10,7 @@
 //! - Meaning: the section, as it is at the head, is embedded and the index
 //!   of kb_search ([`crate::search`]) gives the nearest vectors.
 //! - Words: when search by meaning is not configured, not built yet or its
-//!   allowance is used up, the notes are read as kb_find reads them
+//!   allowance is used up or rate limited, the notes are read as kb_find reads them
 //!   ([`crate::find`]) and ranked by the words they share with the section.
 //!   The answer then names the reason. Where kb_find would refuse the whole
 //!   base, this refuses too: a part is never passed off as the whole.
@@ -30,8 +30,13 @@
 //! - Text comes from the head only. A vector whose note is gone, or whose
 //!   section no longer starts where it did, is dropped.
 //! - At most [`MAX_RELATED`] candidates and, by meaning, at most
-//!   [`RELATED_MAX_LOOKS`] folders and notes read. `complete` is false when
-//!   that budget ended the answer early.
+//!   [`RELATED_MAX_LOOKS`] folders and notes read. The note asked about
+//!   lies at most [`RELATED_SOURCE_LOOKS`] deep. By words on the free plan,
+//!   at most [`WORDS_FREE_SCAN_BYTES`] of notes.
+//! - `complete` is false, and `stopped` says why, when the budget ended the
+//!   answer early, when the nearest sections ran out before it was full, or
+//!   when the section has text that words cannot compare. `section_cut` is
+//!   true when only the start of a long section was compared.
 //! - Nothing is written: no vector, no metadata, no state.
 
 use crate::caller::Caller;
@@ -40,8 +45,8 @@ use crate::markdown;
 use crate::path::{ReadPath, ReadRule};
 use crate::seal::{self, FileForm};
 use crate::search::{
-    self, Backend, Embedder, Hit, IndexState, Match, Meta, SearchError, Section, Stopped, UnitKind,
-    VectorIndex,
+    self, Backend, Embedder, Hit, IndexState, Match, Meta, Reads, SearchError, Section, Stopped,
+    UnitKind, VectorIndex,
 };
 use crate::storage::{CommitId, Storage, StorageError};
 use crate::writes::WriteError;
@@ -156,6 +161,17 @@ impl fmt::Display for RelatedError {
             ),
             Self::Section(e) => write!(f, "{e}"),
             Self::Search(e) => write!(f, "{e}"),
+            // kb_find's own words for these name a smaller area, which
+            // kb_related does not take.
+            Self::Words {
+                why,
+                refusal: FindRefusal::TooLargeForFree | FindRefusal::OverBudget,
+            } if !cfg!(feature = "break_related_words_message") => {
+                write!(
+                    f,
+                    "{why}. Matching by words was refused too: {TOO_MANY_FOR_WORDS}"
+                )
+            }
             Self::Words { why, refusal } => {
                 write!(f, "{why}. Matching by words was refused too: {refusal}")
             }
@@ -246,7 +262,7 @@ fn reason(why: &SearchError) -> &'static str {
         SearchError::NotConfigured => "search by meaning is not configured on this server",
         SearchError::NotBuilt => "the search index is not built yet",
         SearchError::Exhausted => {
-            "the free allowance of the embedding service or the vector index is used up for now"
+            "the free allowance of the embedding service or the vector index is used up or rate limited for now"
         }
         _ => "search by meaning is unavailable",
     }
@@ -258,6 +274,8 @@ struct Asked {
     heading: String,
     /// The text of the section, cut as the index cuts one.
     text: String,
+    /// True when the cut left a part out.
+    cut: bool,
 }
 
 /// Reads the source at the head and refuses what may not be compared.
@@ -275,6 +293,12 @@ async fn read_source<S: Storage>(
     }
     if !search::path_indexable(path) && !cfg!(feature = "break_related_source_archive") {
         return Err(RelatedError::NotCompared);
+    }
+    // Reading it costs a request for each folder above it.
+    if !Reads::new(RELATED_SOURCE_LOOKS).spend(path)
+        && !cfg!(feature = "break_related_source_depth")
+    {
+        return Err(RelatedError::TooDeep);
     }
     let file = match files.read(head, path).await {
         Ok(Some(f)) => f,
@@ -314,6 +338,7 @@ async fn read_source<S: Storage>(
     };
     Ok(Asked {
         heading: target.text.clone(),
+        cut: text.len() > search::MAX_EMBED_BYTES && !cfg!(feature = "break_related_section_cut"),
         text: search::cut_for_embedding(text),
     })
 }
@@ -371,7 +396,7 @@ pub async fn related<S: Storage, E: Embedder, V: VectorIndex>(
         fallback: None,
         hits: Vec::new(),
         stopped: None,
-        section_cut: false,
+        section_cut: asked.cut,
         indexed_commit: None,
         behind_head: false,
     };
@@ -386,10 +411,15 @@ pub async fn related<S: Storage, E: Embedder, V: VectorIndex>(
                 source: path,
                 head,
                 marked,
-                seen: search::folders_above(path).into_iter().collect(),
+                reads: Reads::new(if cfg!(feature = "break_related_looks") {
+                    usize::MAX
+                } else {
+                    RELATED_MAX_LOOKS
+                }),
                 notes: BTreeMap::new(),
             };
-            picker.seen.insert(path.to_owned());
+            // The source was read already and always fits.
+            picker.reads.spend(path);
             (out.hits, out.stopped) = picker.pick(matches).await?;
         }
         Err(
@@ -418,11 +448,15 @@ fn cap() -> usize {
 /// to look.
 pub(crate) fn place(hits: &mut Vec<Hit>, new: Hit) {
     let shares = |h: &Hit| {
-        h.path == new.path && h.first_line <= new.last_line && new.first_line <= h.last_line
+        !cfg!(feature = "break_related_overlap")
+            && h.path == new.path
+            && h.first_line <= new.last_line
+            && new.first_line <= h.last_line
     };
     if let Some(h) = hits.iter_mut().find(|h| shares(h)) {
         let inside = h.first_line <= new.first_line && new.last_line <= h.last_line;
-        if inside && new.score >= h.score * NARROW_SHARE {
+        if inside && (new.score >= h.score * NARROW_SHARE || cfg!(feature = "break_related_narrow"))
+        {
             *h = new;
         }
     } else if hits.len() < cap() {
@@ -465,8 +499,8 @@ struct Picker<'a, S> {
     source: &'a str,
     head: &'a CommitId,
     marked: BTreeMap<String, bool>,
-    /// Every folder and note read, for the budget.
-    seen: BTreeSet<String>,
+    /// The budget of folders and notes read.
+    reads: Reads,
     notes: BTreeMap<String, Note>,
 }
 
@@ -480,10 +514,11 @@ impl<S: Storage> Picker<'_, S> {
         if cfg!(feature = "break_related_ranking") {
             matches.reverse();
         }
+        let ran_out = search::ran_out(&matches);
         let mut hits: Vec<Hit> = Vec::new();
         for m in matches {
             // A vector that shares nothing with the section is not near it.
-            if m.score <= 0.0 {
+            if m.score <= 0.0 && !cfg!(feature = "break_related_score") {
                 continue;
             }
             let Some(meta) = Meta::from_json(&m.metadata) else {
@@ -497,7 +532,7 @@ impl<S: Storage> Picker<'_, S> {
             if hits.len() >= cap() && !hits.iter().any(|h| h.path == meta.path) {
                 continue;
             }
-            if !self.afford(&meta.path) {
+            if !self.reads.spend(&meta.path) {
                 return Ok((ordered(hits), Some(Stopped::Reads)));
             }
             if !cfg!(feature = "break_related_head_marker")
@@ -530,21 +565,10 @@ impl<S: Storage> Picker<'_, S> {
             };
             place(&mut hits, hit);
         }
-        Ok((ordered(hits), None))
-    }
-
-    /// Takes the reads of `path` from the budget: each folder above it and
-    /// the note itself, once. False when they do not fit.
-    fn afford(&mut self, path: &str) -> bool {
-        let mut new = search::folders_above(path);
-        new.push(path.to_owned());
-        new.retain(|p| !self.seen.contains(p));
-        if self.seen.len() + new.len() > RELATED_MAX_LOOKS && !cfg!(feature = "break_related_looks")
-        {
-            return false;
-        }
-        self.seen.extend(new);
-        true
+        // Sections of the source itself and ones never returned take
+        // places among the nearest too.
+        let stopped = (ran_out && hits.len() < MAX_RELATED).then_some(Stopped::Nearest);
+        Ok((ordered(hits), stopped))
     }
 
     /// The note of `meta` at the head, read once.
@@ -577,6 +601,16 @@ fn words_of(text: &str) -> impl Iterator<Item = String> + '_ {
         .map(str::to_lowercase)
 }
 
+/// True for a letter of a script that is written without spaces between
+/// words (Chinese, Japanese, Thai, Lao, Tibetan, Burmese, Khmer):
+/// [`words_of`] takes a whole phrase of it as one word.
+fn unspaced(c: char) -> bool {
+    matches!(c,
+        '\u{e00}'..='\u{109f}' | '\u{1780}'..='\u{17ff}' | '\u{3040}'..='\u{30ff}'
+        | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}'
+        | '\u{ff66}'..='\u{ff9f}' | '\u{20000}'..='\u{3ffff}')
+}
+
 /// A section that shares words with the source.
 struct Shared {
     hit: Hit,
@@ -597,6 +631,14 @@ struct Words<'a> {
 }
 
 impl Visit for Words<'_> {
+    fn free_scan_bytes(&self) -> u64 {
+        if cfg!(feature = "break_related_word_bytes") {
+            find::FREE_MAX_SCAN_BYTES
+        } else {
+            WORDS_FREE_SCAN_BYTES
+        }
+    }
+
     fn note(&mut self, path: &str, content: &str) -> bool {
         if path == self.source && !cfg!(feature = "break_related_self") {
             return true;
@@ -704,6 +746,7 @@ async fn by_words<S: Storage>(
         sections: 0,
         found: Vec::new(),
     };
+    let no_words = words.wanted.is_empty() || text.chars().any(unspaced);
     match find::visit(files, plan, caller, "", head, &mut words).await {
         Ok(_) => {}
         Err(FindError::Refused(refusal)) => return Err(RelatedError::Words { why, refusal }),
@@ -713,6 +756,9 @@ async fn by_words<S: Storage>(
         Err(FindError::Storage(e)) => return Err(RelatedError::Storage(e)),
     }
     out.hits = words.ranked();
+    if no_words && !cfg!(feature = "break_related_no_words") {
+        out.stopped = Some(Stopped::Words);
+    }
     if !cfg!(feature = "break_related_fallback_said") {
         out.method = Method::Words;
         out.fallback = Some(why);

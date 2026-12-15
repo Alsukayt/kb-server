@@ -197,13 +197,19 @@ fn related_refuses_a_deep_source_without_reading_it() {
 /// its folder was marked after it was indexed.
 #[test]
 fn search_stays_within_fifty_requests() {
-    // One section each, so that every hit is a note of its own.
-    let files: Vec<(String, String)> = (0..12)
+    // One section each, so that every hit is a note of its own. The note
+    // at the root is the nearest and costs the root and itself; seven of
+    // the others cost four each: 30 looks, all that one call may spend.
+    let mut files: Vec<(String, String)> = (0..12)
         .map(|n| {
             let text = format!("# Osprey\n\nosprey crates delivery t{n}\n");
             (format!("t{n}/a/b/n.md"), text)
         })
         .collect();
+    files.push((
+        "n.md".to_owned(),
+        "# Osprey\n\nosprey crates delivery\n".to_owned(),
+    ));
     let marks: Vec<Change> = (0..12)
         .map(|n| put(&format!("t{n}/a/b/.sensitive"), &format!("{n}\n")))
         .collect();

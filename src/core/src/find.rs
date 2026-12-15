@@ -420,6 +420,11 @@ fn ancestors_and_self(area: &str) -> Vec<String> {
 pub(crate) trait Visit {
     /// One note. Returns false to stop.
     fn note(&mut self, path: &str, content: &str) -> bool;
+
+    /// Free plan: the most bytes of notes read for this visitor.
+    fn free_scan_bytes(&self) -> u64 {
+        FREE_MAX_SCAN_BYTES
+    }
 }
 
 impl Visit for Collector<'_> {
@@ -678,7 +683,7 @@ async fn free<S: Storage, V: Visit>(
         match store.read(at, &path).await {
             Ok(Some(f)) => {
                 bytes += f.content.len() as u64;
-                if bytes > FREE_MAX_SCAN_BYTES && !cfg!(feature = "break_find_scan_budget") {
+                if bytes > visitor.free_scan_bytes() && !cfg!(feature = "break_find_scan_budget") {
                     return Err(FindRefusal::OverBudget.into());
                 }
                 texts.push((path, f.content));

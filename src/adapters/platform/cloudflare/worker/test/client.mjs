@@ -1123,7 +1123,7 @@ item(19, "kb_related without the search bindings: by words, said so, within the 
     const t = await grant("read");
     const sid = await session(t.access_token);
     const r = await call(t.access_token, sid, "kb_related", source);
-    check(r.isError ? r.text.includes("not configured") && r.text.includes("free plan") : r.value?.method === "words", r.text.slice(0, 300));
+    check(r.isError ? r.text.includes("not configured") && r.text.includes("too many notes to compare by words") && !r.text.includes("smaller area") : r.value?.method === "words", r.text.slice(0, 300));
     check(r.subrequests <= 50, `${r.subrequests} over 50`);
     const sealed = await call(t.access_token, sid, "kb_related", { path: "users/sample-user/vault/from-node.md", section: "# X" });
     check(sealed.isError && sealed.text.includes("marked sensitive"), sealed.text.slice(0, 200));

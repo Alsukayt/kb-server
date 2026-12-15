@@ -215,7 +215,7 @@ pub const TOOLS: &[ToolSpec] = &[
     },
     ToolSpec {
         name: "kb_search",
-        description: "Searches the whole base by meaning, not by exact words: a question in Arabic finds an English note and the reverse. Returns up to 10 sections, nearest first, each with path, heading, first and last line, a score and a short snippet, with the short absolute rules. It names the commit the index was built at and says whether the index is behind the head; then a recent change may be missing, so check with kb_read. Run logs and proposals are skipped unless asked. Read a hit with kb_read and section. When search is unavailable, use kb_find and kb_outline.",
+        description: "Searches the whole base by meaning, not by exact words: a question in Arabic finds an English note and the reverse. Returns up to 10 sections, nearest first, each with path, heading, first and last line, a score and a short snippet, with the short absolute rules. It names the commit the index was built at and says whether the index is behind the head; then a recent change may be missing, so check with kb_read. complete false means that there may be more results, and stopped says why. Run logs and proposals are skipped unless asked. Read a hit with kb_read and section. When search is unavailable, use kb_find and kb_outline.",
         writes: false,
         fields: &[
             Field {
@@ -240,7 +240,7 @@ pub const TOOLS: &[ToolSpec] = &[
     },
     ToolSpec {
         name: "kb_related",
-        description: "Given one section of one note, returns up to 5 sections of other notes that are nearest to it, nearest first, each with path, heading, first and last line, a score, a short snippet and the commit, with the short absolute rules. Use it to look for notes that disagree: the results are candidates only, so read both sections with kb_read and judge yourself. method says how they were found: meaning, or words when search by meaning is unavailable, and then fallback says why. behind_head true means that a recent change may be missing. complete false means that it stopped early. Run logs, proposals, archive/, folders marked sensitive and other people's personal folders are never returned, and a note in a folder marked sensitive or in archive/ is refused. It changes nothing.",
+        description: "Given one section of one note, returns up to 5 sections of other notes that are nearest to it, nearest first, each with path, heading, first and last line, a score, a short snippet and the commit, with the short absolute rules. Use it to look for notes that disagree: the results are candidates only, so read both sections with kb_read and judge yourself. method says how they were found: meaning, or words when search by meaning is unavailable, and then fallback says why. behind_head true means that a recent change may be missing. complete false means that there may be more, and stopped says why. section_cut true means that only the start of a long section was compared. Run logs, proposals, archive/, folders marked sensitive and other people's personal folders are never returned, and a note in a folder marked sensitive or in archive/ is refused. It changes nothing.",
         writes: false,
         fields: &[
             PATH,
