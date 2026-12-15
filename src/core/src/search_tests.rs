@@ -312,7 +312,8 @@ fn search_answer_carries_rules_and_the_index_commit() {
     let head = block_on(s.head()).expect("head");
     assert_eq!(v["indexed_commit"], json!(head.as_str()));
     assert_eq!(v["behind_head"], json!(false));
-    assert!(v.to_string().contains("ORG-7c1"), "{v}");
+    assert!(v["absolute_rules"].to_string().contains("ORG-7c1"), "{v}");
+    assert!(v.get("rules").is_none(), "{v}");
     let hit = &v["hits"][0];
     for k in [
         "path",

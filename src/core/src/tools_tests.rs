@@ -1911,19 +1911,20 @@ fn own_folder_stays_writable() {
     );
 }
 
-// Finding 2: the organization comes first under the cap.
+// Finding 2: the organization comes first, and each file has its own cap.
 
 #[test]
 fn absolute_cap_keeps_organization_first() {
     let long = format!("- {}", "o".repeat(898));
     let short = format!("- {}", "p".repeat(198));
+    let tiny = "- tiny";
     let personal = format!("- {}", "q".repeat(18));
     assert_eq!((long.len(), short.len(), personal.len()), (900, 200, 20));
     let rules = Rules {
         files: vec![
             RuleText {
                 path: ORG_PATH.to_owned(),
-                text: format!("# Org\n\n## Absolute rules\n\n{long}\n{short}\n"),
+                text: format!("# Org\n\n## Absolute rules\n\n{long}\n{short}\n{tiny}\n"),
             },
             RuleText {
                 path: PREFS_PATH.to_owned(),
@@ -1932,16 +1933,124 @@ fn absolute_cap_keeps_organization_first() {
         ],
         ..Rules::default()
     };
+    // The tiny line would fit, but no line is kept after one left out. The
+    // personal file has its own cap, so it loses nothing.
     let a = rules.absolute();
     assert_eq!(a.left_out_lines, 2);
     assert_eq!(
         a.files,
-        vec![RuleText {
-            path: ORG_PATH.to_owned(),
-            text: format!("{long}\n"),
-        }]
+        vec![
+            RuleText {
+                path: ORG_PATH.to_owned(),
+                text: format!("{long}\n"),
+            },
+            RuleText {
+                path: PREFS_PATH.to_owned(),
+                text: format!("{personal}\n"),
+            },
+        ]
     );
-    assert!(!a.files.iter().any(|f| f.path == PREFS_PATH));
+}
+
+/// `count` rule lines of 60 bytes each, line end included.
+fn lines_of_sixty(count: usize) -> String {
+    (0..count)
+        .map(|i| format!("{:.<59}\n", format!("- rule number {i:02} ")))
+        .collect()
+}
+
+#[test]
+fn absolute_cap_is_per_file() {
+    let file = |path: &str| RuleText {
+        path: path.to_owned(),
+        text: format!("# Rules\n\n## Absolute rules\n\n{}", lines_of_sixty(20)),
+    };
+    let a = Rules {
+        files: vec![file(ORG_PATH), file(PREFS_PATH)],
+        ..Rules::default()
+    }
+    .absolute();
+    // 16 lines of 60 bytes fit under 1000, in each file.
+    let kept: Vec<(&str, &str)> = a
+        .files
+        .iter()
+        .map(|f| (f.path.as_str(), f.text.as_str()))
+        .collect();
+    let want = lines_of_sixty(16);
+    assert_eq!(
+        kept,
+        vec![(ORG_PATH, want.as_str()), (PREFS_PATH, want.as_str())]
+    );
+    assert_eq!(a.left_out_lines, 8);
+}
+
+#[test]
+fn absolute_fallback_has_a_smaller_cap() {
+    // 5 lines of 60 bytes are exactly 300 bytes.
+    for text in [
+        format!("# Mine\n\n## Style\n\n{}", lines_of_sixty(8)),
+        format!("# Mine\n\n{}", lines_of_sixty(8)),
+    ] {
+        let a = absolute_of(&text);
+        assert_eq!(a.files.len(), 1);
+        assert_eq!(a.files[0].text, lines_of_sixty(5));
+        assert_eq!(a.left_out_lines, 3);
+    }
+}
+
+#[test]
+fn absolute_first_line_over_the_cap_is_cut() {
+    // Two bytes a letter and an odd number of bytes before the line end,
+    // so a cut at the byte limit would split a letter.
+    let letter = "\u{0627}";
+    let line = letter.repeat(600);
+    for (text, letters) in [
+        (format!("# Mine\n\n{line}\n- next\n"), 149),
+        (format!("# Mine\n\n## Style\n\n{line}\n- next\n"), 149),
+        (
+            format!("# Mine\n\n## Absolute rules\n\n{line}\n- next\n"),
+            499,
+        ),
+    ] {
+        let a = absolute_of(&text);
+        let got = a.files.first().map(|f| f.text.clone());
+        assert_eq!(got, Some(format!("{}\n", letter.repeat(letters))));
+        // The cut line and the one after it.
+        assert_eq!(a.left_out_lines, 2);
+    }
+}
+
+#[test]
+fn absolute_fallback_keeps_text_before_the_first_heading() {
+    for (text, want) in [
+        (
+            "Reply in Arabic.\n\n### Notes\n",
+            "Reply in Arabic.\n\n### Notes\n",
+        ),
+        (
+            "---\ntitle: Mine\n---\n\nReply in Arabic.\n\n# Mine\n\n- more\n",
+            "Reply in Arabic.\n\n# Mine\n\n- more\n",
+        ),
+        // The title at the head is not a rule and stays out.
+        (
+            "---\ntitle: Mine\n---\n# Mine\n\nReply in Arabic.\n",
+            "Reply in Arabic.\n",
+        ),
+    ] {
+        assert_eq!(absolute_text(text).as_deref(), Some(want), "{text:?}");
+    }
+    assert_eq!(absolute_text("# Mine\n"), None);
+}
+
+#[test]
+fn absolute_section_left_empty_sends_nothing() {
+    for text in [
+        "# Mine\n\n## Absolute rules\n\n## Style\n\n- not absolute\n",
+        "# Mine\n\n## Style\n\n- not absolute\n\n## Absolute rules\n",
+    ] {
+        let a = absolute_of(text);
+        assert_eq!(a, AbsoluteRules::default(), "{text:?}");
+    }
 }
 
 // Finding 5: a write whose rules cannot be read afterwards, and an error
@@ -2135,7 +2244,11 @@ fn absolute_heading_forms_are_normalised() {
         "## absolute RULES:",
         "  ## Absolute rules  ",
     ] {
-        let text = format!("# Mine\n\n{heading}\n\n- kept\n\n## Next\n\n- not kept\n");
+        // A section of level 2 comes first, so the fallback to the first
+        // section can not give the same answer as the heading.
+        let text = format!(
+            "# Mine\n\n## First\n\n- first\n\n{heading}\n\n- kept\n\n## Next\n\n- not kept\n"
+        );
         assert_eq!(
             absolute_text(&text).as_deref(),
             Some("- kept\n"),
@@ -3510,6 +3623,7 @@ fn propose_writes_only_into_the_callers_folder() {
     let id = v["id"].as_str().expect("id");
     assert!(id.starts_with("p-"), "{id}");
     assert_eq!(v["absolute_rules"], standard_absolute());
+    assert!(v.get("rules").is_none(), "{v}");
     let text = at_head(&s, MY_PROPOSALS).expect("proposals file");
     assert!(
         text.contains(&format!("- id: {id}\n  status: proposed\n")),

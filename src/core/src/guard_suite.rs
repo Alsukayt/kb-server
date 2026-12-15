@@ -204,6 +204,7 @@ macro_rules! guard_suite {
             short_rules_ride_on_writes_and_reads,
             short_rules_leave_the_router_whole,
             short_rules_fail_closed_without_the_section,
+            short_rules_of_one_file_never_push_out_another,
         );
     };
 }
@@ -4160,6 +4161,38 @@ pub async fn short_rules_fail_closed_without_the_section<S: Storage>(store: S) {
     let wanted = serde_json::json!({
         "files": [{ "path": SHORT_PREFS_PATH, "rules": "- Only standing rule SR-FIRST-3d9.\n" }],
         "left_out_lines": 0,
+    });
+    let v = short_call(&store, "kb_append", short_append_args("## Entries"))
+        .await
+        .expect("append");
+    assert_eq!(v["absolute_rules"], wanted, "{v}");
+    let e = short_call(&store, "kb_append", short_append_args("## Missing"))
+        .await
+        .expect_err("missing heading");
+    assert_eq!(e.to_json()["absolute_rules"], wanted);
+}
+
+/// A long organization file with no absolute rules section never uses up
+/// the room of the personal absolute rules, on a success or on an error.
+pub async fn short_rules_of_one_file_never_push_out_another<S: Storage>(store: S) {
+    let line = format!("- {}", "o".repeat(97));
+    let org = format!("# Organization rules\n\n{}", format!("{line}\n").repeat(12));
+    seed(
+        &store,
+        &[
+            (crate::rules::ORG_RULES, org.as_str()),
+            (SHORT_PREFS_PATH, SHORT_PREFS),
+            ("projects/alpha/overview.md", SHORT_NOTE),
+        ],
+    )
+    .await;
+    // 3 lines of 100 bytes fit under the 300 bytes of fallback text.
+    let wanted = serde_json::json!({
+        "files": [
+            { "path": crate::rules::ORG_RULES, "rules": format!("{line}\n").repeat(3) },
+            { "path": SHORT_PREFS_PATH, "rules": "- First personal rule SR-ABS-ONE-3d9.\n- Last personal rule SR-ABS-LAST-3d9.\n" },
+        ],
+        "left_out_lines": 9,
     });
     let v = short_call(&store, "kb_append", short_append_args("## Entries"))
         .await

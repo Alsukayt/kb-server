@@ -311,6 +311,7 @@ fn find_returns_path_heading_line_and_snippet() {
             v["absolute_rules"].to_string().contains("ORG-ABS-5e2"),
             "{v}"
         );
+        assert!(v.get("rules").is_none(), "{v}");
     }
 }
 
