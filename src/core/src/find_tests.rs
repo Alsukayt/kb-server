@@ -307,7 +307,11 @@ fn find_returns_path_heading_line_and_snippet() {
         let h = block_on(s.head()).expect("head");
         assert_eq!(v["commit"], json!(h.as_str()));
         assert_eq!(v["rules_commit"], json!(h.as_str()));
-        assert!(v["rules"].to_string().contains("ORG-ABS-5e2"), "{v}");
+        assert!(
+            v["absolute_rules"].to_string().contains("ORG-ABS-5e2"),
+            "{v}"
+        );
+        assert!(v.get("rules").is_none(), "{v}");
     }
 }
 

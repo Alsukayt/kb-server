@@ -180,6 +180,15 @@ fn standard_absolute() -> Value {
     })
 }
 
+/// The short absolute rules block for these files and their rule lines.
+fn short(files: &[(&str, &str)]) -> Value {
+    let files: Vec<Value> = files
+        .iter()
+        .map(|(p, r)| json!({ "path": p, "rules": r }))
+        .collect();
+    json!({ "files": files, "left_out_lines": 0 })
+}
+
 fn names(defs: &[crate::tools::ToolDefinition]) -> Vec<&'static str> {
     defs.iter().map(|d| d.name).collect()
 }
@@ -668,8 +677,10 @@ fn null_arguments_count_as_none() {
 #[test]
 fn organization_rules_come_first() {
     let s = seeded();
-    let v = ok(call(&s, &writer(), "kb_read", valid_args("kb_read", "")));
+    let v = ok(call(&s, &writer(), "kb_router", json!({})));
     assert_eq!(v["rules"], standard_rules());
+    let v = ok(call(&s, &writer(), "kb_read", valid_args("kb_read", "")));
+    assert_eq!(v["absolute_rules"], standard_absolute());
     let f = failed(call(
         &s,
         &writer(),
@@ -684,11 +695,11 @@ fn missing_rule_files_are_skipped() {
     let s = MemoryStore::new();
     seed_files(&s, &[(PREFS_PATH, PREFS), ("a.md", "# A\n")]);
     let v = ok(call(&s, &writer(), "kb_read", json!({ "path": "a.md" })));
-    assert_eq!(v["rules"], full_rules(&[(PREFS_PATH, PREFS)]));
+    assert_eq!(v["absolute_rules"], short(&[(PREFS_PATH, PREFS_ABS)]));
     let s = MemoryStore::new();
     seed_files(&s, &[("a.md", "# A\n")]);
     let v = ok(call(&s, &writer(), "kb_read", json!({ "path": "a.md" })));
-    assert_eq!(v["rules"], full_rules(&[]));
+    assert_eq!(v["absolute_rules"], short(&[]));
     let f = failed(call(&s, &writer(), "kb_read", json!({ "path": "b.md" })));
     assert_eq!(
         f.to_json(),
@@ -822,7 +833,8 @@ fn success_carries_full_rules() {
     let v = ok(call(&s, &writer(), "kb_router", json!({})));
     assert_eq!(v["rules"], standard_rules());
     let v = ok(call(&s, &writer(), "kb_read", valid_args("kb_read", "")));
-    assert_eq!(v["rules"], standard_rules());
+    assert_eq!(v["absolute_rules"], standard_absolute());
+    assert!(v.get("rules").is_none(), "{v}");
     for tool in [
         "kb_append",
         "kb_edit",
@@ -832,7 +844,8 @@ fn success_carries_full_rules() {
     ] {
         let s = seeded();
         let v = ok(call(&s, &writer(), tool, valid_args(tool, &overview_sha())));
-        assert_eq!(v["rules"], standard_rules(), "{tool}");
+        assert_eq!(v["absolute_rules"], standard_absolute(), "{tool}");
+        assert!(v.get("rules").is_none(), "{tool}");
     }
 }
 
@@ -1029,7 +1042,7 @@ fn read_returns_file_sha_commit_and_rules() {
             "rules_commit": h.as_str(),
             "sha": overview_sha(),
             "content": OVERVIEW,
-            "rules": standard_rules(),
+            "absolute_rules": standard_absolute(),
         })
     );
 }
@@ -1060,18 +1073,21 @@ fn read_at_an_old_commit() {
     assert_eq!(v["rules_commit"], json!(new_head.as_str()));
     assert_eq!(v["content"], json!(OVERVIEW));
     assert_eq!(v["sha"], json!(overview_sha()));
-    assert_eq!(
-        v["rules"],
-        full_rules(&[(ORG_PATH, new_org.as_str()), (PREFS_PATH, new_prefs)])
-    );
-    assert!(v["rules"].to_string().contains("NEWER-ABS-7c1"));
+    // The new preferences have no absolute rules section, so their body
+    // stands in for it.
+    let newer = short(&[
+        (
+            ORG_PATH,
+            "- Organization absolute ORG-ABS-7c1.\n\n- Newer absolute NEWER-ABS-7c1.\n",
+        ),
+        (PREFS_PATH, "Changed later.\n"),
+    ]);
+    assert_eq!(v["absolute_rules"], newer);
+    assert!(v["absolute_rules"].to_string().contains("NEWER-ABS-7c1"));
     let v = ok(call(&s, &writer(), "kb_read", valid_args("kb_read", "")));
     assert_eq!(v["commit"], json!(new_head.as_str()));
     assert_eq!(v["rules_commit"], json!(new_head.as_str()));
-    assert_eq!(
-        v["rules"],
-        full_rules(&[(ORG_PATH, new_org.as_str()), (PREFS_PATH, new_prefs)])
-    );
+    assert_eq!(v["absolute_rules"], newer);
 }
 
 #[test]
@@ -1089,7 +1105,7 @@ fn read_rules_and_file_at_same_commit() {
     assert_eq!(v["commit"], json!(h0.as_str()));
     assert_eq!(v["rules_commit"], json!(h0.as_str()));
     assert_eq!(v["content"], json!(OVERVIEW));
-    assert_eq!(v["rules"], standard_rules());
+    assert_eq!(v["absolute_rules"], standard_absolute());
 }
 
 #[test]
@@ -1266,7 +1282,7 @@ fn append_tool_commits_and_reports() {
             "commit": after.as_str(),
             "path": "projects/alpha/overview.md",
             "sha": BlobSha::of(&content).as_str(),
-            "rules": standard_rules(),
+            "absolute_rules": standard_absolute(),
         })
     );
     assert_eq!(
@@ -1292,7 +1308,7 @@ fn edit_tool_commits_and_reports() {
             "commit": head(&s).as_str(),
             "path": "projects/alpha/overview.md",
             "sha": BlobSha::of(&content).as_str(),
-            "rules": standard_rules(),
+            "absolute_rules": standard_absolute(),
         })
     );
     assert!(
@@ -1311,7 +1327,7 @@ fn write_tool_creates_and_replaces() {
             "commit": head(&s).as_str(),
             "path": "projects/beta/overview.md",
             "sha": BlobSha::of("# Beta\n").as_str(),
-            "rules": standard_rules(),
+            "absolute_rules": standard_absolute(),
         })
     );
     let f = failed(call(
@@ -1368,7 +1384,7 @@ fn move_tool_commits_and_reports() {
             "commit": head(&s).as_str(),
             "path": "archive/alpha-overview.md",
             "sha": overview_sha(),
-            "rules": standard_rules(),
+            "absolute_rules": standard_absolute(),
         })
     );
     assert_eq!(at_head(&s, "projects/alpha/overview.md"), None);
@@ -1406,7 +1422,9 @@ fn write_tool_errors_carry_absolute_rules() {
 #[test]
 fn write_rules_come_from_new_commit() {
     let s = seeded();
-    let new_prefs = format!("{PREFS}\n## Language\n\nAnswer in short points.\n");
+    let new_prefs = format!(
+        "{PREFS}- Newer personal NEW-PREF-7c1.\n\n## Language\n\nAnswer in short points.\n"
+    );
     let v = ok(call(
         &s,
         &writer(),
@@ -1418,9 +1436,10 @@ fn write_rules_come_from_new_commit() {
             "reason": "add a preference",
         }),
     ));
+    let newer = format!("{PREFS_ABS}- Newer personal NEW-PREF-7c1.\n");
     assert_eq!(
-        v["rules"],
-        full_rules(&[(ORG_PATH, ORG), (PREFS_PATH, new_prefs.as_str())])
+        v["absolute_rules"],
+        short(&[(ORG_PATH, ORG_ABS), (PREFS_PATH, newer.as_str())])
     );
 }
 
@@ -1892,19 +1911,20 @@ fn own_folder_stays_writable() {
     );
 }
 
-// Finding 2: the organization comes first under the cap.
+// Finding 2: the organization comes first, and each file has its own cap.
 
 #[test]
 fn absolute_cap_keeps_organization_first() {
     let long = format!("- {}", "o".repeat(898));
     let short = format!("- {}", "p".repeat(198));
+    let tiny = "- tiny";
     let personal = format!("- {}", "q".repeat(18));
     assert_eq!((long.len(), short.len(), personal.len()), (900, 200, 20));
     let rules = Rules {
         files: vec![
             RuleText {
                 path: ORG_PATH.to_owned(),
-                text: format!("# Org\n\n## Absolute rules\n\n{long}\n{short}\n"),
+                text: format!("# Org\n\n## Absolute rules\n\n{long}\n{short}\n{tiny}\n"),
             },
             RuleText {
                 path: PREFS_PATH.to_owned(),
@@ -1913,16 +1933,124 @@ fn absolute_cap_keeps_organization_first() {
         ],
         ..Rules::default()
     };
+    // The tiny line would fit, but no line is kept after one left out. The
+    // personal file has its own cap, so it loses nothing.
     let a = rules.absolute();
     assert_eq!(a.left_out_lines, 2);
     assert_eq!(
         a.files,
-        vec![RuleText {
-            path: ORG_PATH.to_owned(),
-            text: format!("{long}\n"),
-        }]
+        vec![
+            RuleText {
+                path: ORG_PATH.to_owned(),
+                text: format!("{long}\n"),
+            },
+            RuleText {
+                path: PREFS_PATH.to_owned(),
+                text: format!("{personal}\n"),
+            },
+        ]
     );
-    assert!(!a.files.iter().any(|f| f.path == PREFS_PATH));
+}
+
+/// `count` rule lines of 60 bytes each, line end included.
+fn lines_of_sixty(count: usize) -> String {
+    (0..count)
+        .map(|i| format!("{:.<59}\n", format!("- rule number {i:02} ")))
+        .collect()
+}
+
+#[test]
+fn absolute_cap_is_per_file() {
+    let file = |path: &str| RuleText {
+        path: path.to_owned(),
+        text: format!("# Rules\n\n## Absolute rules\n\n{}", lines_of_sixty(20)),
+    };
+    let a = Rules {
+        files: vec![file(ORG_PATH), file(PREFS_PATH)],
+        ..Rules::default()
+    }
+    .absolute();
+    // 16 lines of 60 bytes fit under 1000, in each file.
+    let kept: Vec<(&str, &str)> = a
+        .files
+        .iter()
+        .map(|f| (f.path.as_str(), f.text.as_str()))
+        .collect();
+    let want = lines_of_sixty(16);
+    assert_eq!(
+        kept,
+        vec![(ORG_PATH, want.as_str()), (PREFS_PATH, want.as_str())]
+    );
+    assert_eq!(a.left_out_lines, 8);
+}
+
+#[test]
+fn absolute_fallback_has_a_smaller_cap() {
+    // 5 lines of 60 bytes are exactly 300 bytes.
+    for text in [
+        format!("# Mine\n\n## Style\n\n{}", lines_of_sixty(8)),
+        format!("# Mine\n\n{}", lines_of_sixty(8)),
+    ] {
+        let a = absolute_of(&text);
+        assert_eq!(a.files.len(), 1);
+        assert_eq!(a.files[0].text, lines_of_sixty(5));
+        assert_eq!(a.left_out_lines, 3);
+    }
+}
+
+#[test]
+fn absolute_first_line_over_the_cap_is_cut() {
+    // Two bytes a letter and an odd number of bytes before the line end,
+    // so a cut at the byte limit would split a letter.
+    let letter = "\u{0627}";
+    let line = letter.repeat(600);
+    for (text, letters) in [
+        (format!("# Mine\n\n{line}\n- next\n"), 149),
+        (format!("# Mine\n\n## Style\n\n{line}\n- next\n"), 149),
+        (
+            format!("# Mine\n\n## Absolute rules\n\n{line}\n- next\n"),
+            499,
+        ),
+    ] {
+        let a = absolute_of(&text);
+        let got = a.files.first().map(|f| f.text.clone());
+        assert_eq!(got, Some(format!("{}\n", letter.repeat(letters))));
+        // The cut line and the one after it.
+        assert_eq!(a.left_out_lines, 2);
+    }
+}
+
+#[test]
+fn absolute_fallback_keeps_text_before_the_first_heading() {
+    for (text, want) in [
+        (
+            "Reply in Arabic.\n\n### Notes\n",
+            "Reply in Arabic.\n\n### Notes\n",
+        ),
+        (
+            "---\ntitle: Mine\n---\n\nReply in Arabic.\n\n# Mine\n\n- more\n",
+            "Reply in Arabic.\n\n# Mine\n\n- more\n",
+        ),
+        // The title at the head is not a rule and stays out.
+        (
+            "---\ntitle: Mine\n---\n# Mine\n\nReply in Arabic.\n",
+            "Reply in Arabic.\n",
+        ),
+    ] {
+        assert_eq!(absolute_text(text).as_deref(), Some(want), "{text:?}");
+    }
+    assert_eq!(absolute_text("# Mine\n"), None);
+}
+
+#[test]
+fn absolute_section_left_empty_sends_nothing() {
+    for text in [
+        "# Mine\n\n## Absolute rules\n\n## Style\n\n- not absolute\n",
+        "# Mine\n\n## Style\n\n- not absolute\n\n## Absolute rules\n",
+    ] {
+        let a = absolute_of(text);
+        assert_eq!(a, AbsoluteRules::default(), "{text:?}");
+    }
 }
 
 // Finding 5: a write whose rules cannot be read afterwards, and an error
@@ -2116,7 +2244,11 @@ fn absolute_heading_forms_are_normalised() {
         "## absolute RULES:",
         "  ## Absolute rules  ",
     ] {
-        let text = format!("# Mine\n\n{heading}\n\n- kept\n\n## Next\n\n- not kept\n");
+        // A section of level 2 comes first, so the fallback to the first
+        // section can not give the same answer as the heading.
+        let text = format!(
+            "# Mine\n\n## First\n\n- first\n\n{heading}\n\n- kept\n\n## Next\n\n- not kept\n"
+        );
         assert_eq!(
             absolute_text(&text).as_deref(),
             Some("- kept\n"),
@@ -2132,8 +2264,11 @@ fn absolute_heading_forms_are_normalised() {
         "## The absolute rules",
         "## Absolute rules: more",
     ] {
-        let text = format!("# Mine\n\n{heading}\n\n- not kept\n");
-        assert_eq!(absolute_text(&text), None, "{heading:?}");
+        // Without an absolute rules section the first section of level 2
+        // stands in, so put one first: the heading under test is not it.
+        let text = format!("# Mine\n\n## First\n\n- first\n\n{heading}\n\n- not kept\n");
+        let got = absolute_text(&text).expect("the first section stands in");
+        assert!(got.starts_with("- first\n"), "{heading:?}: {got:?}");
     }
 }
 
@@ -2653,7 +2788,10 @@ fn plain_missing_router_has_no_reason() {
 
 #[test]
 fn rule_file_that_is_a_link_is_reported_with_reason() {
-    for (bad, kept, kept_text) in [(ORG_PATH, PREFS_PATH, PREFS), (PREFS_PATH, ORG_PATH, ORG)] {
+    for (bad, kept, kept_text, kept_abs) in [
+        (ORG_PATH, PREFS_PATH, PREFS, PREFS_ABS),
+        (PREFS_PATH, ORG_PATH, ORG, ORG_ABS),
+    ] {
         let s = seeded_with_link(bad);
         let v = ok(call(&s, &writer(), "kb_router", json!({})));
         let mut want = full_rules(&[(kept, kept_text)]);
@@ -2664,14 +2802,17 @@ fn rule_file_that_is_a_link_is_reported_with_reason() {
             json!({ "path": "README.md", "content": ROOT })
         );
         assert_eq!(v["routers"][2]["content"], MINE);
-        // kb_read carries the same rules block.
+        // kb_read carries the short block, which names the link too.
         let r = ok(call(
             &s,
             &writer(),
             "kb_read",
             json!({ "path": "projects/alpha/overview.md" }),
         ));
-        assert_eq!(r["rules"], want, "{bad}");
+        let mut short_want = short(&[(kept, kept_abs)]);
+        short_want["unreadable"] =
+            json!([{ "path": bad, "missing": true, "reason": NOT_A_FILE_REASON }]);
+        assert_eq!(r["absolute_rules"], short_want, "{bad}");
         assert_eq!(r["content"], OVERVIEW);
     }
 }
@@ -2760,7 +2901,10 @@ fn reads_answer_when_org_rules_are_a_link() {
         json!({ "path": "projects/alpha/overview.md" }),
     ));
     assert_eq!(v["content"], OVERVIEW);
-    assert_eq!(v["rules"], want);
+    let mut short_want = short(&[(PREFS_PATH, PREFS_ABS)]);
+    short_want["unreadable"] =
+        json!([{ "path": ORG_PATH, "missing": true, "reason": NOT_A_FILE_REASON }]);
+    assert_eq!(v["absolute_rules"], short_want);
 }
 
 #[test]
@@ -2770,10 +2914,10 @@ fn writes_go_out_when_own_preferences_are_a_link() {
         let before = s.commit_count();
         let v = ok(call(&s, &writer(), tool, valid_args(tool, &overview_sha())));
         assert_eq!(s.commit_count(), before + 1, "{tool}");
-        let mut want = full_rules(&[(ORG_PATH, ORG)]);
+        let mut want = short(&[(ORG_PATH, ORG_ABS)]);
         want["unreadable"] =
             json!([{ "path": PREFS_PATH, "missing": true, "reason": NOT_A_FILE_REASON }]);
-        assert_eq!(v["rules"], want, "{tool}");
+        assert_eq!(v["absolute_rules"], want, "{tool}");
     }
 }
 
@@ -2850,7 +2994,11 @@ fn writes_go_out_without_org_rules() {
         let before = s.commit_count();
         let v = ok(call(&s, &writer(), tool, valid_args(tool, &overview_sha())));
         assert_eq!(s.commit_count(), before + 1, "{tool}");
-        assert_eq!(v["rules"], full_rules(&[(PREFS_PATH, PREFS)]), "{tool}");
+        assert_eq!(
+            v["absolute_rules"],
+            short(&[(PREFS_PATH, PREFS_ABS)]),
+            "{tool}"
+        );
     }
 }
 
@@ -2928,7 +3076,7 @@ fn logs_are_appended_read_and_never_routed() {
     );
     let v = ok(call(&s, &reader(), "kb_read", json!({ "path": path })));
     assert!(v.to_string().contains("invented run log line"), "{v}");
-    assert!(v.get("rules").is_some(), "{v}");
+    assert!(v.get("absolute_rules").is_some(), "{v}");
     let v = ok(call(&s, &reader(), "kb_router", json!({})));
     let text = v.to_string();
     assert!(!text.contains("logs/"), "{text}");
@@ -3009,7 +3157,7 @@ fn outline_lists_sections_with_sizes_and_lines() {
                     { "heading": "# Alpha", "level": 1, "bytes": 67, "first_line": 1, "last_line": 7 },
                     { "heading": "## Decisions", "level": 2, "bytes": 32, "first_line": 5, "last_line": 7 },
                 ],
-                "rules": standard_rules(),
+                "absolute_rules": standard_absolute(),
             })
         );
         assert!(!v.to_string().contains("OVERVIEW-7c1"));
@@ -3139,7 +3287,7 @@ fn read_section_returns_only_that_section() {
             "sha": sha.as_str(),
             "section": "## Now",
             "content": "## Now\n\nBeta is in its trial month.\n\n",
-            "rules": standard_rules(),
+            "absolute_rules": standard_absolute(),
         })
     );
     let v = ok(call(
@@ -3248,7 +3396,7 @@ fn replace_section_through_the_tool() {
             "commit": h.as_str(),
             "path": LONG_PATH,
             "sha": BlobSha::of(&want).as_str(),
-            "rules": standard_rules(),
+            "absolute_rules": standard_absolute(),
         })
     );
     assert_eq!(at_head(&s, LONG_PATH).as_deref(), Some(want.as_str()));
@@ -3474,7 +3622,8 @@ fn propose_writes_only_into_the_callers_folder() {
     assert_eq!(v["path"], json!(MY_PROPOSALS));
     let id = v["id"].as_str().expect("id");
     assert!(id.starts_with("p-"), "{id}");
-    assert_eq!(v["rules"], standard_rules());
+    assert_eq!(v["absolute_rules"], standard_absolute());
+    assert!(v.get("rules").is_none(), "{v}");
     let text = at_head(&s, MY_PROPOSALS).expect("proposals file");
     assert!(
         text.contains(&format!("- id: {id}\n  status: proposed\n")),
@@ -3613,6 +3762,7 @@ fn without_rules(v: &Value) -> Value {
     let mut v = v.clone();
     if let Some(m) = v.as_object_mut() {
         m.remove("rules");
+        m.remove("absolute_rules");
     }
     v
 }
@@ -3644,7 +3794,7 @@ fn kb_history_answers_what_changed_in_a_project_this_week() {
     for item in list {
         assert_eq!(item["sha"].as_str().map(str::len), Some(40), "{item}");
     }
-    assert_eq!(v["rules"], standard_rules());
+    assert_eq!(v["absolute_rules"], standard_absolute());
 }
 
 #[test]

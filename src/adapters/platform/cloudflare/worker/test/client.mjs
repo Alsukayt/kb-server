@@ -1052,7 +1052,8 @@ item(18, "kb_history: one commit listing, reason and client, no note text, withi
     check(recorded.some((c) => c.reason === "client test write"), JSON.stringify(recorded.map((c) => c.reason)));
     check(listed(r).every((c) => /^[0-9a-f]{40}$/.test(c.sha) && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(c.date)), "a commit without an id or a date");
     check(r.value?.commit === sim.repo.head && r.value?.rules_commit === sim.repo.head, "the commit it was read at");
-    check(JSON.stringify(r.value?.rules ?? "").includes("Never invent a fact"), "no rules in the answer");
+    check(JSON.stringify(r.value?.absolute_rules ?? "").includes("Never invent a fact"), "no rules in the answer");
+    check(r.value?.rules === undefined, "the whole rules rode on kb_history");
     check(r.subrequests <= BUDGET, `${r.subrequests} over ${BUDGET}`);
     ctx.historyCounts = { read_grant: r.subrequests };
     return `${listed(r).length} commits, ${recorded.length} with a reason and a client, ${r.subrequests} outbound requests`;

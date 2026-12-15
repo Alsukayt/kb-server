@@ -23,6 +23,18 @@ a notes repository. A release that does so ships a migration and says so here.
   files share an alias, compared without case, and when a router names an
   entity that has no file. No migration: the folders are optional.
 
+### Changed
+
+- Only kb_router returns the standing rules whole. Every other tool, on
+  success as on error, returns only the short absolute rules under
+  `absolute_rules`: the Absolute rules section of each rule file, in the
+  owner's order. The success key `rules` is gone from those tools. Each
+  rule file has its own cap: 1000 bytes for the section, 300 bytes for the
+  first section that stands in when there is none. An empty section sends
+  nothing. `left_out_lines` above 0 means: call kb_router for the whole
+  rules. Put the rule broken most often on the last line of the section.
+  kb_status carries no rules, as before.
+
 ## 0.2.0 (14 December 2026)
 
 Version 0.2, for notes bases that grow large. A server at 0.2 works on a base
