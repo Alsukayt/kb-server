@@ -63,17 +63,17 @@ yet run against real Workers AI and Vectorize.
 - Time: the build of the Worker takes 3 to 10 minutes on Windows. The rest
   is account steps.
 
-Follow docs/SETUP.md, from clone to a working connector. A short Arabic
-guide is in docs/SETUP.ar.md.
+Follow docs/SETUP.md, from clone to a working connector. The same
+guide in Arabic is docs/SETUP.ar.md.
 
 ## Status
 
-Version 0.2.0 is released. This repository also holds version 0.3, which is
-not released yet. It adds search by meaning, proposals, history, pages for
-people and organisations, a search for notes that disagree, a short block of
-rules on every answer but the router, and a closing step in the skill. See
-CHANGELOG.md, section Unreleased. Updating from 0.2 needs a step by hand:
-docs/SETUP.md, step 17.
+Version 0.3.0 is the latest release. It adds search by meaning, proposals,
+history, pages for people and organisations, a search for notes that
+disagree, a short block of rules on every answer but the router, and a
+closing step in the skill. See CHANGELOG.md. Search has not yet run against
+the real Cloudflare services. Updating from 0.2 is in docs/SETUP.md,
+step 17.
 
 ## Layout
 
