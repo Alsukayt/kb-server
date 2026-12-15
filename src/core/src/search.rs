@@ -73,6 +73,12 @@ pub const EMBED_BATCH: usize = 32;
 /// The most vectors in one upsert. Vectorize takes 1000 from a Worker.
 pub const UPSERT_BATCH: usize = 1000;
 
+/// The most storage requests the hits of one kb_search may cost: each
+/// folder above a note and each note, shown or dropped, as the GitHub
+/// adapter reads them. Invented. With the rest of a cold call it stays
+/// under the free plan's 50 subrequests.
+pub const SEARCH_MAX_LOOKS: usize = 30;
+
 /// The storage requests one sync run may make on the Workers Free plan
 /// (50 subrequests per invocation). Invented: it leaves room for the
 /// embedder, the index and the state.
@@ -976,6 +982,35 @@ impl Hit {
     }
 }
 
+/// Why an answer of kb_search or kb_related may miss something.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stopped {
+    /// The budget of folders and notes read ended it.
+    Reads,
+    /// The index gives [`QUERY_TOP_K`] sections at most, and too few of
+    /// them could be shown.
+    Nearest,
+    /// The section has text that cannot be compared by words.
+    Words,
+}
+
+impl Stopped {
+    /// The text in the answer. It names no hidden note and no count.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Reads => {
+                "stopped at the cap of notes read in one call: there may be more results"
+            }
+            Self::Nearest => {
+                "the index gives a fixed number of nearest sections, and they ran out before the answer was full, because sections that are never returned here take places too: there may be more results"
+            }
+            Self::Words => {
+                "this section has text that matching by words cannot compare (only words under 3 characters, or a script written without spaces): related notes may be missing"
+            }
+        }
+    }
+}
+
 /// The answer of a search.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Answer {
@@ -987,18 +1022,25 @@ pub struct Answer {
     pub head: String,
     /// True when the index is behind the head.
     pub behind_head: bool,
+    /// Why more hits may exist. `None` when the answer is complete.
+    pub stopped: Option<Stopped>,
 }
 
 impl Answer {
     /// The JSON answer, without the rules.
     pub fn to_json(&self) -> Value {
         let hits: Vec<Value> = self.hits.iter().map(Hit::to_json).collect();
-        json!({
+        let mut v = json!({
             "hits": hits,
             "indexed_commit": self.indexed_commit,
             "head": self.head,
             "behind_head": self.behind_head,
-        })
+            "complete": self.stopped.is_none(),
+        });
+        if let Some(s) = self.stopped {
+            v["stopped"] = json!(s.as_str());
+        }
+        v
     }
 }
 
@@ -1129,6 +1171,7 @@ pub async fn search<S: Storage, E: Embedder, V: VectorIndex>(
         indexed_commit: state.commit,
         head: head.as_str().to_owned(),
         behind_head: behind,
+        stopped: None,
     })
 }
 

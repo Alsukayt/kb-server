@@ -40,7 +40,7 @@ use crate::markdown;
 use crate::path::{ReadPath, ReadRule};
 use crate::seal::{self, FileForm};
 use crate::search::{
-    self, Backend, Embedder, Hit, IndexState, Match, Meta, SearchError, Section, UnitKind,
+    self, Backend, Embedder, Hit, IndexState, Match, Meta, SearchError, Section, Stopped, UnitKind,
     VectorIndex,
 };
 use crate::storage::{CommitId, Storage, StorageError};
@@ -57,6 +57,20 @@ pub const MAX_RELATED: usize = 5;
 /// the GitHub adapter reads them. Invented; the same as
 /// [`crate::find::FREE_MAX_LOOKS`], which bounds the answer by words.
 pub const RELATED_MAX_LOOKS: usize = 22;
+
+/// The most storage requests the note asked about may cost: the folders
+/// above it, the root included, and the note. A deeper one is refused
+/// before it is read. Invented: with [`crate::find::FREE_MAX_LOOKS`] for
+/// the words on top, a cold call stays under the free plan's 50.
+pub const RELATED_SOURCE_LOOKS: usize = 12;
+
+/// Free plan: the most bytes of notes compared by words in one call.
+/// Invented, unmeasured. Less than kb_find reads, because cutting every
+/// note into words costs more CPU than looking for one text.
+pub const WORDS_FREE_SCAN_BYTES: u64 = 256 * 1024;
+
+/// What a refusal by words says when the notes are too many or too large.
+pub const TOO_MANY_FOR_WORDS: &str = "there are too many notes to compare by words on this plan; build the search index, or use kb_find on one area";
 
 /// When a section and one inside it are both near, the inner one is shown
 /// if its score is at least this part of the outer one's. Invented.
@@ -106,6 +120,8 @@ pub enum RelatedError {
     NotCompared,
     /// The note lies in a folder marked sensitive, or is encrypted.
     Sensitive,
+    /// The note lies deeper than [`RELATED_SOURCE_LOOKS`] allows.
+    TooDeep,
     /// The heading is missing or appears more than once.
     Section(WriteError),
     /// Search by meaning failed.
@@ -133,6 +149,11 @@ impl fmt::Display for RelatedError {
             Self::Sensitive => f.write_str(
                 "this note is encrypted or lies in a folder marked sensitive, so it is never compared: its text is not sent to the embedding service",
             ),
+            Self::TooDeep => write!(
+                f,
+                "this note lies in too many folders to be compared (at most {} folders above it)",
+                RELATED_SOURCE_LOOKS - 2
+            ),
             Self::Section(e) => write!(f, "{e}"),
             Self::Search(e) => write!(f, "{e}"),
             Self::Words { why, refusal } => {
@@ -158,8 +179,11 @@ pub struct Related {
     pub fallback: Option<SearchError>,
     /// Nearest first, at most [`MAX_RELATED`].
     pub hits: Vec<Hit>,
-    /// False when [`RELATED_MAX_LOOKS`] ended the answer early.
-    pub complete: bool,
+    /// Why more candidates may exist. `None` when the answer is complete.
+    pub stopped: Option<Stopped>,
+    /// True when the section is longer than
+    /// [`crate::search::MAX_EMBED_BYTES`], so only its start was compared.
+    pub section_cut: bool,
     /// The last commit fully indexed. `None` by words.
     pub indexed_commit: Option<String>,
     /// True when the index is behind the head. False by words, which reads
@@ -174,7 +198,8 @@ impl fmt::Debug for Related {
             .field("commit", &self.commit)
             .field("method", &self.method)
             .field("hits", &self.hits.len())
-            .field("complete", &self.complete);
+            .field("stopped", &self.stopped)
+            .field("section_cut", &self.section_cut);
         if cfg!(feature = "break_related_debug") {
             d.field("text", &self.hits);
         }
@@ -192,7 +217,8 @@ impl Related {
             "commit": self.commit,
             "method": self.method.as_str(),
             "candidates": candidates,
-            "complete": self.complete,
+            "complete": self.stopped.is_none(),
+            "section_cut": self.section_cut,
         });
         if !cfg!(feature = "break_related_note") {
             v["note"] = json!(CANDIDATES_NOTE);
@@ -207,9 +233,8 @@ impl Related {
             v["indexed_commit"] = json!(self.indexed_commit);
             v["behind_head"] = json!(self.behind_head);
         }
-        if !self.complete {
-            v["stopped"] =
-                json!("stopped at the cap of notes read in one call: there may be more candidates");
+        if let Some(s) = self.stopped {
+            v["stopped"] = json!(s.as_str());
         }
         v
     }
@@ -345,7 +370,8 @@ pub async fn related<S: Storage, E: Embedder, V: VectorIndex>(
         method: Method::Meaning,
         fallback: None,
         hits: Vec::new(),
-        complete: true,
+        stopped: None,
+        section_cut: false,
         indexed_commit: None,
         behind_head: false,
     };
@@ -364,7 +390,7 @@ pub async fn related<S: Storage, E: Embedder, V: VectorIndex>(
                 notes: BTreeMap::new(),
             };
             picker.seen.insert(path.to_owned());
-            (out.hits, out.complete) = picker.pick(matches).await?;
+            (out.hits, out.stopped) = picker.pick(matches).await?;
         }
         Err(
             why @ (SearchError::NotConfigured | SearchError::NotBuilt | SearchError::Exhausted),
@@ -390,7 +416,7 @@ fn cap() -> usize {
 /// note take one place: the first, or the one inside it when that is
 /// nearly as near ([`NARROW_SHARE`]), because it says more precisely where
 /// to look.
-fn place(hits: &mut Vec<Hit>, new: Hit) {
+pub(crate) fn place(hits: &mut Vec<Hit>, new: Hit) {
     let shares = |h: &Hit| {
         h.path == new.path && h.first_line <= new.last_line && new.first_line <= h.last_line
     };
@@ -445,8 +471,11 @@ struct Picker<'a, S> {
 }
 
 impl<S: Storage> Picker<'_, S> {
-    /// The candidates, and false when the budget ended the search early.
-    async fn pick(&mut self, mut matches: Vec<Match>) -> Result<(Vec<Hit>, bool), RelatedError> {
+    /// The candidates, and why there may be more.
+    async fn pick(
+        &mut self,
+        mut matches: Vec<Match>,
+    ) -> Result<(Vec<Hit>, Option<Stopped>), RelatedError> {
         matches.sort_by(|a, b| b.score.total_cmp(&a.score));
         if cfg!(feature = "break_related_ranking") {
             matches.reverse();
@@ -469,7 +498,7 @@ impl<S: Storage> Picker<'_, S> {
                 continue;
             }
             if !self.afford(&meta.path) {
-                return Ok((ordered(hits), false));
+                return Ok((ordered(hits), Some(Stopped::Reads)));
             }
             if !cfg!(feature = "break_related_head_marker")
                 && search::marked_at(self.files, self.head, &meta.path, &mut self.marked)
@@ -501,7 +530,7 @@ impl<S: Storage> Picker<'_, S> {
             };
             place(&mut hits, hit);
         }
-        Ok((ordered(hits), true))
+        Ok((ordered(hits), None))
     }
 
     /// Takes the reads of `path` from the budget: each folder above it and

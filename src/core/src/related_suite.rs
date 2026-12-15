@@ -16,11 +16,13 @@
 
 use crate::find::{FindPlan, FindRefusal};
 use crate::related::{
-    MAX_RELATED, Method, RELATED_MAX_LOOKS, Related, RelatedError, Source, related,
+    MAX_RELATED, Method, RELATED_MAX_LOOKS, RELATED_SOURCE_LOOKS, Related, RelatedError, Source,
+    TOO_MANY_FOR_WORDS, WORDS_FREE_SCAN_BYTES, related,
 };
 use crate::search::fake::{FakeEmbedder, MemoryIndex, embed_one};
 use crate::search::{
-    self, Backend, Embedder, Meta, SearchError, UnitKind, Vector, VectorIndex, vector_id,
+    self, Backend, Embedder, MAX_EMBED_BYTES, Meta, QUERY_TOP_K, SearchError, Stopped, UnitKind,
+    Vector, VectorIndex, vector_id,
 };
 use crate::search_suite::{backend, delete, indexed_paths, reader, seed, sync_all};
 use crate::storage::Storage;
@@ -58,6 +60,12 @@ macro_rules! related_guard_suite {
             related_says_when_the_index_is_behind,
             related_caps_its_candidates,
             related_stays_within_its_reads,
+            related_refuses_a_source_too_deep,
+            related_says_when_the_nearest_ran_out,
+            related_drops_what_shares_nothing,
+            related_says_when_the_section_was_cut,
+            related_compares_few_bytes_by_words_on_the_free_plan,
+            related_says_when_words_cannot_compare,
         );
     };
 }
@@ -576,11 +584,11 @@ pub async fn related_falls_back_to_words_and_says_so<S: Storage>(s: S) {
     sync_all(&s, &b).await;
     e.exhausted.set(true);
     let r = ask(&s, &b, Mode::Meaning, SOURCE, DELIVERY).await;
-    check(r, SearchError::Exhausted, "used up");
+    check(r, SearchError::Exhausted, "used up or rate limited");
     e.exhausted.set(false);
     i.exhausted.set(true);
     let r = ask(&s, &b, Mode::Meaning, SOURCE, DELIVERY).await;
-    check(r, SearchError::Exhausted, "used up");
+    check(r, SearchError::Exhausted, "used up or rate limited");
     i.exhausted.set(false);
     let r = ask(&s, &b, Mode::Meaning, SOURCE, DELIVERY).await;
     let r = r.expect("related");
@@ -667,9 +675,11 @@ pub async fn related_refuses_when_words_cannot_cover_the_base<S: Storage>(s: S) 
     assert_eq!(err, want);
     let text = err.to_string();
     assert!(
-        text.contains("not configured") && text.contains("free plan"),
+        text.contains("not configured") && text.contains(TOO_MANY_FOR_WORDS),
         "{text}"
     );
+    // kb_related takes no area, so it never tells to make one smaller.
+    assert!(!text.contains("smaller area"), "{text}");
 }
 
 /// The answer names the indexed commit and says when it is behind the head.
@@ -700,7 +710,7 @@ pub async fn related_caps_its_candidates<S: Storage>(s: S) {
     files.extend((0..MAX_RELATED + 4).map(|n| (format!("notes/n{n}.md"), TWIN.to_owned())));
     for (mode, r) in every_mode(&s, &pairs(&files), SOURCE, DELIVERY).await {
         assert_eq!(r.hits.len(), MAX_RELATED, "{mode:?}");
-        assert!(r.complete, "{mode:?}");
+        assert!(r.stopped.is_none(), "{mode:?}");
     }
 }
 
@@ -721,7 +731,166 @@ pub async fn related_stays_within_its_reads<S: Storage>(s: S) {
     // The source costs the root, two folders and itself; each candidate six
     // folders and itself.
     assert_eq!(r.hits.len(), (RELATED_MAX_LOOKS - 4) / 7);
-    assert!(!r.complete);
+    assert_eq!(r.stopped, Some(Stopped::Reads));
     assert_eq!(r.to_json()["complete"], serde_json::json!(false));
     assert!(r.to_json()["stopped"].is_string());
+}
+
+/// A note in too many folders is refused before it is read: its folders
+/// alone would pass the budget. A private one still answers as missing.
+pub async fn related_refuses_a_source_too_deep<S: Storage>(s: S) {
+    // The root and the note cost two reads; the rest are folders.
+    let inside = |n: usize| format!("{}n.md", "d/".repeat(n));
+    let last = inside(RELATED_SOURCE_LOOKS - 2);
+    let deep = inside(RELATED_SOURCE_LOOKS - 1);
+    let private = format!("users/other-user/personal/{deep}");
+    let files = [
+        (last.as_str(), SOURCE_TEXT),
+        (deep.as_str(), SOURCE_TEXT),
+        (private.as_str(), SOURCE_TEXT),
+    ];
+    for err in refused(&s, &files, &deep, DELIVERY).await {
+        assert_eq!(err, RelatedError::TooDeep);
+    }
+    for err in refused(&s, &files, &private, DELIVERY).await {
+        assert_eq!(err, RelatedError::NotFound);
+    }
+    let paid = Mode::Words(FindPlan::Paid);
+    let (e, i) = backend();
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
+    let r = ask(&s, &b, paid, &last, DELIVERY).await;
+    assert!(r.is_ok(), "{r:?}");
+}
+
+/// The index gives a fixed number of vectors. When sections that never
+/// come back fill it, the answer says that there may be more.
+pub async fn related_says_when_the_nearest_ran_out<S: Storage>(s: S) {
+    let own = "\n## Again\n\nosprey crates delivery warehouse\n".repeat(QUERY_TOP_K);
+    let own = format!("{SOURCE_TEXT}{own}");
+    seed(
+        &s,
+        &[(SOURCE, &own), ("notes/a.md", "# A\n\nosprey crates\n")],
+    )
+    .await;
+    let (e, i) = backend();
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
+    sync_all(&s, &b).await;
+    let r = ask(&s, &b, Mode::Meaning, SOURCE, DELIVERY).await;
+    let r = r.expect("related");
+    assert!(r.hits.is_empty(), "{r:?}");
+    assert_eq!(r.stopped, Some(Stopped::Nearest));
+    let v = r.to_json();
+    assert_eq!(v["complete"], serde_json::json!(false));
+    assert_eq!(v["stopped"], Stopped::Nearest.as_str());
+}
+
+/// A section that shares nothing with the one asked about is no
+/// candidate, however few there are.
+pub async fn related_drops_what_shares_nothing<S: Storage>(s: S) {
+    let files = [
+        (SOURCE, SOURCE_TEXT),
+        ("notes/a.md", "# A\n\nosprey crates\n"),
+        ("notes/hives.md", "# Hives\n\nhives face south\n"),
+    ];
+    for (mode, r) in every_mode(&s, &files, SOURCE, DELIVERY).await {
+        assert_eq!(paths(&r), vec!["notes/a.md"], "{mode:?}");
+        assert_eq!(r.stopped, None, "{mode:?}");
+    }
+}
+
+/// A section longer than the embedder is sent is compared by its start
+/// only, and the answer says so.
+pub async fn related_says_when_the_section_was_cut<S: Storage>(s: S) {
+    let long = format!(
+        "{SOURCE_TEXT}{}",
+        "osprey crates\n".repeat(MAX_EMBED_BYTES / 14)
+    );
+    for (text, cut) in [(SOURCE_TEXT, false), (long.as_str(), true)] {
+        let files = [(SOURCE, text), ("notes/a.md", TWIN)];
+        for (mode, r) in every_mode(&s, &files, SOURCE, DELIVERY).await {
+            assert_eq!(r.section_cut, cut, "{mode:?}");
+            assert_eq!(r.to_json()["section_cut"], serde_json::json!(cut));
+        }
+    }
+}
+
+/// On the free plan words are compared over fewer bytes than kb_find
+/// reads, to stay within the CPU limit. The paid plan takes the same base.
+pub async fn related_compares_few_bytes_by_words_on_the_free_plan<S: Storage>(s: S) {
+    let size = usize::try_from(WORDS_FREE_SCAN_BYTES / 4).expect("size");
+    let big = format!("# Big\n\n{}\n", "pelican ".repeat(size / 8));
+    let files = [
+        (SOURCE, SOURCE_TEXT),
+        ("notes/a.md", TWIN),
+        ("notes/b.md", big.as_str()),
+        ("notes/c.md", big.as_str()),
+        ("notes/d.md", big.as_str()),
+    ];
+    seed(&s, &files).await;
+    let (e, i) = backend();
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
+    let free = Mode::Words(FindPlan::Free);
+    let r = ask(&s, &b, free, SOURCE, DELIVERY).await;
+    assert_eq!(paths(&r.expect("under the cap")), vec!["notes/a.md"]);
+    seed(&s, &[("notes/e.md", &big)]).await;
+    let err = ask(&s, &b, free, SOURCE, DELIVERY).await;
+    let err = err.expect_err("over the cap");
+    let want = RelatedError::Words {
+        why: SearchError::NotConfigured,
+        refusal: FindRefusal::OverBudget,
+    };
+    assert_eq!(err, want);
+    assert!(err.to_string().contains(TOO_MANY_FOR_WORDS), "{err}");
+    let paid = Mode::Words(FindPlan::Paid);
+    let r = ask(&s, &b, paid, SOURCE, DELIVERY).await;
+    assert_eq!(paths(&r.expect("paid")), vec!["notes/a.md"]);
+}
+
+/// A section with no word long enough, or in a script without spaces,
+/// cannot be compared by words. The answer says so and is not complete.
+pub async fn related_says_when_words_cannot_compare<S: Storage>(s: S) {
+    let files = [
+        ("notes/short.md", "# N\n\n## It\n\nis at 5 or 6\n"),
+        (
+            "notes/han.md",
+            "# N\n\n## Now\n\n\u{82f9}\u{679c}\u{661f}\u{671f}\u{4e00}\u{5230}\n",
+        ),
+        (
+            "notes/thai.md",
+            "# N\n\n## Now\n\n\u{e2a}\u{e48}\u{e07}\u{e02}\u{e2d}\u{e07}\n",
+        ),
+        (
+            "notes/arabic.md",
+            "# N\n\n## Now\n\n\u{62a}\u{635}\u{644} \u{627}\u{644}\u{635}\u{646}\u{627}\u{62f}\u{64a}\u{642}\n",
+        ),
+    ];
+    seed(&s, &files).await;
+    let (e, i) = backend();
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
+    for plan in [FindPlan::Free, FindPlan::Paid] {
+        for (path, section, stopped) in [
+            ("notes/short.md", "## It", Some(Stopped::Words)),
+            ("notes/han.md", "## Now", Some(Stopped::Words)),
+            ("notes/thai.md", "## Now", Some(Stopped::Words)),
+            ("notes/arabic.md", "## Now", None),
+        ] {
+            let r = ask(&s, &b, Mode::Words(plan), path, section).await;
+            let r = r.expect("related");
+            assert_eq!(r.stopped, stopped, "{plan:?} {path}");
+            let complete = serde_json::json!(stopped.is_none());
+            assert_eq!(r.to_json()["complete"], complete, "{path}");
+        }
+    }
 }

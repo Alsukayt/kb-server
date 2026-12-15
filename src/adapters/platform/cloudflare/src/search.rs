@@ -108,8 +108,8 @@ pub fn query_options(top_k: usize) -> Value {
 
 /// The matches out of a Vectorize answer. Entries of an unknown form are
 /// left out.
-pub fn matches_from(answer: &Value) -> Vec<Match> {
-    answer
+pub fn matches_from(answer: &Value) -> Result<Vec<Match>, SearchError> {
+    Ok(answer
         .get("matches")
         .and_then(Value::as_array)
         .map(|a| {
@@ -123,7 +123,7 @@ pub fn matches_from(answer: &Value) -> Vec<Match> {
                 })
                 .collect()
         })
-        .unwrap_or_default()
+        .unwrap_or_default())
 }
 
 /// Sorts a provider error into used up or failed. The message is read
@@ -214,7 +214,7 @@ mod tests {
             {"id": "x-0", "score": 0.5, "metadata": {"path": "a.md"}},
             {"score": 0.1}
         ]});
-        let m = matches_from(&a);
+        let m = matches_from(&a).expect("matches");
         assert_eq!(m.len(), 1);
         assert_eq!(m[0].id, "x-0");
         let v = Vector {
@@ -227,6 +227,32 @@ mod tests {
             json!([{"id": "x-0", "values": [0.5], "metadata": {"path": "a.md"}}])
         );
         assert_eq!(query_options(500)["topK"], json!(50));
+    }
+
+    /// An answer without its list is a fault, not an empty result: an
+    /// empty list would read as a complete search that found nothing.
+    #[test]
+    fn an_answer_without_matches_is_a_failure() {
+        for bad in [
+            Value::Null,
+            json!({}),
+            json!({"count": 0}),
+            json!({"matches": null}),
+            json!({"matches": {"0": {}}}),
+        ] {
+            let got = matches_from(&bad);
+            assert!(matches!(got, Err(SearchError::Failed(_))), "{bad}: {got:?}");
+        }
+        assert_eq!(matches_from(&json!({"matches": []})), Ok(Vec::new()));
+    }
+
+    /// A rate limit is taken as used up, so the refusal names both.
+    #[test]
+    fn a_rate_limit_is_named_in_the_refusal() {
+        for m in ["error 429", "Too many requests"] {
+            let text = classify(m).to_string();
+            assert!(text.contains("used up or rate limited"), "{text}");
+        }
     }
 
     #[test]

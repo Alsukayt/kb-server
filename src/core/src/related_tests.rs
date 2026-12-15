@@ -6,7 +6,7 @@ use crate::caller::{Caller, Scope};
 use crate::find::FindPlan;
 use crate::guard_suite::block_on;
 use crate::memory::MemoryStore;
-use crate::related::{CANDIDATES_NOTE, Method, Related};
+use crate::related::{CANDIDATES_NOTE, Method, NARROW_SHARE, Related, place};
 use crate::search::fake::{FakeEmbedder, MemoryIndex};
 use crate::search::{self, Backend, Hit};
 use crate::server::ServerInfo;
@@ -192,6 +192,50 @@ fn related_reads_notes_through_the_plain_store() {
     assert!(e.seen.borrow().is_empty());
 }
 
+/// A hit of one note over these lines.
+fn over(first_line: usize, last_line: usize, score: f32) -> Hit {
+    Hit {
+        path: "notes/b.md".to_owned(),
+        heading: String::new(),
+        first_line,
+        last_line,
+        score,
+        snippet: String::new(),
+        commit: "c".to_owned(),
+    }
+}
+
+/// What is left after the hits are placed in this order: the first line
+/// and the last line of each.
+fn placed(hits: &[Hit]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    for h in hits {
+        place(&mut out, h.clone());
+    }
+    out.iter().map(|h| (h.first_line, h.last_line)).collect()
+}
+
+#[test]
+fn related_gives_one_place_to_sections_that_overlap() {
+    assert_eq!(placed(&[over(5, 9, 0.9), over(1, 9, 0.8)]), [(5, 9)]);
+    assert_eq!(placed(&[over(1, 9, 0.9), over(5, 9, 0.1)]), [(1, 9)]);
+    // Sections side by side, or of two notes, keep their own places.
+    let side = [over(1, 4, 0.9), over(5, 9, 0.8)];
+    assert_eq!(placed(&side), [(1, 4), (5, 9)]);
+    let mut other = over(1, 4, 0.8);
+    other.path = "notes/c.md".to_owned();
+    assert_eq!(placed(&[over(1, 4, 0.9), other]).len(), 2);
+}
+
+#[test]
+fn related_shows_the_inner_section_only_when_nearly_as_near() {
+    let outer = over(1, 9, 0.5);
+    let near = over(5, 9, 0.5 * NARROW_SHARE + 0.01);
+    let far = over(5, 9, 0.5 * NARROW_SHARE - 0.01);
+    assert_eq!(placed(&[outer.clone(), near]), [(5, 9)]);
+    assert_eq!(placed(&[outer, far]), [(1, 9)]);
+}
+
 #[test]
 fn debug_of_related_hides_note_text() {
     let r = Related {
@@ -209,7 +253,8 @@ fn debug_of_related_hides_note_text() {
             snippet: "plover nests".to_owned(),
             commit: "c".to_owned(),
         }],
-        complete: true,
+        stopped: None,
+        section_cut: false,
         indexed_commit: None,
         behind_head: false,
     };
