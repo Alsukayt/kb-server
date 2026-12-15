@@ -6,13 +6,18 @@ description: How to read and write a notes base served by kb-server. Use wheneve
 # Working with the notes base
 
 The notes are markdown files in a git repository. Tools named kb_* read and
-write them. kb_router returns the owner's standing rules whole. Every other
-answer carries only the short absolute rules, the Absolute rules section of
-each rule file, in the owner's order. Follow them. Every file path is
-relative to the root of the notes.
+write them. The owner's whole standing rules come only from kb_router. Every
+other answer carries only the short absolute rules, the Absolute rules
+section of each rule file, in the owner's order. kb_status carries none.
+Follow them. Every file path is relative to the root of the notes.
 
-When you help the owner write that section, keep it short and put the rule
-broken most often on its last line: it is read last before a reply.
+Each rule file sends at most 1000 bytes of its Absolute rules section, or
+300 bytes of its first section when it has no such section. The field
+`left_out_lines` counts the lines left out or cut. When it is above 0, call
+kb_router and read the whole rules before you go on.
+
+When you help the owner write that section, keep it under 1000 bytes and put
+the rule broken most often on its last line: it is read last before a reply.
 
 ## Read
 

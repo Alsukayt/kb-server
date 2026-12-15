@@ -1,13 +1,18 @@
 ---
 title: Sample User preferences
-updated: 2026-12-14
+updated: 2026-12-15
 ---
 # Sample User preferences
 
 The person's own rules. kb_router returns this whole file. Every other
-answer, and every error, carries only the Absolute rules section below, so
-keep it short. A rule from an organization, if there is one, comes before
-these.
+answer, and every error, carries only the Absolute rules section below. Only
+kb_status carries no rules. A rule from an organization, if there is one,
+comes before these.
+
+Keep the section under 1000 bytes. Lines past the limit are left out, from
+the end, and `left_out_lines` in the answer counts them. Above 0 means: call
+kb_router for the whole rules. Without the section, only the first 300 bytes
+of the first section are sent. An empty section sends nothing.
 
 The section keeps your order. Put the rule broken most often on its last
 line: it is the last thing read before a reply.

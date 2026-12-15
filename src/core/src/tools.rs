@@ -238,7 +238,7 @@ pub const TOOLS: &[ToolSpec] = &[
     },
     ToolSpec {
         name: "kb_outline",
-        description: "Returns the headings of one file at one commit: for each section its heading line, level, size in bytes and first and last line, with the file's blob sha and the standing rules. Call it first for a large file, then read only the section you need with kb_read and section.",
+        description: "Returns the headings of one file at one commit: for each section its heading line, level, size in bytes and first and last line, with the file's blob sha and the short absolute rules. Call it first for a large file, then read only the section you need with kb_read and section.",
         writes: false,
         fields: &[PATH, AT],
     },

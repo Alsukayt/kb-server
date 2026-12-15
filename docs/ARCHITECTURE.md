@@ -4,7 +4,7 @@
 
 ## Overview
 
-The template gives an AI assistant one private, lasting memory of a person or a team. The memory is plain markdown in a git repository. A small server with a login sits in front of it, tells the assistant which file to read, attaches the owner's rules to every answer, and writes changes back as commits.
+The template gives an AI assistant one private, lasting memory of a person or a team. The memory is plain markdown in a git repository. A small server with a login sits in front of it, tells the assistant which file to read, gives it the owner's rules, and writes changes back as commits.
 
 The problem it solves: every new chat starts by explaining the same context again, and separate assistant projects cannot see each other. One repository, read from any device and any client that supports remote MCP connectors, removes that.
 
@@ -16,7 +16,7 @@ Design principles:
 
 - **Git is the source of truth.** The server is a cache that can be rebuilt. If it is abandoned, the notes and their full history survive.
 - **Structure before search.** A hand written index file sends each question to a path. Version 1 has no embeddings and no ranking.
-- **Rules travel with every answer.** The owner's standing rules are attached to every tool response, rather than left in a file the assistant may skip.
+- **Rules travel with every answer.** kb_router returns the owner's standing rules whole, and every other answer but kb_status's carries the short absolute rules, rather than leaving them in a file the assistant may skip.
 - **Every write is guarded.** A write that could land in the wrong place fails and says why.
 - **Measure before building.** Each part was kept only after a test whose failure would have changed what got built.
 - **Replaceable parts.** The hosting platform and the storage provider sit behind adapters.
@@ -103,7 +103,7 @@ Conventions:
 
 **A light router.** A router line holds trigger phrases and a path, nothing else. The story of a line, when and why it was added, belongs in its commit message. Check 2 warns on a router line with a date or longer than 300 characters, outside code fences and frontmatter.
 
-**Two layers of rules.** users/<login>/preferences.md holds the person's own rules. In an organization a second file, rules/org.md, holds the organization's rules. The server attaches both, the organization's first, and a personal rule never overrides an organization rule. Version 1 ships only the personal file, but the server already reads a list of rule files.
+**Two layers of rules.** users/<login>/preferences.md holds the person's own rules. In an organization a second file, rules/org.md, holds the organization's rules. kb_router returns both whole, and the other answers carry the absolute rules of both, the organization's first, and a personal rule never overrides an organization rule. Version 1 ships only the personal file, but the server already reads a list of rule files.
 
 **A folder per person from the start.** Even with one owner, personal files live under users/<login>/ rather than at the root. A second person then means a second folder, not a migration of the first person's files.
 
@@ -173,7 +173,9 @@ Every write commits with a check that the branch has not moved, so a change made
 
 Every commit message records which client wrote it, in which session, and why. Git history becomes the record of who changed what, without adding a frontmatter field.
 
-The standing rules ride on every response. kb_router sends them whole. Every other response, success or error, sends only the short absolute rules: the Absolute rules section of each rule file, in the owner's order, capped at 1000 bytes. On the reference build, a long rules block attached to an error was once refused by the model as untrusted text, and a long English block on every answer pulled the replies to an Arabic speaker into English. The block keeps the owner's order, so the rule broken most often belongs on the last line of the section. A rule file with text but no such section fails closed: its first section of level 2 stands in, or its body, never nothing.
+The whole standing rules come only from kb_router. Every other response, success or error, sends only the short absolute rules: the Absolute rules section of each rule file, in the owner's order, organization first. kb_status is the one exception: it returns no note content at all, so neither its result nor its errors carry rules. On the reference build, a long rules block attached to an error was once refused by the model as untrusted text, and a long English block on every answer pulled the replies to an Arabic speaker into English. The block keeps the owner's order, so the rule broken most often belongs on the last line of the section. A rule file with text but no such section fails closed: its first section of level 2 stands in, or its body after the title. A section that is there but empty sends nothing from that file.
+
+Each rule file has its own cap, so one file never pushes out the rules of another: 1000 bytes for an Absolute rules section, 300 bytes for text that stands in. Whole lines are kept from the top; a first line longer than the cap is cut between characters. `left_out_lines` counts the lines left out or cut. Above 0, the assistant calls kb_router for the whole rules.
 
 ## Security model
 
@@ -289,7 +291,7 @@ The sign in path for organizations is now a standard. The MCP Enterprise-Managed
 
 Three layers, from widest to narrowest: what the whole organization shares (rules, policies, glossary, common projects), what one team shares, and what belongs to one person. On every call the server knows who signed in, and builds that person's view from the three. For example, the organization may require formal documents in English while a person asks to be answered in Arabic: the person is answered in Arabic, and the formal document is written in English.
 
-**Rules and skills for everyone are different things.** A rule applies to every answer, such as formal documents being in English, so the server attaches the organization's rules to every response. A skill is a procedure used only when the task calls for it, such as how to write a price quote for a client. For skills the template does not build its own delivery. Claude already lets Team and Enterprise owners provision skills for the whole organization, and Enterprise can limit a skill to a group ([Claude help](https://support.claude.com/en/articles/13119606)). A skill delivered that way is loaded as an instruction, while text returned by a server tool may be treated as content and set aside, which the reference build saw happen. So skills live in skills/ in the repository as the source of truth, every change goes through review, SkillEvaluator checks them in CI, and an owner publishes them through Claude's organization settings. Whether that publishing step can be automated was not checked.
+**Rules and skills for everyone are different things.** A rule applies to every answer, such as formal documents being in English, so kb_router returns the organization's rules whole and every other answer but kb_status's carries its absolute rules. A skill is a procedure used only when the task calls for it, such as how to write a price quote for a client. For skills the template does not build its own delivery. Claude already lets Team and Enterprise owners provision skills for the whole organization, and Enterprise can limit a skill to a group ([Claude help](https://support.claude.com/en/articles/13119606)). A skill delivered that way is loaded as an instruction, while text returned by a server tool may be treated as content and set aside, which the reference build saw happen. So skills live in skills/ in the repository as the source of truth, every change goes through review, SkillEvaluator checks them in CI, and an owner publishes them through Claude's organization settings. Whether that publishing step can be automated was not checked.
 
 **Agents are members of the base, not part of the template.** A department may run a whole team of agents, for example one for development and one for marketing. Those teams are built and released as separate projects, usually as a Claude plugin per department that bundles the agents and their skills. The template's part is the memory they share, and the rules for how they use it:
 

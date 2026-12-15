@@ -1,11 +1,12 @@
 //! Standing rules: which files hold them, how they are put together, and the
-//! short absolute rules that ride on errors.
+//! short absolute rules that ride on every answer but kb_router's and
+//! kb_status's, errors included.
 //!
 //! The rule files form a list, organization first: `rules/org.md`, then the
 //! caller's `users/<folder>/preferences.md`. A file that does not exist is
 //! skipped without a word. One that is a link or a submodule is not read: the
 //! full block lists it under `unreadable` with its path and a fixed reason,
-//! never content, and so do the short absolute rules on an error. Any other
+//! never content, and so do the short absolute rules. Any other
 //! failure to read a rule file fails the read of the rules. The write tools
 //! check the rule files themselves before writing; see the tools module.
 //! The full block names each file and keeps the
@@ -13,15 +14,20 @@
 //! rule never overrides an organization rule.
 //!
 //! The short absolute rules are the lines of every absolute rules section in
-//! the same files, in the same order, at most [`MAX_ABSOLUTE_BYTES`] in all.
+//! the same files, in the same order. Each file has its own cap, so one file
+//! never pushes out the rules of another: [`MAX_ABSOLUTE_BYTES`] for a real
+//! absolute rules section, [`MAX_FALLBACK_BYTES`] for text that stands in.
 //! A rule file with text but no absolute rules section fails closed: its
-//! first section of level 2 stands in, or without one its body, so the
-//! short block is never empty while a rule file has text.
-//! Whole lines are kept in order until the next line would pass the cap;
-//! from then on every line is left out, the personal file's too, so a short
-//! personal line never takes the place of an organization line. The lines
-//! left out are counted. Every response but kb_router's carries only these,
-//! errors included, never the full block: a long rules block on an error was
+//! first section of level 2 stands in, or without one its body after the
+//! title, so a file with rules is not silent. A file whose absolute rules
+//! section is there but empty sends nothing: the owner named the section and
+//! put no rule in it, and no other text is passed off as an absolute rule.
+//! Whole lines of a file are kept in order until the next line would pass
+//! its cap; from then on every line of that file is left out. A first line
+//! that is longer than the cap alone is cut at a character boundary. The
+//! lines left out, and a line that was cut, are counted. Every response but
+//! those of kb_router and kb_status carries only these, and every error but
+//! kb_status's, never the full block: a long rules block on an error was
 //! once refused by the model as untrusted text, and a long block on every
 //! answer drowned the reply in the language of the rules. The owner's order
 //! is kept, so the rule broken most often belongs on the last line of the
@@ -59,8 +65,13 @@ pub const PRECEDENCE: &str =
 /// Other spacing, any case and one trailing colon are accepted too.
 pub const ABSOLUTE_HEADING: &str = "## Absolute rules";
 
-/// The most bytes of absolute rules an error carries.
+/// The most bytes one file's absolute rules section adds to the short
+/// block, on a success or an error.
 pub const MAX_ABSOLUTE_BYTES: usize = 1000;
+
+/// The most bytes of one file that stand in when it has no absolute rules
+/// section.
+pub const MAX_FALLBACK_BYTES: usize = 300;
 
 /// The rule files for a caller, in the order they apply.
 pub fn rule_files(caller: &Caller) -> Vec<String> {
@@ -167,38 +178,78 @@ impl Rules {
         if !cfg!(feature = "break_absolute_unreadable") {
             out.unreadable.clone_from(&self.unreadable);
         }
-        let mut used = 0;
+        #[cfg(feature = "break_absolute_shared_cap")]
+        let mut shared = 0;
         for file in &self.files {
             if cfg!(feature = "break_error_short_rules") {
                 out.files.push(file.clone());
                 continue;
             }
-            let mut kept: Vec<&str> = Vec::new();
-            for line in absolute_lines(&file.text) {
-                let cost = line.len() + 1;
-                let sticky = out.left_out_lines > 0 && !cfg!(feature = "break_absolute_sticky");
-                let over = used + cost > MAX_ABSOLUTE_BYTES || sticky;
-                if over && !cfg!(feature = "break_absolute_cap") {
-                    if !line.trim().is_empty() {
-                        out.left_out_lines += 1;
-                    }
-                    continue;
-                }
-                used += cost;
-                kept.push(line);
+            let (lines, max) = absolute_lines(&file.text);
+            #[cfg(feature = "break_absolute_shared_cap")]
+            let max = max.saturating_sub(shared);
+            let (text, left_out) = capped(&lines, max);
+            #[cfg(feature = "break_absolute_shared_cap")]
+            {
+                shared += text.len();
             }
-            while kept.last().is_some_and(|l| l.trim().is_empty()) {
-                kept.pop();
-            }
-            if !kept.is_empty() {
+            out.left_out_lines += left_out;
+            if !text.is_empty() {
                 out.files.push(RuleText {
                     path: file.path.clone(),
-                    text: kept.join("\n") + "\n",
+                    text,
                 });
             }
         }
         out
     }
+}
+
+/// The first whole lines that fit in `max` bytes, line ends included, and
+/// the number of lines with text left out or cut. No line is kept after one
+/// that was left out. A first line over the cap is cut to fit.
+fn capped(lines: &[&str], max: usize) -> (String, usize) {
+    let mut kept: Vec<String> = Vec::new();
+    let mut used = 0;
+    let mut left_out = 0;
+    for line in lines {
+        let cost = line.len() + 1;
+        let sticky = left_out > 0 && !cfg!(feature = "break_absolute_sticky");
+        let over = used + cost > max || sticky;
+        if over && !cfg!(feature = "break_absolute_cap") {
+            if !line.trim().is_empty() {
+                left_out += 1;
+            }
+            if kept.is_empty() && left_out == 1 && !cfg!(feature = "break_absolute_cut") {
+                let cut = cut_to(line, max.saturating_sub(1));
+                used += cut.len() + 1;
+                kept.push(cut);
+            }
+            continue;
+        }
+        used += cost;
+        kept.push((*line).to_owned());
+    }
+    while kept.last().is_some_and(|l| l.trim().is_empty()) {
+        kept.pop();
+    }
+    if kept.is_empty() {
+        return (String::new(), left_out);
+    }
+    (kept.join("\n") + "\n", left_out)
+}
+
+/// The start of `line`, at most `max` bytes, never splitting a character.
+fn cut_to(line: &str, max: usize) -> String {
+    if cfg!(feature = "break_absolute_cut_boundary") {
+        let bytes = &line.as_bytes()[..max.min(line.len())];
+        return String::from_utf8_lossy(bytes).into_owned();
+    }
+    let mut end = max.min(line.len());
+    while !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    line[..end].to_owned()
 }
 
 /// The unreadable rule files as JSON: path, `missing` and the fixed
@@ -233,20 +284,34 @@ fn is_absolute_heading(h: &markdown::Heading) -> bool {
 }
 
 /// The lines of every absolute rules section of one file, outer blank
-/// lines removed, line ends trimmed. A file with no such section fails
-/// closed to its first section instead; see [`first_section_lines`].
-fn absolute_lines(content: &str) -> Vec<&str> {
+/// lines removed, line ends trimmed, and the cap that holds for them. A
+/// file with no such section fails closed to its first section instead, with
+/// a smaller cap; see [`first_section_lines`]. A section that is there but
+/// empty gives no lines: the owner named no absolute rule.
+fn absolute_lines(content: &str) -> (Vec<&str>, usize) {
     let out = section_lines(content, true);
-    if !out.is_empty() || cfg!(feature = "break_short_rules_fallback") {
-        return out;
+    let named = if cfg!(feature = "break_absolute_empty_section") {
+        !out.is_empty()
+    } else {
+        let lines: Vec<&str> = content.split('\n').map(str::trim_end).collect();
+        markdown::headings(&lines).iter().any(is_absolute_heading)
+    };
+    if named || cfg!(feature = "break_short_rules_fallback") {
+        return (out, MAX_ABSOLUTE_BYTES);
     }
-    first_section_lines(content)
+    let max = if cfg!(feature = "break_absolute_fallback_cap") {
+        MAX_ABSOLUTE_BYTES
+    } else {
+        MAX_FALLBACK_BYTES
+    };
+    (first_section_lines(content), max)
 }
 
-/// The fallback of a rule file with no absolute rules section, so the
-/// short block is never empty while the file has text: the first section
-/// of level 2; without one, every line after the frontmatter and the first
-/// heading.
+/// The fallback of a rule file with no absolute rules section, so a file
+/// with rules is not silent: the first section of level 2; without one, or
+/// when it is empty, every line after the frontmatter and the title. Only a
+/// heading of level 1 at the head of the file is a title; text before the
+/// first heading is kept.
 fn first_section_lines(content: &str) -> Vec<&str> {
     let first = section_lines(content, false);
     if !first.is_empty() {
@@ -259,7 +324,12 @@ fn first_section_lines(content: &str) -> Vec<&str> {
     {
         start = end + 2;
     }
-    if let Some(h) = markdown::headings(&lines).first() {
+    while lines.get(start).is_some_and(|l| l.trim().is_empty()) {
+        start += 1;
+    }
+    if let Some(h) = markdown::headings(&lines).first()
+        && ((h.level == 1 && h.line == start) || cfg!(feature = "break_absolute_leading_text"))
+    {
         start = start.max(h.line + 1);
     }
     let mut body: &[&str] = lines.get(start..).unwrap_or(&[]);
@@ -317,13 +387,15 @@ fn section_lines(content: &str, absolute: bool) -> Vec<&str> {
     out
 }
 
-/// The short absolute rules that ride on an error.
+/// The short absolute rules that ride on every answer but kb_router's and
+/// kb_status's, errors included.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AbsoluteRules {
     /// Each file's absolute rules, in the order the files apply. A file
     /// with none is not listed.
     pub files: Vec<RuleText>,
-    /// Lines left out because the cap was reached.
+    /// Lines left out or cut because a file's cap was reached. Above 0, the
+    /// whole rules are in kb_router's answer.
     pub left_out_lines: usize,
     /// Rule files that exist but are a link or a submodule, as in
     /// [`Rules::unreadable`].

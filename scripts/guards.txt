@@ -122,6 +122,16 @@ kb-core break_success_rules success_carries_full_rules
 kb-core break_short_rules_success short_rules_ride_on_writes_and_reads
 kb-core break_router_full_rules short_rules_leave_the_router_whole
 kb-core break_short_rules_fallback short_rules_fail_closed_without_the_section
+# Each rule file has its own cap, smaller for text that stands in; a first
+# line over the cap is cut between characters; text before the first heading
+# stays; an empty absolute rules section sends nothing.
+kb-core break_absolute_shared_cap absolute_cap_is_per_file
+kb-core break_absolute_shared_cap short_rules_of_one_file_never_push_out_another
+kb-core break_absolute_fallback_cap absolute_fallback_has_a_smaller_cap
+kb-core break_absolute_cut absolute_first_line_over_the_cap_is_cut
+kb-core break_absolute_cut_boundary absolute_first_line_over_the_cap_is_cut
+kb-core break_absolute_leading_text absolute_fallback_keeps_text_before_the_first_heading
+kb-core break_absolute_empty_section absolute_section_left_empty_sends_nothing
 
 # kb_router: one commit, the caller's own area only.
 kb-core break_router_one_commit router_reads_everything_at_one_commit

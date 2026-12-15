@@ -4,15 +4,17 @@ A template that gives an AI assistant a private and lasting memory. The
 memory is a curated record of what is true and accepted, kept as plain
 markdown notes in a git repository that you own. It is not an automatic log
 of everything said. A small server with a login sits in front of the notes.
-It tells the assistant which file to read, attaches your rules to every
-answer, and writes changes back as commits.
+It tells the assistant which file to read, gives it your rules, and writes
+changes back as commits.
 
 ## What it does
 
 - Login before any access: an allowed list of accounts, and a read or write
   grant for each sign in. A read grant never sees the write tools.
 - One memory for any MCP client.
-- Your rules are attached to every answer.
+- Your rules travel with the answers: whole from the router, and as a short
+  block of absolute rules with every other answer. Only kb_status, the
+  diagnostic tool, carries none.
 - Routing from short router files, an outline of a file, reading one
   section, and exact keyword search inside one area.
 - Every write is a git commit that records the reason and the client, so

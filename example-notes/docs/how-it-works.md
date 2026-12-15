@@ -1,6 +1,6 @@
 ---
 title: How this base works
-updated: 2026-12-13
+updated: 2026-12-15
 ---
 # How this base works
 
@@ -50,9 +50,11 @@ what it is, so no tags are needed.
 
 The person's preferences note carries an Absolute rules section. kb_router
 returns the whole file. Every other answer, success or error, carries only
-that section, in the owner's order. Put the rule broken most often on its
-last line, because it is read last before a reply. A rule file with no such
-section sends its first section instead, never nothing.
+that section, in the owner's order, at most 1000 bytes for each rule file.
+Only kb_status carries no rules. Put the rule broken most often on its last
+line, because it is read last before a reply. A rule file with no such
+section sends the first 300 bytes of its first section instead. An empty
+section sends nothing.
 
 ## Checks
 
