@@ -123,7 +123,10 @@ fn related_stays_within_fifty_requests() {
         ));
         let v = got.map_err(|f| f.to_json()).expect("related");
         assert_eq!(v["method"], if words { "words" } else { "meaning" });
-        assert_eq!(v["candidates"].as_array().map(Vec::len), Some(5), "{v}");
+        // By meaning the five notes cost more than the budget of reads, so
+        // this is the dearest answer: it stops one note short.
+        let n = if words { 5 } else { 4 };
+        assert_eq!(v["candidates"].as_array().map(Vec::len), Some(n), "{v}");
         // The state, the embedding and the query.
         let all = sim.calls().len() + 3 + LOGIN;
         println!("kb_related, words {words}: {all} requests");

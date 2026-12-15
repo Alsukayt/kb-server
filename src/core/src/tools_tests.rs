@@ -663,7 +663,7 @@ fn input_schemas_are_strict() {
         }
         assert!(!def.description.is_empty());
     }
-    let write = &defs[10].input_schema["properties"];
+    let write = &defs[11].input_schema["properties"];
     assert_eq!(write["allow_shrink"]["type"], json!("boolean"));
     assert_eq!(write["content"]["type"], json!("string"));
 }

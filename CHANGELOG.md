@@ -17,6 +17,17 @@ a notes repository. A release that does so ships a migration and says so here.
   note text. Writes re-embed what they changed; the hourly trigger syncs
   the rest; `KB_SEARCH_REBUILD` rebuilds from git. New bindings `AI` and
   `VECTORIZE`: create the index first (docs/SETUP.md, step 8).
+- `kb_related(path, section)`: up to 5 sections of other notes nearest to
+  one section, to look for notes that disagree. Read grants have it. The
+  answers are candidates and say so; the server judges nothing. It uses
+  the index of `kb_search`. Without the index, or when the allowance is
+  used up, it compares shared words over the notes `kb_find` may read and
+  says why. It never returns logs, proposals, `archive/`, folders marked
+  sensitive or another person's private notes, and never embeds a note
+  from a marked folder. No new binding and no new setting.
+- The monthly tidy has a step that looks for notes that disagree, in
+  `skill/kb-notes` and docs/TIDYING.md. It lists the pairs and fixes
+  nothing by itself.
 - People and organisations: an optional convention, `people/<slug>.md` and
   `orgs/<slug>.md`, each with a Now section, one line of aliases and links
   to where the entity appears. kb-checks check 11 warns when two entity

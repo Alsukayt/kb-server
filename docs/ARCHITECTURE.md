@@ -146,6 +146,25 @@ How it reads the area depends on the Cloudflare plan, set with `KB_FIND_PLAN`:
 
 The budget guard counts bytes and requests, not time: on Workers the clock does not move while code runs. Each limit is checked before the work it bounds or while it runs, so the server refuses before the platform would end the request. The limits are invented and not yet measured on a deployed Worker.
 
+### Notes that may disagree: kb_related
+
+The checks find broken structure. They cannot see two notes that say opposite things in different words. kb_related helps a reader look for them: given a note and one whole heading line, it returns up to 5 sections of other notes that are nearest to that section, each with its path, heading, line range, score, a short snippet and the commit. The server runs no language model and judges nothing. The answer says that these are candidates only, and the assistant reads both sections before it says that they disagree. The monthly tidy uses it (docs/TIDYING.md).
+
+How it finds them, named in `method`:
+
+- `meaning`: the section is embedded as it is at the head and the index of kb_search gives the nearest sections. The answer names `indexed_commit` and says `behind_head` when a recent change may be missing.
+- `words`: when search by meaning is not configured, when the index was never fully built, or when a free allowance is used up, the notes are read as kb_find reads them, on the plan's limits, and ranked by the words they share with the section. `fallback` says so and why. A base too large for kb_find on that plan is refused with both reasons, never answered from a part.
+
+A service that fails for any other reason is a refusal.
+
+What it holds:
+
+- The note asked about. One the caller may not read is answered exactly like a missing file. One in a folder marked sensitive, one still encrypted, and one in archive/ are refused before any text leaves the server. Only the section asked for is sent to the embedding service, never the rest of the note.
+- The candidates. Never another person's personal/ or proposals/, the caller's own proposals, `logs/`, `archive/`, dot folders, a folder marked sensitive or an encrypted file. No option includes them. The markers are read at the head, so a folder marked after it was indexed is dropped at once.
+- The text. Headings and snippets are read at the head. A note that is gone, or a section that no longer starts on its line, is dropped until the next sync.
+- The budget. By meaning, the folders and notes read for one answer are at most 22, the source's included; `complete` is false when that ended the answer early. Measured on the simulated GitHub with the dearest bases the limits allow: 23 requests by meaning and 32 by words, the index calls and the login included.
+- Nothing is written: no vector, no metadata, no state.
+
 ### Who changed what: kb_history
 
 kb_history lists the commits that touched a file or a folder since a date: the commit id, its date, and the reason and the client the commit message records. It never returns note text or a diff. The listing is read from the first parent chain of one commit, newest first, one request for each page of 100 commits and at most 2 pages. A range with 200 commits or more is refused, and a listing shows at most 50. A client that wants an older range narrows it with `since`, `until` or a deeper path. When GitHub sends a `Link` header, the adapter follows its `next` entry, so a short page that is not the last one does not end the listing. Without that header, a page shorter than the page size ends it.
@@ -156,7 +175,7 @@ What it accepts, as metadata only. A commit made by hand that touched another pe
 
 ## Tools and write guards
 
-Eleven tools. Six read (kb_status, kb_router, kb_read, kb_find, kb_search, kb_outline) and five write (kb_append, kb_edit, kb_replace_section, kb_write, kb_move). All five writes go through one commit function, so there is exactly one write path to test. A read grant is never shown the write tools.
+Fourteen tools. Eight read (kb_status, kb_router, kb_read, kb_find, kb_search, kb_related, kb_outline, kb_history) and six write (kb_append, kb_edit, kb_replace_section, kb_write, kb_move, kb_propose). All six writes go through one commit function, so there is exactly one write path to test. A read grant is never shown the write tools.
 
 | Tool | What it does | What it refuses |
 | --- | --- | --- |
@@ -166,6 +185,7 @@ Eleven tools. Six read (kb_status, kb_router, kb_read, kb_find, kb_search, kb_ou
 | kb_outline | Returns the headings of one file at one commit with level, bytes and line range, the blob sha, and the rules. | The same paths as kb_read. |
 | kb_find | Searches one area for an exact text at one commit: path, heading, line and snippet per hit, capped, and says when it stopped at a cap. See Retrieval. | Another person's personal folder, answered like a missing area. Dot folders, archive/ unless named, folders marked sensitive. An area too large for the plan. |
 | kb_search | Searches the base by meaning (version 0.3): up to 10 sections with path, heading, line range, score and snippet, the rules, the commit the index was built at and whether it is behind the head. Logs and proposals only when asked. The index is derived data, rebuilt from git at any commit; writes re-embed after their commit, an hourly sync catches the rest. | Embedding a folder marked sensitive or a sealed file. Note text in vector metadata. Another person's personal folder, archive/, dot folders. A used up allowance: it refuses and names kb_find and kb_outline. |
+| kb_related | Returns up to 5 sections of other notes nearest to one section, as candidates for a disagreement, by meaning or, without the index, by shared words, and says which. See Retrieval. | A note the caller may not read, answered like a missing file. A note in a folder marked sensitive, encrypted or in archive/. A heading that is missing (it lists them) or appears twice. A base too large to compare by words on the plan. |
 | kb_append | Adds text at the end of a named section. | A heading that does not exist (it lists the ones that do). A heading that appears twice. Only ATX headings are read. The section Now (it points to kb_replace_section). archive/. A result above the size limit, unless the file gets smaller. In logs/, a path outside logs/<name>/YYYY-MM.md, a text that holds a heading, and any heading but `## Entries`. |
 | kb_edit | Replaces one exact passage. | A passage found zero times or more than once. A stale expect_sha. A file with Windows line endings, rather than rewriting every line. A result above the size limit, unless the file gets smaller. archive/. Anything under logs/. |
 | kb_replace_section | Replaces the body of one section by its heading and keeps the heading line. Made for Now. | A heading that is missing (it lists them) or appears twice. A stale expect_sha. Windows line endings. A text that holds a heading of the same or a higher level, or leaves a code fence open. A result under half the old length of the file, unless allow_shrink is set. A result above the size limit, unless the file gets smaller. archive/. Anything under logs/. |

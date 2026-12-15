@@ -416,6 +416,18 @@ fn ancestors_and_self(area: &str) -> Vec<String> {
     }
 }
 
+/// Sees every note a search may look at, one by one.
+pub(crate) trait Visit {
+    /// One note. Returns false to stop.
+    fn note(&mut self, path: &str, content: &str) -> bool;
+}
+
+impl Visit for Collector<'_> {
+    fn note(&mut self, path: &str, content: &str) -> bool {
+        self.search(path, content)
+    }
+}
+
 /// Collects hits as notes are searched, up to the caps.
 struct Collector<'t> {
     text: &'t str,
@@ -521,6 +533,24 @@ pub async fn find<S: Storage>(
     area: &str,
     at: &CommitId,
 ) -> Result<Found, FindError> {
+    let mut collector = Collector::new(text);
+    let mut found = visit(store, plan, caller, area, at, &mut collector).await?;
+    found.hits = collector.hits;
+    found.stopped = collector.stopped;
+    Ok(found)
+}
+
+/// Shows `visitor` every note of `area` that `caller` may search, under the
+/// limits of `plan`. Every rule of a search is here, so kb_related's
+/// matching by words holds the same ones. The answer has no hits.
+pub(crate) async fn visit<S: Storage, V: Visit>(
+    store: &S,
+    plan: FindPlan,
+    caller: &Caller,
+    area: &str,
+    at: &CommitId,
+    visitor: &mut V,
+) -> Result<Found, FindError> {
     let scope = Scope::new(caller, area);
     let root = match store.list(at, "").await {
         Ok(r) => r,
@@ -541,7 +571,6 @@ pub async fn find<S: Storage>(
         files_searched: 0,
         skipped_sensitive: 0,
     };
-    let mut collector = Collector::new(text);
     let plan = if cfg!(feature = "break_find_plan") {
         FindPlan::Paid
     } else {
@@ -552,22 +581,9 @@ pub async fn find<S: Storage>(
         markers.insert(String::new());
     }
     match plan {
-        FindPlan::Free => {
-            free(
-                store,
-                &scope,
-                at,
-                &root,
-                &mut markers,
-                &mut found,
-                &mut collector,
-            )
-            .await?
-        }
-        FindPlan::Paid => paid(store, &scope, at, &mut markers, &mut found, &mut collector).await?,
+        FindPlan::Free => free(store, &scope, at, &root, &mut markers, &mut found, visitor).await?,
+        FindPlan::Paid => paid(store, &scope, at, &mut markers, &mut found, visitor).await?,
     }
-    found.hits = collector.hits;
-    found.stopped = collector.stopped;
     Ok(found)
 }
 
@@ -597,14 +613,14 @@ fn storage(e: StorageError) -> FindError {
 }
 
 /// Free plan: list the area folder by folder, then read each note.
-async fn free<S: Storage>(
+async fn free<S: Storage, V: Visit>(
     store: &S,
     scope: &Scope<'_>,
     at: &CommitId,
     root: &[Entry],
     markers: &mut BTreeSet<String>,
     found: &mut Found,
-    collector: &mut Collector<'_>,
+    visitor: &mut V,
 ) -> Result<(), FindError> {
     let limit = if cfg!(feature = "break_find_free_limit") {
         usize::MAX
@@ -678,7 +694,7 @@ async fn free<S: Storage>(
             continue;
         }
         found.files_searched += 1;
-        if !collector.search(&path, &content) {
+        if !visitor.note(&path, &content) {
             break;
         }
     }
@@ -705,13 +721,13 @@ fn sub_entries(folder: &str, entries: &[Entry], files: &mut Vec<String>) -> Vec<
 }
 
 /// Paid plan: one archive of the commit, then the same filters.
-async fn paid<S: Storage>(
+async fn paid<S: Storage, V: Visit>(
     store: &S,
     scope: &Scope<'_>,
     at: &CommitId,
     markers: &mut BTreeSet<String>,
     found: &mut Found,
-    collector: &mut Collector<'_>,
+    visitor: &mut V,
 ) -> Result<(), FindError> {
     if !scope.area.is_empty() {
         match store.list(at, scope.area).await {
@@ -766,7 +782,7 @@ async fn paid<S: Storage>(
             continue;
         }
         found.files_searched += 1;
-        if !collector.search(&f.path, &content) {
+        if !visitor.note(&f.path, &content) {
             break;
         }
     }

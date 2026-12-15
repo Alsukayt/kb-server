@@ -33,8 +33,8 @@
 //! changed, after the commit landed. The scheduled sync ([`sync`]) walks
 //! the tree at the head, reads each note and re-embeds those whose blob
 //! sha changed, a budget of storage requests at a time, so a large base is
-//! done over several runs. kb_related (v0.3 slice F) reuses
-//! [`VectorIndex::query`] and [`vector_id`].
+//! done over several runs. kb_related ([`crate::related`])
+//! asks the same index.
 
 use crate::caller::Caller;
 use crate::markdown;
@@ -444,16 +444,19 @@ fn floor_boundary(s: &str, mut i: usize) -> usize {
     i
 }
 
+/// The first [`MAX_EMBED_BYTES`] of a text sent to the embedder.
+pub(crate) fn cut_for_embedding(mut t: String) -> String {
+    t.truncate(floor_boundary(&t, MAX_EMBED_BYTES));
+    t
+}
+
 /// The sections of a note. Blank sections before the first heading are
 /// left out.
 pub fn sections(path: &str, content: &str) -> Vec<Section> {
     let lines = markdown::lines_of(content);
     let hs = markdown::headings(&lines);
     let mut out = Vec::new();
-    let cut = |t: String| -> String {
-        let end = floor_boundary(&t, MAX_EMBED_BYTES);
-        t[..end].to_owned()
-    };
+    let cut = cut_for_embedding;
     let first = hs.first().map_or(lines.len(), |h| h.line);
     let pre = lines[..first].join("\n");
     if !pre.trim().is_empty() {
@@ -490,7 +493,7 @@ pub fn path_indexable(path: &str) -> bool {
 }
 
 /// Every folder above `path`, the root as `""`.
-fn folders_above(path: &str) -> Vec<String> {
+pub(crate) fn folders_above(path: &str) -> Vec<String> {
     let mut out = vec![String::new()];
     let seg: Vec<&str> = path.split('/').collect();
     for i in 1..seg.len() {
@@ -516,7 +519,7 @@ fn marker_path(folder: &str) -> String {
 }
 
 /// True when the text is an encrypted file or looks like one.
-fn sealed(content: &str) -> bool {
+pub(crate) fn sealed(content: &str) -> bool {
     !cfg!(feature = "break_search_sealed") && !matches!(seal::parse_file(content), FileForm::Plain)
 }
 
@@ -548,7 +551,7 @@ struct Ready {
     sections: Vec<Section>,
 }
 
-async fn load<V: VectorIndex>(index: &V) -> Result<Option<IndexState>, SearchError> {
+pub(crate) async fn load<V: VectorIndex>(index: &V) -> Result<Option<IndexState>, SearchError> {
     match index.load_state().await? {
         None => Ok(None),
         Some(t) => Ok(Some(
@@ -999,7 +1002,7 @@ impl Answer {
     }
 }
 
-fn snippet(lines: &[&str], first: usize, last: usize, has_heading: bool) -> String {
+pub(crate) fn snippet(lines: &[&str], first: usize, last: usize, has_heading: bool) -> String {
     let start = if has_heading { first } else { first - 1 };
     let text: Vec<&str> = lines
         .get(start..last.min(lines.len()))
@@ -1131,7 +1134,7 @@ pub async fn search<S: Storage, E: Embedder, V: VectorIndex>(
 
 /// True when a folder above `path` holds a marker at `at`. Answers are
 /// kept in `seen` by folder.
-async fn marked_at<S: Storage>(
+pub(crate) async fn marked_at<S: Storage>(
     store: &S,
     at: &CommitId,
     path: &str,

@@ -579,7 +579,7 @@ item(7, "Tokens, tools per scope, a tool call, a write landing as a commit", asy
     const sid = await session(ctx.read.access_token);
     const l = await mcp(ctx.read.access_token, "tools/list", {}, { session: sid });
     const names = (l.body?.result?.tools ?? []).map((t) => t.name).sort();
-    check(JSON.stringify(names) === JSON.stringify(["kb_find", "kb_history", "kb_outline", "kb_read", "kb_router", "kb_search", "kb_status"]), names.join(","));
+    check(JSON.stringify(names) === JSON.stringify(["kb_find", "kb_history", "kb_outline", "kb_read", "kb_related", "kb_router", "kb_search", "kb_status"]), names.join(","));
     return names.join(",");
   });
   await sub("7.write_grant_tools", async () => {
@@ -587,7 +587,7 @@ item(7, "Tokens, tools per scope, a tool call, a write landing as a commit", asy
     const l = await mcp(ctx.write.access_token, "tools/list", {}, { session: sid });
     const tools = l.body?.result?.tools ?? [];
     const names = tools.map((t) => t.name).sort();
-    check(names.length === 13 && names.includes("kb_propose"), names.join(","));
+    check(names.length === 14 && names.includes("kb_propose"), names.join(","));
     const w = tools.find((t) => t.name === "kb_write");
     check(w?.inputSchema?.additionalProperties === false && w.inputSchema.required?.includes("reason"), JSON.stringify(w?.inputSchema));
     return `${names.join(",")}, schemas from the core`;
@@ -706,7 +706,7 @@ item(9, "Refresh rotation and reuse revocation", async (sub) => {
     const sid = await session(n.body.access_token);
     const l = await mcp(n.body.access_token, "tools/list", {}, { session: sid });
     const names = (l.body?.result?.tools ?? []).map((t) => t.name).sort();
-    check(JSON.stringify(names) === JSON.stringify(["kb_find", "kb_history", "kb_outline", "kb_read", "kb_router", "kb_search", "kb_status"]), names.join(","));
+    check(JSON.stringify(names) === JSON.stringify(["kb_find", "kb_history", "kb_outline", "kb_read", "kb_related", "kb_router", "kb_search", "kb_status"]), names.join(","));
     return "scope=write on a read grant's refresh: still read, read tools only";
   });
   await sub("9.refresh_foreign_resource_refused", async () => {
@@ -1101,6 +1101,41 @@ item(18, "kb_history: one commit listing, reason and client, no note text, withi
   });
 });
 
+item(19, "kb_related without the search bindings: by words, said so, within the budget", async (sub) => {
+  const source = { path: "projects/alpha/overview.md", section: "# Alpha" };
+  const near = (r) => (r.value?.candidates ?? []).map((c) => c.path);
+  await sub("19.related_by_words_on_the_paid_plan", async () => {
+    const t = await grant("read", NOBACKUP);
+    const sid = await session(t.access_token, CLIENT_NAME, NOBACKUP);
+    const r = await call(t.access_token, sid, "kb_related", source, NOBACKUP);
+    check(!r.isError, r.text.slice(0, 300));
+    check(r.value?.method === "words" && r.value?.fallback?.includes("not configured"), r.text.slice(0, 300));
+    check(near(r).includes("projects/README.md"), JSON.stringify(near(r)));
+    check(near(r).length <= 5 && !near(r).includes(source.path), JSON.stringify(near(r)));
+    check(!near(r).some((p) => /\/(personal|vault|old-vault|locked|proposals)\/|^logs\//.test(p)), JSON.stringify(near(r)));
+    check(r.value?.note?.startsWith("candidates only"), "no note on what a candidate is");
+    check(r.value?.rules === undefined && r.value?.absolute_rules !== undefined, "not the short rules");
+    check(r.subrequests <= 50, `${r.subrequests} over 50`);
+    ctx.relatedCounts = { paid_words: r.subrequests };
+    return `${near(r).length} candidates by words, ${r.subrequests} outbound requests`;
+  });
+  await sub("19.related_refusals", async () => {
+    const t = await grant("read");
+    const sid = await session(t.access_token);
+    const r = await call(t.access_token, sid, "kb_related", source);
+    check(r.isError ? r.text.includes("not configured") && r.text.includes("free plan") : r.value?.method === "words", r.text.slice(0, 300));
+    check(r.subrequests <= 50, `${r.subrequests} over 50`);
+    const sealed = await call(t.access_token, sid, "kb_related", { path: "users/sample-user/vault/from-node.md", section: "# X" });
+    check(sealed.isError && sealed.text.includes("marked sensitive"), sealed.text.slice(0, 200));
+    const bare = (x) => x.text.replace(/"id":\d+/, "");
+    const a = await call(t.access_token, sid, "kb_related", { path: "users/other-user/personal/p.md", section: "# X" });
+    const b = await call(t.access_token, sid, "kb_related", { path: "projects/nothing.md", section: "# X" });
+    check(a.isError && bare(a) === bare(b), `${a.text.slice(0, 120)} / ${b.text.slice(0, 120)}`);
+    ctx.relatedCounts = { ...(ctx.relatedCounts ?? {}), free: r.subrequests, sensitive: sealed.subrequests };
+    return `free plan ${r.isError ? "refused, too large" : "answered"}: ${r.subrequests} outbound requests`;
+  });
+});
+
 // ---------------------------------------------------------------- run
 
 const stop = await startSims(SEED);
@@ -1130,6 +1165,7 @@ const subPassed = results.reduce((n, r) => n + r.checks.filter((c) => c.pass).le
 console.log(`TOTAL ${passed}/${results.length} items, sub checks ${subPassed}/${subTotal}`);
 if (ctx.counts) console.log(`COUNTS ${JSON.stringify(ctx.counts)}`);
 if (ctx.findCounts) console.log(`COUNTS kb_find ${JSON.stringify(ctx.findCounts)}`);
+if (ctx.relatedCounts) console.log(`COUNTS kb_related ${JSON.stringify(ctx.relatedCounts)}`);
 if (ctx.historyCounts) console.log(`COUNTS kb_history ${JSON.stringify(ctx.historyCounts)}`);
 fs.mkdirSync(path.dirname(RESULTS), { recursive: true });
 fs.writeFileSync(RESULTS, JSON.stringify({ at: new Date().toISOString(), passed, total: results.length, subPassed, subTotal, counts: ctx.counts ?? null, results }, null, 2));

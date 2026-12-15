@@ -35,13 +35,18 @@
 //! - Nothing is written: no vector, no metadata, no state.
 
 use crate::caller::Caller;
-use crate::find::FindPlan;
-use crate::find::FindRefusal;
-use crate::path::ReadRule;
-use crate::search::{Backend, Embedder, Hit, SearchError, VectorIndex};
+use crate::find::{self, FindError, FindPlan, FindRefusal, Visit};
+use crate::markdown;
+use crate::path::{ReadPath, ReadRule};
+use crate::seal::{self, FileForm};
+use crate::search::{
+    self, Backend, Embedder, Hit, IndexState, Match, Meta, SearchError, Section, UnitKind,
+    VectorIndex,
+};
 use crate::storage::{CommitId, Storage, StorageError};
 use crate::writes::WriteError;
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 /// The most candidates in one answer. Invented.
@@ -52,6 +57,10 @@ pub const MAX_RELATED: usize = 5;
 /// the GitHub adapter reads them. Invented; the same as
 /// [`crate::find::FREE_MAX_LOOKS`], which bounds the answer by words.
 pub const RELATED_MAX_LOOKS: usize = 22;
+
+/// When a section and one inside it are both near, the inner one is shown
+/// if its score is at least this part of the outer one's. Invented.
+pub const NARROW_SHARE: f32 = 0.8;
 
 /// What every answer says about its candidates.
 pub const CANDIDATES_NOTE: &str = "candidates only: these sections are near the one asked about, which does not mean that they disagree with it; read both sections with kb_read before you say so";
@@ -218,7 +227,101 @@ fn reason(why: &SearchError) -> &'static str {
     }
 }
 
-/// The candidates for `source` at `head`.
+/// The section asked about, read and checked.
+struct Asked {
+    /// The heading line, as the note has it.
+    heading: String,
+    /// The text of the section, cut as the index cuts one.
+    text: String,
+}
+
+/// Reads the source at the head and refuses what may not be compared.
+/// `marked` keeps the folders already looked at.
+async fn read_source<S: Storage>(
+    files: &S,
+    caller: &Caller,
+    path: &str,
+    section: &str,
+    head: &CommitId,
+    marked: &mut BTreeMap<String, bool>,
+) -> Result<Asked, RelatedError> {
+    if !caller.may_read(path) && !cfg!(feature = "break_related_source_private") {
+        return Err(RelatedError::NotFound);
+    }
+    if !search::path_indexable(path) && !cfg!(feature = "break_related_source_archive") {
+        return Err(RelatedError::NotCompared);
+    }
+    let file = match files.read(head, path).await {
+        Ok(Some(f)) => f,
+        Ok(None) | Err(StorageError::NotFound) => return Err(RelatedError::NotFound),
+        Err(e) => return Err(RelatedError::Storage(e)),
+    };
+    if !cfg!(feature = "break_related_source_marker")
+        && search::marked_at(files, head, path, marked)
+            .await
+            .map_err(failed)?
+    {
+        return Err(RelatedError::Sensitive);
+    }
+    if !cfg!(feature = "break_related_source_sealed")
+        && !matches!(seal::parse_file(&file.content), FileForm::Plain)
+    {
+        return Err(RelatedError::Sensitive);
+    }
+    let lines = markdown::lines_of(&file.content);
+    let headings = markdown::headings(&lines);
+    let target = match markdown::find(&headings, section) {
+        markdown::Found::One(h) => h,
+        markdown::Found::Missing => {
+            return Err(RelatedError::Section(WriteError::HeadingMissing {
+                existing: headings.iter().map(|h| h.text.clone()).collect(),
+            }));
+        }
+        markdown::Found::Repeated(count, _) => {
+            return Err(RelatedError::Section(WriteError::HeadingRepeated { count }));
+        }
+    };
+    let end = markdown::section_end(&headings, target, lines.len());
+    let text = if cfg!(feature = "break_related_section_only") {
+        file.content.clone()
+    } else {
+        lines[target.line..end].join("\n")
+    };
+    Ok(Asked {
+        heading: target.text.clone(),
+        text: search::cut_for_embedding(text),
+    })
+}
+
+/// An error of the shared search code, as this tool names it.
+fn failed(e: SearchError) -> RelatedError {
+    match e {
+        SearchError::Storage(e) => RelatedError::Storage(e),
+        e => RelatedError::Search(e),
+    }
+}
+
+/// The state of the index and the nearest vectors to `text`.
+async fn nearest<E: Embedder, V: VectorIndex>(
+    b: &Backend<'_, E, V>,
+    text: &str,
+) -> Result<(IndexState, Vec<Match>), SearchError> {
+    let state = search::load(b.index).await?.ok_or(SearchError::NotBuilt)?;
+    // Before the first pass ends the index holds a part of the notes.
+    if state.commit.is_none() && !cfg!(feature = "break_related_not_built") {
+        return Err(SearchError::NotBuilt);
+    }
+    let v = b.embedder.embed(&[text.to_owned()]).await?;
+    let v = v
+        .first()
+        .ok_or(SearchError::Failed("the embedder answered nothing"))?;
+    let matches = b.index.query(v, search::QUERY_TOP_K).await?;
+    Ok((state, matches))
+}
+
+/// The candidates for `source` at `head`. `files` must be the store below
+/// any encrypting layer, so text still encrypted is seen as such and never
+/// opened for the embedder.
 pub async fn related<S: Storage, E: Embedder, V: VectorIndex>(
     files: &S,
     plan: FindPlan,
@@ -227,8 +330,363 @@ pub async fn related<S: Storage, E: Embedder, V: VectorIndex>(
     head: &CommitId,
     search: Option<&Backend<'_, E, V>>,
 ) -> Result<Related, RelatedError> {
-    let _ = (files, plan, caller, source, head, search);
-    Err(RelatedError::Search(SearchError::Failed(
-        "kb_related is not built yet",
-    )))
+    let path = ReadPath::parse(source.path).map_err(RelatedError::Path)?;
+    let path = path.as_str();
+    let mut marked = BTreeMap::new();
+    let asked = read_source(files, caller, path, source.section, head, &mut marked).await?;
+    let found = match search {
+        Some(b) => nearest(b, &asked.text).await,
+        None => Err(SearchError::NotConfigured),
+    };
+    let mut out = Related {
+        path: path.to_owned(),
+        section: asked.heading,
+        commit: head.as_str().to_owned(),
+        method: Method::Meaning,
+        fallback: None,
+        hits: Vec::new(),
+        complete: true,
+        indexed_commit: None,
+        behind_head: false,
+    };
+    match found {
+        Ok((state, matches)) => {
+            out.behind_head = !cfg!(feature = "break_related_behind")
+                && (state.commit.as_deref() != Some(head.as_str()) || state.pass.is_some());
+            out.indexed_commit = state.commit;
+            let mut picker = Picker {
+                files,
+                caller,
+                source: path,
+                head,
+                marked,
+                seen: search::folders_above(path).into_iter().collect(),
+                notes: BTreeMap::new(),
+            };
+            picker.seen.insert(path.to_owned());
+            (out.hits, out.complete) = picker.pick(matches).await?;
+        }
+        Err(
+            why @ (SearchError::NotConfigured | SearchError::NotBuilt | SearchError::Exhausted),
+        ) => by_words(files, plan, caller, &asked.text, head, why, &mut out).await?,
+        Err(why @ SearchError::Failed(_)) if cfg!(feature = "break_related_failed") => {
+            by_words(files, plan, caller, &asked.text, head, why, &mut out).await?;
+        }
+        Err(e) => return Err(failed(e)),
+    }
+    Ok(out)
+}
+
+/// The most candidates, unless a test removes the cap.
+fn cap() -> usize {
+    if cfg!(feature = "break_related_cap") {
+        usize::MAX
+    } else {
+        MAX_RELATED
+    }
+}
+
+/// Adds a candidate; they come nearest first. Two that share lines of one
+/// note take one place: the first, or the one inside it when that is
+/// nearly as near ([`NARROW_SHARE`]), because it says more precisely where
+/// to look.
+fn place(hits: &mut Vec<Hit>, new: Hit) {
+    let shares = |h: &Hit| {
+        h.path == new.path && h.first_line <= new.last_line && new.first_line <= h.last_line
+    };
+    if let Some(h) = hits.iter_mut().find(|h| shares(h)) {
+        let inside = h.first_line <= new.first_line && new.last_line <= h.last_line;
+        if inside && new.score >= h.score * NARROW_SHARE {
+            *h = new;
+        }
+    } else if hits.len() < cap() {
+        hits.push(new);
+    }
+}
+
+/// The candidates in their last order, nearest first.
+fn ordered(mut hits: Vec<Hit>) -> Vec<Hit> {
+    if !cfg!(feature = "break_related_ranking") {
+        hits.sort_by(|a, b| b.score.total_cmp(&a.score));
+    }
+    hits
+}
+
+/// True when a vector of `path` may be a candidate for `caller`. The kind
+/// comes from the path, not from the metadata.
+fn shown(caller: &Caller, source: &str, path: &str) -> bool {
+    // Two checks below hide another person's proposals; this removes both.
+    if cfg!(feature = "break_related_other_proposals")
+        && UnitKind::of(path) == UnitKind::Proposal
+        && !caller.may_read(path)
+    {
+        return true;
+    }
+    (path != source || cfg!(feature = "break_related_self"))
+        && (search::path_indexable(path) || cfg!(feature = "break_related_archive"))
+        && (caller.may_read(path) || cfg!(feature = "break_related_privacy"))
+        && (UnitKind::of(path) == UnitKind::Note || cfg!(feature = "break_related_kinds"))
+}
+
+/// A note at the head: its text and its sections, or `None` when it is
+/// gone or sealed.
+type Note = Option<(String, Vec<Section>)>;
+
+/// Turns vectors into candidates, reading each note at the head.
+struct Picker<'a, S> {
+    files: &'a S,
+    caller: &'a Caller,
+    source: &'a str,
+    head: &'a CommitId,
+    marked: BTreeMap<String, bool>,
+    /// Every folder and note read, for the budget.
+    seen: BTreeSet<String>,
+    notes: BTreeMap<String, Note>,
+}
+
+impl<S: Storage> Picker<'_, S> {
+    /// The candidates, and false when the budget ended the search early.
+    async fn pick(&mut self, mut matches: Vec<Match>) -> Result<(Vec<Hit>, bool), RelatedError> {
+        matches.sort_by(|a, b| b.score.total_cmp(&a.score));
+        if cfg!(feature = "break_related_ranking") {
+            matches.reverse();
+        }
+        let mut hits: Vec<Hit> = Vec::new();
+        for m in matches {
+            // A vector that shares nothing with the section is not near it.
+            if m.score <= 0.0 {
+                continue;
+            }
+            let Some(meta) = Meta::from_json(&m.metadata) else {
+                continue;
+            };
+            if !shown(self.caller, self.source, &meta.path) {
+                continue;
+            }
+            // With every place taken, only a section inside one of them
+            // still matters, and its note was read already.
+            if hits.len() >= cap() && !hits.iter().any(|h| h.path == meta.path) {
+                continue;
+            }
+            if !self.afford(&meta.path) {
+                return Ok((ordered(hits), false));
+            }
+            if !cfg!(feature = "break_related_head_marker")
+                && search::marked_at(self.files, self.head, &meta.path, &mut self.marked)
+                    .await
+                    .map_err(failed)?
+            {
+                continue;
+            }
+            let Some((content, sections)) = self.note(&meta).await? else {
+                continue;
+            };
+            // The section as the head has it. One that no longer starts on
+            // its line is dropped; the next sync finds it again.
+            let cut = sections.iter().find(|s| s.first_line == meta.first_line);
+            let (heading, last) = match cut {
+                Some(s) => (s.heading.clone(), s.last_line),
+                None if cfg!(feature = "break_related_moved") => (String::new(), meta.last_line),
+                None => continue,
+            };
+            let lines = markdown::lines_of(content);
+            let hit = Hit {
+                snippet: search::snippet(&lines, meta.first_line, last, !heading.is_empty()),
+                path: meta.path,
+                heading,
+                first_line: meta.first_line,
+                last_line: last,
+                score: m.score,
+                commit: self.head.as_str().to_owned(),
+            };
+            place(&mut hits, hit);
+        }
+        Ok((ordered(hits), true))
+    }
+
+    /// Takes the reads of `path` from the budget: each folder above it and
+    /// the note itself, once. False when they do not fit.
+    fn afford(&mut self, path: &str) -> bool {
+        let mut new = search::folders_above(path);
+        new.push(path.to_owned());
+        new.retain(|p| !self.seen.contains(p));
+        if self.seen.len() + new.len() > RELATED_MAX_LOOKS && !cfg!(feature = "break_related_looks")
+        {
+            return false;
+        }
+        self.seen.extend(new);
+        true
+    }
+
+    /// The note of `meta` at the head, read once.
+    async fn note(&mut self, meta: &Meta) -> Result<&Note, RelatedError> {
+        if !self.notes.contains_key(&meta.path) {
+            let at = if cfg!(feature = "break_related_head_read") {
+                CommitId::new(meta.commit.clone())
+            } else {
+                self.head.clone()
+            };
+            let note = match self.files.read(&at, &meta.path).await {
+                Ok(Some(f)) if !search::sealed(&f.content) => {
+                    let s = search::sections(&meta.path, &f.content);
+                    Some((f.content, s))
+                }
+                Ok(_) | Err(StorageError::NotFound | StorageError::NotAFile) => None,
+                Err(e) => return Err(RelatedError::Storage(e)),
+            };
+            self.notes.insert(meta.path.clone(), note);
+        }
+        Ok(self.notes.get(&meta.path).unwrap_or(&None))
+    }
+}
+
+/// The words of a text: lowercase runs of letters and digits of three
+/// characters or more.
+fn words_of(text: &str) -> impl Iterator<Item = String> + '_ {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() > 2)
+        .map(str::to_lowercase)
+}
+
+/// A section that shares words with the source.
+struct Shared {
+    hit: Hit,
+    /// The words shared.
+    words: Vec<String>,
+    /// How many distinct words the section has.
+    size: usize,
+}
+
+/// Compares every note kb_find may search with the words of the source.
+struct Words<'a> {
+    source: &'a str,
+    commit: &'a str,
+    wanted: BTreeSet<String>,
+    /// Sections compared.
+    sections: usize,
+    found: Vec<Shared>,
+}
+
+impl Visit for Words<'_> {
+    fn note(&mut self, path: &str, content: &str) -> bool {
+        if path == self.source && !cfg!(feature = "break_related_self") {
+            return true;
+        }
+        let lines = markdown::lines_of(content);
+        let by_line: Vec<Vec<String>> = lines.iter().map(|l| words_of(l).collect()).collect();
+        for s in search::sections(path, content) {
+            self.sections += 1;
+            let all: BTreeSet<&String> = by_line[s.first_line - 1..s.last_line]
+                .iter()
+                .flatten()
+                .collect();
+            let words: Vec<String> = all
+                .iter()
+                .filter(|w| self.wanted.contains(**w))
+                .map(|w| (*w).clone())
+                .collect();
+            if words.is_empty() {
+                continue;
+            }
+            self.found.push(Shared {
+                size: all.len(),
+                words,
+                hit: Hit {
+                    snippet: search::snippet(
+                        &lines,
+                        s.first_line,
+                        s.last_line,
+                        !s.heading.is_empty(),
+                    ),
+                    path: path.to_owned(),
+                    heading: s.heading,
+                    first_line: s.first_line,
+                    last_line: s.last_line,
+                    score: 0.0,
+                    commit: self.commit.to_owned(),
+                },
+            });
+        }
+        true
+    }
+}
+
+impl Words<'_> {
+    /// The candidates, nearest first. A shared word counts more the fewer
+    /// sections have it. The score, from 0 to 1, is the part of the
+    /// source's word weight that is shared, times the square root of the
+    /// part of the section's words that are shared, so a long section does
+    /// not win by its length.
+    #[allow(clippy::cast_precision_loss)]
+    fn ranked(self) -> Vec<Hit> {
+        let mut count: BTreeMap<&str, usize> = BTreeMap::new();
+        for w in self.found.iter().flat_map(|f| &f.words) {
+            *count.entry(w).or_default() += 1;
+        }
+        let weight = |w: &str| {
+            let n = count.get(w).copied().unwrap_or(0);
+            (1.0 + self.sections as f32 / (n as f32 + 1.0)).ln()
+        };
+        let total: f32 = self.wanted.iter().map(|w| weight(w)).sum();
+        let mut hits: Vec<Hit> = self
+            .found
+            .iter()
+            .map(|f| {
+                let shared: f32 = f.words.iter().map(|w| weight(w)).sum();
+                let part = f.words.len() as f32 / f.size as f32;
+                let mut hit = f.hit.clone();
+                hit.score = shared / total * part.sqrt();
+                hit
+            })
+            .collect();
+        hits.sort_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then_with(|| a.path.cmp(&b.path))
+                .then(a.first_line.cmp(&b.first_line))
+        });
+        if cfg!(feature = "break_related_ranking") {
+            hits.reverse();
+        }
+        let mut out: Vec<Hit> = Vec::new();
+        for h in hits {
+            place(&mut out, h);
+        }
+        ordered(out)
+    }
+}
+
+/// Fills `out` by shared words, over the notes kb_find would search in the
+/// whole base, with its limits and its privacy rules.
+async fn by_words<S: Storage>(
+    files: &S,
+    plan: FindPlan,
+    caller: &Caller,
+    text: &str,
+    head: &CommitId,
+    why: SearchError,
+    out: &mut Related,
+) -> Result<(), RelatedError> {
+    let source = out.path.clone();
+    let mut words = Words {
+        source: &source,
+        commit: head.as_str(),
+        wanted: words_of(text).collect(),
+        sections: 0,
+        found: Vec::new(),
+    };
+    match find::visit(files, plan, caller, "", head, &mut words).await {
+        Ok(_) => {}
+        Err(FindError::Refused(refusal)) => return Err(RelatedError::Words { why, refusal }),
+        Err(FindError::CommitNotFound) => {
+            return Err(RelatedError::Storage(StorageError::NotFound));
+        }
+        Err(FindError::Storage(e)) => return Err(RelatedError::Storage(e)),
+    }
+    out.hits = words.ranked();
+    if !cfg!(feature = "break_related_fallback_said") {
+        out.method = Method::Words;
+        out.fallback = Some(why);
+    }
+    Ok(())
 }
