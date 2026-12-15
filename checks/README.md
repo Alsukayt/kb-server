@@ -31,7 +31,7 @@ or message are replaced by `?`.
 | Check | Level | Rule |
 | --- | --- | --- |
 | 1 | fail for a missing path, warn for archive/ | Every path named in a router exists. A path that exists but sits under archive/ warns. |
-| 2 | warn | Every note under projects/ and users/ is named in a router. A router line that holds a date or is longer than 300 characters warns. Code fences and frontmatter are skipped. |
+| 2 | warn | Every note under projects/ and users/ is named in a router. A proposals file (`users/<login>/proposals/`) is not a note and is not asked for. A router line that holds a date or is longer than 300 characters warns. Code fences and frontmatter are skipped. |
 | 3 | warn | The `updated` field is a date `YYYY-MM-DD` and is not older than the day of the file's last commit. |
 | 4 | warn | Frontmatter holds only `title` and `updated`, and is closed. |
 | 5 | warn | No note outside a person's own folder points into `users/<login>/personal/`. |
@@ -149,12 +149,15 @@ Version 0.2 adds check 9. Every finding warns.
   meeting, call, standup, sync, today, yesterday, tomorrow or "notes from".
   Headings in logs, archive/, skills/ and a project's `log/` folder are not
   checked, because a log is ordered by date on purpose.
+- A file in a proposals folder (version 0.3) is exactly
+  `users/<login>/proposals/YYYY-MM.md`, with a month from 01 to 12, and is
+  at most `log_warn_bytes`. Check 10 does not measure it, as for logs.
 - Every project folder `projects/<slug>/` holds `overview.md`,
   `decisions.md` and `open-threads.md`. Its `log/` folder is not required,
   because it appears with its first entry.
 
-Logs are not routers and are outside the scope of check 2, so checks 1 and
-2 never ask for them to be routed. Checks 6 and 7 still read them.
+Logs and proposals are not routers and are outside the scope of check 2, so
+checks 1 and 2 never ask for them to be routed. Checks 6 and 7 still read them.
 
 ### Secrets (check 6)
 

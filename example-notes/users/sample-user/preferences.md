@@ -40,3 +40,17 @@ line: it is the last thing read before a reply.
 
 - Give the answer first, then the reason in one or two points.
 - When two readings are possible, take the safer one and say so.
+
+## Closing a piece of work
+
+Before you say that a piece of work is done (a task finished, a decision
+made, a session about to stop), do three things in this order.
+
+1. Record what was decided and what was done, in the file each belongs to,
+   with the reason and the date I said it.
+2. Update open-threads.md of every project you touched: what finished, what
+   is still open, what waits for me.
+3. Write these now, with the write tools. If you can only read, list them
+   for me instead.
+
+If nothing belongs in any note, say so plainly.

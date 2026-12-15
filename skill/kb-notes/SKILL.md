@@ -1,6 +1,6 @@
 ---
 name: kb-notes
-description: How to read and write a notes base served by kb-server. Use whenever a request touches the user's notes, projects, decisions or logs, or when the user asks to tidy a note, split a large note or review the notes this month.
+description: How to read and write a notes base served by kb-server. Use whenever a request touches the user's notes, projects, decisions or logs, when the user asks to tidy a note, split a large note or review the notes this month, and before you say that a piece of work is done.
 ---
 
 # Working with the notes base
@@ -36,13 +36,31 @@ the rule broken most often on its last line: it is read last before a reply.
    case included, and does not rank. It returns path, heading and line.
    Then read that section. If it says it stopped at a cap or refuses a large
    area, narrow the area or go back to the router.
-6. To see where else a fact may be written, call kb_related with the path
+6. For a question in other words, or in another language than the note (an
+   Arabic question for an English note), call kb_search with the question
+   in plain words. It returns up to 10 sections with path, heading, line
+   range, score and a short snippet. Read the best one with kb_read and
+   section. Look at `indexed_commit` and `behind_head`: when it is behind,
+   a recent change may be missing, so check with kb_read. When `complete`
+   is false there may be more. When it says that search is not configured,
+   not built yet or used up, go back to kb_find, kb_outline and the router.
+   It skips run logs and proposals unless you set include_logs or
+   include_proposals.
+7. To see where else a fact may be written, call kb_related with the path
    and one whole heading line. It returns the nearest sections of other
    notes. They are candidates, not contradictions: read both sections with
    kb_read before you say that they disagree.
-7. Never open archive/ unless the user names the file. kb_find and
+8. To see what changed in a project or a folder, call kb_history with the
+   path and since (YYYY-MM-DD), and until if you need it. It returns the
+   commits, newest first, each with its date, the reason and the client. It
+   never returns note text: read a changed note with kb_read. A range with
+   200 commits or more is refused: narrow it with a later since or a
+   deeper path.
+9. Never open archive/ unless the user names the file. kb_find and
    kb_router never read it. kb_find also skips logs/ unless the area you
    give is logs/ or a folder in it.
+10. kb_status is for diagnosis: the build marker, whether the repository
+    credential is set and the head commit. It carries no note and no rules.
 
 Every note starts with a section Now. It says what is true today. Read it
 first. The history under it is for questions about the past.
@@ -51,6 +69,15 @@ first. The history under it is for questions about the past.
 
 Read the file at the head first, and keep its sha for the write.
 
+- Something worth keeping that the owner did not ask you to record: call
+  kb_propose with the fact, the source (the conversation, by its topic, or
+  the file), the day it was stated (YYYY-MM-DD) and the note it should go
+  into (target), and a reason. Do not write it into a note. It goes to
+  `users/<your folder>/proposals/YYYY-MM.md`, which you never name, with
+  an id and the status proposed. The fact is short, has no heading line
+  and no line that is only Now. Proposals are not notes: no router names
+  them and the search tools skip them. The owner accepts them at the
+  monthly tidy.
 - Change what is true today: kb_replace_section on the heading `## Now`,
   with expect_sha. Write the whole new section, short. Never use kb_append
   on Now. It is refused.
@@ -75,6 +102,24 @@ Read the file at the head first, and keep its sha for the write.
 - Always give a reason of one line. It is kept in the commit message.
 - A correction replaces the false text. Do not append a correction under
   the error.
+
+## Closing a piece of work
+
+Before you say that a piece of work is done (a task finished, a decision
+made, a session about to stop), do three things, in this order:
+
+1. Record what was decided and what was done, in the file each belongs to:
+   a decision in decisions.md, a change of state in Now, a closed item in
+   open-threads.md. Give the reason and the date the person said it.
+2. Update open-threads.md of every project you touched: what finished,
+   what is still open, what waits for the person.
+3. Write these now, with the write tools. With a read grant only you cannot
+   write: list them for the person instead, file by file, ready to apply.
+
+If nothing belongs in any note, say so plainly. Do not invent an entry. A
+fact you are unsure the owner wants kept goes through kb_propose, not into
+a note. The server cannot see when a chat ends, so nothing enforces this:
+it is your last step.
 
 ## When a write is refused as too large
 
@@ -109,6 +154,7 @@ When the user asks to tidy the notes, or once a month when they agree:
 4. After the writes, read the outline of each changed note and report its
    new size.
 5. Look for notes that disagree, as the next section says.
+6. List the proposals that wait, as the section after it says.
 
 ### Notes that disagree
 
@@ -133,5 +179,35 @@ recent change can be missing. When complete is false, pairs can be missing,
 and stopped says why. When section_cut is true, only the start of a long
 section was compared. Tell the owner in each case. Notes in
 folders marked sensitive are refused: say that they were not compared.
+
+### Proposals that wait
+
+1. Find them: kb_find with the text `status: proposed` and the area
+   `users/<your folder>/proposals`. Then read each month file with
+   kb_read.
+2. Show the owner each one: its id, the fact, the source, the day it was
+   stated and the target. Say if the target note already has the same fact
+   or the opposite.
+3. The owner decides each one. You never accept one on your own word.
+4. Accepted: write the fact into the target with the normal write tools
+   (kb_append under a heading, kb_replace_section, or kb_write for a new
+   note, with its router line), with a reason that names the proposal id.
+   Keep the `commit` that the write returns. Then mark the entry with
+   kb_edit on the proposals file: the passage is the id line and the status
+   line under it, for example `- id: p-0123456789ab` and then
+   `  status: proposed`, and the replacement keeps the id line and has
+   `  status: accepted <the full commit>`. The id line makes the passage
+   appear once.
+5. Rejected: the same kb_edit, with `  status: rejected`.
+6. Leave undecided ones as they are. Never delete an entry. kb_edit
+   changes that one status line and nothing else in a proposals file.
+
+## People and organisations
+
+An optional convention: people/<slug>.md for a person outside the base and
+orgs/<slug>.md for an organisation. Each has a section Now, one line
+`Aliases: a, b, c` with the other spellings (Arabic and English), and links
+to the notes where it appears. Look one up through the router or kb_find
+on a name. Check 11 warns when two files share an alias.
 
 The full procedure is docs/TIDYING.md in the template.

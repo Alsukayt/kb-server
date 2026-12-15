@@ -1,6 +1,6 @@
 ---
 title: Router
-updated: 2026-12-14
+updated: 2026-12-15
 ---
 # Router
 
