@@ -2402,3 +2402,62 @@ fn a_token_with_dots_inside_is_found() {
         assert_secret(&format!("token: {value}"), "credential-assignment");
     }
 }
+
+#[test]
+fn a_cut_value_with_a_bracketed_note_is_quiet() {
+    let head = part(9);
+    let text = [
+        format!("token: {head}...[truncated token]"),
+        format!("token: {head}...(truncated token)"),
+        format!("token: {head}....[shortened here, 40 chars]."),
+        format!("api_key: \"{head}\u{2026}[truncated]\", then more words"),
+        format!("password = {head}...[truncated] and the next word"),
+        format!("| token: {head}...[truncated token] |"),
+        format!("secret: {head}...[قيمة مختصرة]"),
+    ]
+    .join("\n");
+    let fx = Fx::new(&[("a.md", &text)]);
+    assert_eq!(fx.lines(6), Vec::<String>::new());
+}
+
+#[test]
+fn a_full_token_before_a_bracketed_note_is_found() {
+    for note in ["[truncated token]", "(truncated token)", "[cut]"] {
+        for dots in ["...", "....", "\u{2026}"] {
+            for n in [12, 14, 27] {
+                assert_secret(
+                    &format!("token: {}{dots}{note}", part(n)),
+                    "credential-assignment",
+                );
+            }
+            assert_secret(&format!("{}{dots}{note}", github_token()), "github-token");
+            assert_secret(
+                &format!("Authorization: Bearer {}{dots}{note}", part(27)),
+                "bearer-token",
+            );
+        }
+    }
+}
+
+#[test]
+fn a_token_that_continues_at_a_bracketed_note_is_found() {
+    let (head, tail) = (part(7), &part(20)[7..]);
+    for rest in [
+        // Inside the brackets.
+        format!("[{tail}]"),
+        format!("({tail})"),
+        format!("[{tail} truncated]"),
+        "[qwertyuiopasdfg]".to_string(),
+        "[QwErTyUiOp]".to_string(),
+        // After them.
+        format!("[truncated]{tail}"),
+        format!("(truncated){tail}"),
+        format!("[truncated].{tail}"),
+        format!("[truncated]...{tail}"),
+        format!("[truncated] {tail}"),
+        // A bracket that is never closed is no note.
+        "[truncated token".to_string(),
+    ] {
+        assert_secret(&format!("token: {head}...{rest}"), "credential-assignment");
+    }
+}
