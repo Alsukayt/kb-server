@@ -33,6 +33,13 @@ fn main() -> ExitCode {
         run_limits(&folder, dry_run)
     } else {
         let (Some(login), Some(provider), Some(id)) = (login, provider, id) else {
+            // A base at version 2 or later needs nothing, and no options.
+            if let Ok(v) = schema_version(&folder)
+                && v >= 2
+            {
+                println!("{}", Refusal::AlreadyCurrent(v));
+                return ExitCode::SUCCESS;
+            }
             return usage();
         };
         let opts = Options {

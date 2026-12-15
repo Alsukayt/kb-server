@@ -23,9 +23,10 @@ On Windows, every command is for PowerShell, and Wrangler is called as
 execution policy of Windows PowerShell blocks. On macOS and Linux it is
 `npx wrangler`.
 
-Git writes progress such as "Cloning into" to stderr. Windows PowerShell 5.1
-may show that text in red as NativeCommandError. This is harmless when the
-check that follows the command passes.
+Many programs write notices to stderr, for example git ("Cloning into"),
+npm, cargo and Wrangler. Windows PowerShell 5.1 may show the notices of any
+command in red as NativeCommandError. This is harmless when the check that
+follows the command passes.
 
 ## 1. What you need
 
@@ -88,8 +89,9 @@ best protection for those is to leave them out.
 ### Get the template
 
 Clone the template into a folder of your choice. This guide calls that
-folder `<template-folder>`, and the address of the template repository
-`<template-url>`:
+folder `<template-folder>`. The address of the template repository,
+`<template-url>`, is the address of the GitHub page you are reading this
+guide on, with `.git` added at the end:
 
 ```
 git clone <template-url> <template-folder>
@@ -292,7 +294,9 @@ Check, from `<template-folder>`, with Rust installed (step 1):
 cargo run -p kb-checks -- <notes-folder> --report report.txt
 ```
 
-The output ends with `kb-checks: 0 fail, 0 warn`. The first run builds the
+The file `report.txt` is a scratch file. The command writes it in the folder
+where you run it, here `<template-folder>`, and git ignores it there. Delete
+it when you have read it. The output ends with `kb-checks: 0 fail, 0 warn`. The first run builds the
 checks. It takes under a minute after the Worker build, and a few minutes on
 a fresh machine. Run it after the first commit: before it,
 check 3 says "git history is not available" and does not run. Step 14 has
@@ -393,6 +397,9 @@ B builds the Worker from source. Both end in a folder this guide calls
 `<worker-folder>`. The rest of this step runs there.
 
 ### Path A: from a release
+
+Releases before 0.3 have no search block and fewer tools. Use 0.3 or later
+with this guide.
 
 1. Open the Releases page of the template repository and download the file
    `kb-server-worker-<version>.tar.gz` and its checksum file.
@@ -502,8 +509,8 @@ npx wrangler deploy --dry-run --outdir "$out"
 rm -rf "$out"
 ```
 
-Check: the output shows a line `Total Upload:` with a size (about 2.2 MiB, about
-670 KiB gzipped), a list of bindings that includes `env.LOGIN_STORE
+Check: the output shows a line `Total Upload:` with a size (about 2.5 MiB,
+about 770 KiB gzipped), a list of bindings that includes `env.LOGIN_STORE
 (LoginStore) Durable Object`, and ends with `--dry-run: exiting now.` Wrangler
 may also say a newer version exists. Ignore that.
 
