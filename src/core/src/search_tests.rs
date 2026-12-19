@@ -1139,6 +1139,7 @@ fn a_search_says_how_far_the_sync_has_come() {
         let v = ask(&b);
         if v["sync"]["state"] == json!("reading") {
             seen_reading = true;
+            assert!(!v["sync"].to_string().contains("area"), "no path: {v}");
             let (d, t) = (&v["sync"]["files_done"], &v["sync"]["files_total"]);
             assert_eq!(t, &json!(40), "{v}");
             assert!(d.as_u64().unwrap_or(99) < 40, "{v}");
@@ -1147,5 +1148,4 @@ fn a_search_says_how_far_the_sync_has_come() {
     assert!(seen_reading);
     let v = ask(&b);
     assert!(v.get("sync").is_none(), "{v}");
-    assert!(!v.to_string().contains("area0"), "no path in progress: {v}");
 }

@@ -10,6 +10,19 @@ No migration, no new secret and no new setting.
 
 ### Changed
 
+- The search index sync resumes. Before, a notes repository of 30 or more
+  folders never got its index on the Workers Free plan, because one hourly
+  run could not list the whole tree. Now the cursor of the walk is kept in
+  the index state, and each run lists and reads what its request budget
+  allows, then the next run goes on, until the whole tree is indexed. A
+  base of 40 folders and 400 notes takes about 21 hourly runs on the free
+  plan. The pass reads at the commit it began at, so a head that moves
+  meanwhile misses nothing; the next pass brings the index to the new head
+  and drops deleted notes. Folders marked sensitive and encrypted folders
+  are still never indexed, across runs too. A `kb_search` answer holds
+  `sync` while a pass runs, with counts only. No migration: an index state
+  saved by the older version is read as it is. A new guard,
+  `break_search_walk_markers`.
 - A write accepts a skill file at `skills/<name>/SKILL.md`, with `<name>`
   in lowercase. Before, the path rule refused every capital but
   `README.md`, so a skill could not be written through the server.

@@ -262,6 +262,7 @@ break_search_head_read = ["guard-removal"]
 break_search_state_first = ["guard-removal"]
 break_search_rebuild_sweep = ["guard-removal"]
 break_search_reindex_pass = ["guard-removal"]
+break_search_walk_markers = ["guard-removal"]
 break_search_plain_store = ["guard-removal"]
 break_search_gone_first = ["guard-removal"]
 # Version 0.3 slice F: kb_related.
