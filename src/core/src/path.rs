@@ -477,6 +477,37 @@ mod tests {
         }
     }
 
+    /// skill.md and SKILL.md collide on Windows and macOS, so a last segment
+    /// equal to SKILL.md ignoring case is refused everywhere but exactly
+    /// skills/<name>/SKILL.md.
+    #[test]
+    fn path_refuses_skill_name_in_other_case() {
+        for p in [
+            "skills/a/skill.md",
+            "skills/alpha/skill.md",
+            "skill.md",
+            "notes/skill.md",
+            "skills/alpha/Skill.md",
+            "skills/alpha/SKILL.MD",
+            "Skill.md",
+            "notes/SKILL.MD",
+            "SKILL.md",
+            "notes/SKILL.md",
+            "skills/SKILL.md",
+            "skills/a/b/SKILL.md",
+            "projects/a/SKILL.md",
+        ] {
+            assert_eq!(format!("{:?}", rule(p)), "Err(SkillName)", "{p}");
+        }
+        for p in [
+            "skills/alpha/SKILL.md",
+            "skills/a/skills.md",
+            "notes/skill-old.md",
+        ] {
+            assert_eq!(rule(p), Ok(()), "{p}");
+        }
+    }
+
     /// readme.md and README.md collide on Windows and macOS, so only the
     /// exact name README.md is a router name.
     #[test]

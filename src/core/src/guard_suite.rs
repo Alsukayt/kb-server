@@ -124,6 +124,7 @@ macro_rules! guard_suite {
             write_refuses_moved_branch,
             write_refuses_file_under_a_file,
             write_accepts_skill_file,
+            write_refuses_skill_name_in_other_case,
             write_refuses_file_over_a_folder,
             write_refuses_file_under_a_plain_file,
             size_write_refuses_new_note_above_limit,
@@ -1874,6 +1875,25 @@ pub async fn write_accepts_skill_file<S: Storage>(store: S) {
     .await;
     refused_as(got, "InvalidPath(Uppercase)");
     assert_eq!(head(&s).await, before);
+}
+
+/// Write refuses skill.md in any case but exactly skills/<name>/SKILL.md,
+/// because skill.md and SKILL.md are one file on Windows and macOS.
+pub async fn write_refuses_skill_name_in_other_case<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    seed(&s, &[("notes/a.md", "# A\n")]).await;
+    let before = head(&s).await;
+    for p in [
+        "skills/a/skill.md",
+        "skill.md",
+        "notes/skill.md",
+        "skills/a/Skill.md",
+        "skills/a/SKILL.MD",
+    ] {
+        let got = writes::write(&s, &context(), write_req(p, "# Skill\n", None)).await;
+        refused_as(got, "InvalidPath(SkillName)");
+        assert_eq!(head(&s).await, before, "{p}");
+    }
 }
 
 /// Write refuses a file under a path that is a file. The path rule refuses
