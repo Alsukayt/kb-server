@@ -8,6 +8,19 @@ a notes repository. A release that does so ships a migration and says so here.
 
 No migration, no new secret and no new setting.
 
+### Added
+
+- `scripts/setup-codex.ps1` and `scripts/setup-codex.sh` set up Codex on another
+  machine: they add the server entry to the Codex config, copy the template
+  skill (and one extra skill folder if named), write a marked block in
+  `AGENTS.md` and run `codex mcp login`. They back up the files they change,
+  and a rerun changes nothing. `--dry-run` shows the changes. They handle no
+  token. The setup guides describe them.
+  They stop and change nothing when a file is in a shape they do not fully
+  understand: a begin marker without its end marker, a multi line value in
+  the entry to replace, an entry written in another TOML form, or mixed line
+  endings. They keep the file's line endings and replace the block in place.
+
 ### Changed
 
 - The search index sync resumes. Before, a notes repository of 30 or more

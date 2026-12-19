@@ -924,6 +924,54 @@ machine, then sign in there:
 codex mcp login <name>
 ```
 
+### Set up Codex on another machine
+
+Do this on each machine where you use Codex, after your server runs. You need
+a copy of this template folder on that machine. You do not need a Rust
+toolchain.
+
+PowerShell:
+
+```
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\setup-codex.ps1 -Name <name> -Url https://<your-worker>.workers.dev/mcp
+```
+
+macOS and Linux:
+
+```
+bash scripts/setup-codex.sh --name <name> --url https://<your-worker>.workers.dev/mcp
+```
+
+In order, the command:
+
+1. Adds a `[mcp_servers.<name>]` table with the address to the Codex config
+   (`.codex/config.toml` in your home folder). Other tables stay as they are.
+   If an entry with that name exists and differs, it shows it and stops. Add
+   `-Replace` (PowerShell) or `--replace` (bash) to replace it.
+2. Copies `skill/kb-notes` to `.codex/skills/kb-notes`. To copy a second skill
+   folder of your own, for example a local copy of `skills/<name>/` from your
+   notes, add `-ExtraSkill <folder>` or `--extra-skill <folder>`. The folder
+   needs a `SKILL.md`.
+3. Writes a few lines in `.codex/AGENTS.md` between a begin and an end marker.
+   A rerun replaces them and does not add them twice.
+4. Runs `codex mcp login <name>`, or prints it when `codex` is not on the path.
+   Add `-NoLogin` or `--no-login` to print it and not run it.
+
+Add `-DryRun` or `--dry-run` to see what would change without changing
+anything. Before it changes `config.toml` or `AGENTS.md` it copies the file
+to the same name with `.bak-` and the date, and says where. The command asks
+for no token and writes none.
+
+The command edits a file only when it understands its shape. If an entry for
+the name exists in a form it does not edit (for example `[mcp_servers]` with
+`<name> = { ... }`, dotted keys, a single quoted or spaced header, or a
+sub table), or the entry holds a multi line value, it stops with exit code 2
+and changes nothing, even with `-Replace`. Edit `config.toml` by hand then. If
+`AGENTS.md` holds a begin marker without its end marker, or the markers do not
+pair, it stops with exit code 1 and changes nothing. A file that mixes line
+endings is refused the same way. The name must start with a letter or a
+digit, and `http://` is accepted only for `localhost` and `127.0.0.1`.
+
 ## 11. Revoke a grant
 
 The allowed list is checked when a grant is issued, not on every request, so
