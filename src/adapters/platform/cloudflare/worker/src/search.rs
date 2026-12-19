@@ -116,7 +116,10 @@ pub async fn local_embed_check(req: Request) -> worker::Result<worker::Response>
             let plain = input.is_object()
                 && proto == js_sys::Object::get_prototype_of(&js_sys::Object::new());
             let own = input.is_object()
-                && js_sys::Object::from(input.clone()).has_own_property(&JsValue::from_str("text"));
+                && js_sys::Object::has_own(
+                    &js_sys::Object::from(input.clone()),
+                    &JsValue::from_str("text"),
+                );
             *record.borrow_mut() = format!(
                 "{{\"model\":{:?},\"map\":{},\"plain\":{plain},\"own\":{own},\"array\":{array},\"count\":{count}}}",
                 model.as_string().unwrap_or_default(),
