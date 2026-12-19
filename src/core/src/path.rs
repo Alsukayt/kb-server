@@ -5,7 +5,8 @@
 //! - is not empty and at most [`MAX_PATH_BYTES`] bytes long;
 //! - holds only lowercase ASCII letters, digits, `-`, `_`, `.` and `/`, with
 //!   one exception: the last segment may be exactly `README.md`, the name of
-//!   every router;
+//!   every router, and a path may be exactly `skills/<name>/SKILL.md`, the
+//!   file every skill folder needs, with `<name>` itself following the rule;
 //! - has no last segment equal to `readme.md` in any other case, because
 //!   `readme.md` and `README.md` are one file on Windows and macOS;
 //! - has no empty segment, so no leading slash, no trailing slash and no `//`;
@@ -47,6 +48,12 @@ pub const MAX_READ_PATH_BYTES: usize = 1024;
 /// The one file name allowed to hold capitals: the router of an area.
 pub const ROUTER_NAME: &str = "README.md";
 
+/// The file a skill folder needs, allowed only as `skills/<name>/SKILL.md`.
+pub const SKILL_NAME: &str = "SKILL.md";
+
+/// The folder that holds one folder per skill.
+pub const SKILLS_FOLDER: &str = "skills";
+
 /// Which part of the path rule a path broke.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PathRule {
@@ -72,7 +79,9 @@ impl fmt::Display for PathRule {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             PathRule::Length => "a path must hold 1 to 255 bytes",
-            PathRule::Uppercase => "a path must be lowercase, except a file named README.md",
+            PathRule::Uppercase => {
+                "a path must be lowercase, except a file named README.md or skills/<name>/SKILL.md"
+            }
             PathRule::Character => {
                 "a path may hold only a to z, 0 to 9, hyphen, underscore, dot and slash"
             }
@@ -112,6 +121,9 @@ impl NotePath {
                 if !cfg!(feature = "break_path_router_name") {
                     return Err(PathRule::RouterName);
                 }
+            }
+            if i == last && i == 2 && *seg == SKILL_NAME && segments[0] == SKILLS_FOLDER {
+                continue;
             }
             for c in seg.chars() {
                 if c.is_ascii_uppercase() {
