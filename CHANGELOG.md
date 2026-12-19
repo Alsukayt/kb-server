@@ -6,10 +6,17 @@ a notes repository. A release that does so ships a migration and says so here.
 
 ## Unreleased
 
-Documentation and skill text only. No migration, no new secret and no new
-setting.
+No migration, no new secret and no new setting.
 
 ### Changed
+
+- A write accepts a skill file at `skills/<name>/SKILL.md`, with `<name>`
+  in lowercase. Before, the path rule refused every capital but
+  `README.md`, so a skill could not be written through the server.
+  `SKILL.md` stays refused anywhere else, and `Skill.md`, `SKILL.MD` and
+  capitals in folder names stay refused.
+- docs/SETUP.md and docs/SETUP.ar.md have a section on connecting ChatGPT,
+  and say that Codex signs in on each machine with `codex mcp login`.
 
 - The skill in `skill/kb-notes` and the example `preferences.md` say where a
   fact is saved: in the note of its subject, in one place, moved and not

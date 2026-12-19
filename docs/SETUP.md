@@ -882,6 +882,32 @@ change. A skill is a folder with a
 `SKILL.md` file. How to add one depends on your assistant, and this guide has
 not checked the steps for any of them. Read your assistant's own page.
 
+### Connect ChatGPT
+
+Steps as read on 19 December 2026. ChatGPT may move them.
+
+1. In ChatGPT open Plugins, then Add, then Add custom MCP server.
+2. Give it a name and the server address, ending in `/mcp`:
+
+   ```
+   https://<your-worker>.workers.dev/mcp
+   ```
+
+3. ChatGPT finds the OAuth settings by itself. It signs in with its Client
+   ID Metadata Document, so there is no client id to paste.
+4. The consent page of the server opens. Choose Read or Write, as above.
+5. GitHub may not ask you to sign in again if you are already signed in.
+
+The plugin belongs to your ChatGPT account. It works on every device signed
+in to that account.
+
+Codex keeps its list of servers on each machine. Add the server on each
+machine, then sign in there:
+
+```
+codex mcp login <name>
+```
+
 ## 11. Revoke a grant
 
 The allowed list is checked when a grant is issued, not on every request, so
@@ -1363,7 +1389,7 @@ The server's answers are fixed texts. They never echo what you sent.
 | The repository or branch was not found, or the credential cannot see it | Wrong name or branch, or the token is not on that repository | Check `NOTES_REPOSITORY` and `NOTES_BRANCH` |
 | The GitHub rate limit was reached | Too many requests | Wait and try again |
 | the branch moved since it was read | Someone committed at the same moment | Read the file again, then write again |
-| path refused: ... | A write path breaks the rules (lowercase ASCII, ends in .md, no dot folder) | Use a plain path. Only `README.md` may have capitals |
+| path refused: ... | A write path breaks the rules (lowercase ASCII, ends in .md, no dot folder) | Use a plain path. Only `README.md` and `skills/<name>/SKILL.md` may have capitals |
 | this path cannot be changed through the server: rules/ and other people's folders under users/ are changed in git | Writes refuse `rules/` and other people's folders | Edit those in git |
 | the organization rules cannot be read, so writes are refused | `rules/org.md` is a link or could not be read | Fix the file. Reads still work |
 | the passage was found 0 times (or more than once) | `kb_edit` needs exactly one match | Use a longer passage |
