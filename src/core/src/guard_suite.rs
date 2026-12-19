@@ -123,6 +123,7 @@ macro_rules! guard_suite {
             write_refuses_archive,
             write_refuses_moved_branch,
             write_refuses_file_under_a_file,
+            write_accepts_skill_file,
             write_refuses_file_over_a_folder,
             write_refuses_file_under_a_plain_file,
             size_write_refuses_new_note_above_limit,
@@ -1846,6 +1847,33 @@ pub async fn write_refuses_moved_branch<S: Storage>(store: S) {
     .await;
     refused(got, &WriteError::BranchMoved);
     assert_eq!(at_head(&s, "notes/a.md").await.as_deref(), Some(other));
+}
+
+/// Write accepts a skill file, skills/<name>/SKILL.md, the one name a
+/// skill folder needs in capitals, and refuses it anywhere else.
+pub async fn write_accepts_skill_file<S: Storage>(store: S) {
+    let s = Probe::new(store);
+    seed(&s, &[("notes/a.md", "# A\n")]).await;
+    let got = writes::write(
+        &s,
+        &context(),
+        write_req("skills/sample-skill/SKILL.md", "# Skill\n", None),
+    )
+    .await;
+    assert!(got.is_ok(), "{got:?}");
+    assert_eq!(
+        at_head(&s, "skills/sample-skill/SKILL.md").await.as_deref(),
+        Some("# Skill\n")
+    );
+    let before = head(&s).await;
+    let got = writes::write(
+        &s,
+        &context(),
+        write_req("notes/SKILL.md", "# Skill\n", None),
+    )
+    .await;
+    refused_as(got, "InvalidPath(Uppercase)");
+    assert_eq!(head(&s).await, before);
 }
 
 /// Write refuses a file under a path that is a file. The path rule refuses

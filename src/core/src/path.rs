@@ -370,6 +370,36 @@ mod tests {
         assert_eq!(rule("projects/Alpha/overview.md"), Err(PathRule::Uppercase));
         assert_eq!(rule("README.md/a.md"), Err(PathRule::Uppercase));
         assert_eq!(rule("notes.MD"), Err(PathRule::Uppercase));
+        for p in [
+            "SKILL.md",
+            "notes/SKILL.md",
+            "skills/SKILL.md",
+            "skills/a/b/SKILL.md",
+            "projects/a/SKILL.md",
+            "skills/Alpha/SKILL.md",
+            "Skills/alpha/SKILL.md",
+            "skills/alpha/Skill.md",
+            "skills/alpha/SKILL.MD",
+            "skills/alpha/SKILLS.md",
+            "skills/alpha/SKILL.md/a.md",
+        ] {
+            assert_eq!(rule(p), Err(PathRule::Uppercase), "{p}");
+        }
+    }
+
+    /// A skill folder needs a file named SKILL.md. Only that exact name,
+    /// only as skills/<name>/SKILL.md, with the name in lowercase.
+    #[test]
+    fn path_accepts_skill_file() {
+        for p in [
+            "skills/alpha/SKILL.md",
+            "skills/sample-skill/SKILL.md",
+            "skills/a_1/SKILL.md",
+        ] {
+            assert_eq!(rule(p), Ok(()), "{p}");
+        }
+        assert_eq!(rule("skills/caf\u{e9}/SKILL.md"), Err(PathRule::Character));
+        assert_eq!(rule("skills/.x/SKILL.md"), Err(PathRule::DotSegment));
     }
 
     #[test]
