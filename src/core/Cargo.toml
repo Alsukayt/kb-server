@@ -256,6 +256,8 @@ break_search_behind = ["guard-removal"]
 break_search_exhausted = ["guard-removal"]
 break_search_removed = ["guard-removal"]
 break_search_cap = ["guard-removal"]
+# Hotfix: one embed call is capped by bytes as well as by count.
+break_search_embed_bytes = ["guard-removal"]
 # Review of slice A.
 break_search_head_marker = ["guard-removal"]
 break_search_head_read = ["guard-removal"]

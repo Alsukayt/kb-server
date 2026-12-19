@@ -116,16 +116,15 @@ pub async fn local_embed_check(req: Request) -> worker::Result<worker::Response>
             let plain = input.is_object()
                 && proto == js_sys::Object::get_prototype_of(&js_sys::Object::new());
             let own = input.is_object()
-                && js_sys::Object::from(input.clone())
-                    .has_own_property(&JsValue::from_str("text"));
+                && js_sys::Object::from(input.clone()).has_own_property(&JsValue::from_str("text"));
             *record.borrow_mut() = format!(
                 "{{\"model\":{:?},\"map\":{},\"plain\":{plain},\"own\":{own},\"array\":{array},\"count\":{count}}}",
                 model.as_string().unwrap_or_default(),
                 input.is_instance_of::<js_sys::Map>(),
             );
             let rows = vec!["[0.5,0.25]"; count as usize].join(",");
-            let answer = js_sys::JSON::parse(&format!("{{\"data\":[{rows}]}}"))
-                .unwrap_or(JsValue::NULL);
+            let answer =
+                js_sys::JSON::parse(&format!("{{\"data\":[{rows}]}}")).unwrap_or(JsValue::NULL);
             js_sys::Promise::resolve(&answer)
         },
     );

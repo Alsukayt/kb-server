@@ -74,6 +74,47 @@ pub const MAX_EMBED_BYTES: usize = 8 * 1024;
 /// The most texts in one call to the embedder. Invented.
 pub const EMBED_BATCH: usize = 32;
 
+/// The most bytes of text in one call to the embedder. Invented. A call of
+/// 32 sections of the longest length would hold 256 KB, past the context
+/// window of the model, and Arabic text takes more tokens per byte than
+/// English.
+pub const EMBED_BATCH_BYTES: usize = 32 * 1024;
+
+/// The texts cut into calls: at most [`EMBED_BATCH`] texts and at most
+/// [`EMBED_BATCH_BYTES`] bytes each, in order. A text over the byte cap by
+/// itself still gets a call of its own (every text is cut to
+/// [`MAX_EMBED_BYTES`] before this).
+pub(crate) fn embed_chunks(texts: &[String]) -> Vec<&[String]> {
+    let cap = if cfg!(feature = "break_search_embed_bytes") {
+        usize::MAX
+    } else {
+        EMBED_BATCH_BYTES
+    };
+    let mut out = Vec::new();
+    let (mut start, mut bytes) = (0, 0);
+    for (n, t) in texts.iter().enumerate() {
+        if n > start && (n - start == EMBED_BATCH || bytes + t.len() > cap) {
+            out.push(&texts[start..n]);
+            start = n;
+            bytes = 0;
+        }
+        bytes += t.len();
+    }
+    if start < texts.len() {
+        out.push(&texts[start..]);
+    }
+    out
+}
+
+/// An upper bound of the embedder calls for sections of this count and
+/// size together.
+fn embed_calls_bound(sections: usize, bytes: usize) -> usize {
+    if sections == 0 {
+        return 0;
+    }
+    sections.div_ceil(EMBED_BATCH) + 2 * bytes / EMBED_BATCH_BYTES
+}
+
 /// The most vectors in one upsert. Vectorize takes 1000 from a Worker.
 pub const UPSERT_BATCH: usize = 1000;
 
@@ -760,7 +801,7 @@ async fn apply<E: Embedder, V: VectorIndex>(
         .flat_map(|r| r.sections.iter().map(|s| s.text.clone()))
         .collect();
     let mut values = Vec::with_capacity(texts.len());
-    for chunk in texts.chunks(EMBED_BATCH) {
+    for chunk in embed_chunks(&texts) {
         let got = b.embedder.embed(chunk).await?;
         if got.len() != chunk.len() {
             return Err(SearchError::Failed("the embedder answered a wrong count"));
@@ -944,9 +985,10 @@ async fn step<S: Storage, E: Embedder, V: VectorIndex>(
     let mut ready = Vec::new();
     let mut gone = Vec::new();
     let mut pending_sections: usize = 0;
+    let mut pending_bytes: usize = 0;
     while let Some(path) = todo.first().cloned() {
         // Room for the embedder calls and the index calls of apply.
-        let calls = pending_sections.div_ceil(EMBED_BATCH) + APPLY_CALLS;
+        let calls = embed_calls_bound(pending_sections, pending_bytes) + APPLY_CALLS;
         if looks + 1 + calls > max {
             break;
         }
@@ -970,6 +1012,7 @@ async fn step<S: Storage, E: Embedder, V: VectorIndex>(
         }
         let sections = sections(&path, &file.content);
         pending_sections += sections.len();
+        pending_bytes += sections.iter().map(|s| s.text.len()).sum::<usize>();
         ready.push(Ready {
             path,
             sha: file.sha.as_str().to_owned(),

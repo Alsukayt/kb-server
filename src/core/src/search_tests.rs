@@ -1215,6 +1215,25 @@ fn search_caps_the_bytes_of_one_embed_call() {
     assert_eq!(total, 12, "{calls:?}");
     assert!(calls.len() >= 3, "{calls:?}");
     for (n, bytes) in &calls {
-        assert!(*bytes <= 32 * 1024, "one call of {n} texts held {bytes} bytes");
+        assert!(
+            *bytes <= 32 * 1024,
+            "one call of {n} texts held {bytes} bytes"
+        );
     }
+}
+
+#[test]
+fn embed_chunks_cut_by_count_and_bytes_in_order() {
+    let big = "x".repeat(8 * 1024);
+    let texts: Vec<String> = (0..9).map(|_| big.clone()).collect();
+    let chunks = search::embed_chunks(&texts);
+    let sizes: Vec<usize> = chunks.iter().map(|c| c.len()).collect();
+    assert_eq!(sizes, vec![4, 4, 1]);
+    let small: Vec<String> = (0..70).map(|n| n.to_string()).collect();
+    let sizes: Vec<usize> = search::embed_chunks(&small)
+        .iter()
+        .map(|c| c.len())
+        .collect();
+    assert_eq!(sizes, vec![32, 32, 6]);
+    assert!(search::embed_chunks(&[]).is_empty());
 }

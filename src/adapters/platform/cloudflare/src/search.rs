@@ -16,6 +16,7 @@
 
 use kb_core::find::FindPlan;
 use kb_core::search::{Match, SYNC_LOOKS_FREE, SYNC_LOOKS_PAID, SearchError, Vector};
+use serde::Serialize;
 use serde_json::{Value, json};
 
 /// The Workers AI binding name.
@@ -67,9 +68,19 @@ pub fn sync_looks(plan: FindPlan) -> usize {
     }
 }
 
+/// The input of one embedding call. A struct, not a `serde_json` value:
+/// `Ai::run` converts its input with serde-wasm-bindgen, which turns a map
+/// into a JavaScript `Map`, and Workers AI then finds no `text` property.
+/// A struct becomes a plain object.
+#[derive(Serialize)]
+pub struct EmbedIn<'a> {
+    /// The texts to embed.
+    pub text: &'a [String],
+}
+
 /// The input of one embedding call.
-pub fn embed_input(texts: &[String]) -> Value {
-    json!({ "text": texts })
+pub fn embed_input(texts: &[String]) -> EmbedIn<'_> {
+    EmbedIn { text: texts }
 }
 
 /// The embeddings out of a Workers AI answer: `data`, one array per text.
@@ -173,6 +184,15 @@ mod tests {
         for bad in ["HEAD", "main", "0123", &c.to_uppercase()] {
             assert!(rebuild_request(Some(bad)).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn embed_input_has_one_text_field() {
+        // Native only: this cannot tell a plain object from a Map. The
+        // Worker test item 20 runs the real conversion.
+        let texts = vec!["a".to_owned(), "b".to_owned()];
+        let v = serde_json::to_value(embed_input(&texts)).expect("json");
+        assert_eq!(v, json!({"text": ["a", "b"]}));
     }
 
     #[test]

@@ -21,6 +21,18 @@ No migration, no new secret and no new setting.
   the entry to replace, an entry written in another TOML form, or mixed line
   endings. They keep the file's line endings and replace the block in place.
 
+### Fixed
+
+- Search by meaning failed on every call. The Worker handed Workers AI its
+  input as a map, which the runtime turns into a JavaScript `Map`, so the
+  model found no `text` and `kb_search` and the index sync both answered
+  "the search provider failed". The input is now a typed struct, which
+  becomes a plain object. The scripted Worker test now runs the real
+  conversion against a stand in binding (item 20), which the unit tests of
+  the JSON shape could not do. One embed call is also capped at 32 KB of
+  text as well as 32 texts, so a batch of long sections cannot pass the
+  context window of the model. A new guard, `break_search_embed_bytes`.
+
 ### Changed
 
 - The search index sync resumes. Before, a notes repository of 30 or more
