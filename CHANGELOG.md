@@ -32,6 +32,13 @@ No migration, no new secret and no new setting.
   the JSON shape could not do. One embed call is also capped at 32 KB of
   text as well as 32 texts, so a batch of long sections cannot pass the
   context window of the model. A new guard, `break_search_embed_bytes`.
+- The search index sync no longer fails partway on a large note. A run now
+  counts the embed calls of every note it reads before it takes the note, and
+  leaves the note for the next run when the calls do not fit. A note that
+  could not fit even an empty run (about 100 sections of 8 KB on the free
+  plan) is skipped, so the rest of the notes still get indexed. `kb_search`
+  then answers with `skipped_files`, a count and never a path. A new guard,
+  `break_search_embed_calls`.
 
 ### Changed
 

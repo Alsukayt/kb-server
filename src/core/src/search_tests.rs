@@ -1317,3 +1317,45 @@ fn the_embed_calls_of_the_files_read_are_reserved() {
     assert!(runs > 1, "four notes cannot fit one run of 15");
     assert_eq!(paths(&i).len(), 4);
 }
+
+#[test]
+fn a_note_too_large_for_any_run_is_skipped_and_counted() {
+    let big = sectioned(100, 8000);
+    let s = seeded(&[
+        ("notes/a.md", "# A\n\nsmall bird\n"),
+        ("notes/b.md", &big),
+        ("notes/c.md", "# C\n\nsmall fish\n"),
+    ]);
+    let (e, i) = (FakeEmbedder::default(), MemoryIndex::default());
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
+    let (r, _) = run(&s, &b, 30);
+    assert!(r.done, "{r:?}");
+    assert_eq!(r.skipped, 1, "{r:?}");
+    // The notes after the large one are indexed, the large one is not.
+    assert_eq!(paths(&i), vec!["notes/a.md", "notes/c.md"]);
+    let a = find(&s, &b, "bird");
+    assert_eq!(a.skipped_files, 1);
+    let v = a.to_json();
+    assert_eq!(v["skipped_files"], json!(1), "{v}");
+    assert!(!v.to_string().contains("notes/b.md"), "no path: {v}");
+    // A later run changes nothing and the count stays.
+    let (r, _) = run(&s, &b, 30);
+    assert!(r.done);
+    assert_eq!(find(&s, &b, "bird").skipped_files, 1);
+}
+
+#[test]
+fn a_base_with_no_large_note_reports_none_skipped() {
+    let s = seeded(&[("notes/a.md", "# A\n\nsmall bird\n")]);
+    let (e, i) = (FakeEmbedder::default(), MemoryIndex::default());
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
+    run_to_head(&s, &b, 30);
+    let v = find(&s, &b, "bird").to_json();
+    assert!(v.get("skipped_files").is_none(), "{v}");
+}

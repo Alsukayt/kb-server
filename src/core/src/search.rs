@@ -408,6 +408,9 @@ pub struct Pass {
     pub todo: Vec<String>,
     /// The listing, while it is not done.
     pub walk: Option<Walk>,
+    /// Notes left out so far because one note needs more embedder calls
+    /// than one whole run can make. A count, never a path.
+    pub skipped: usize,
 }
 
 /// How far a sync pass has come. Counts only, never a path or a text.
@@ -457,6 +460,8 @@ pub struct IndexState {
     pub pass: Option<Pass>,
     /// The last rebuild request done (see [`rebuild`]).
     pub rebuilt_for: Option<String>,
+    /// Notes the last finished pass left out, see [`Pass::skipped`].
+    pub skipped: usize,
 }
 
 impl IndexState {
@@ -496,7 +501,13 @@ impl IndexState {
                     "listed": w.listed,
                 })
             });
-            json!({"target": p.target, "all": p.all, "todo": p.todo, "walk": walk})
+            json!({
+                "target": p.target,
+                "all": p.all,
+                "todo": p.todo,
+                "walk": walk,
+                "skipped": p.skipped,
+            })
         });
         json!({
             "version": 1,
@@ -504,6 +515,7 @@ impl IndexState {
             "files": files,
             "pass": pass,
             "rebuilt_for": self.rebuilt_for,
+            "skipped": self.skipped,
         })
         .to_string()
     }
@@ -532,12 +544,18 @@ impl IndexState {
                 .map(|s| s.as_str().map(str::to_owned))
                 .collect()
         };
+        let count = |x: Option<&Value>| {
+            x.and_then(Value::as_u64)
+                .and_then(|n| usize::try_from(n).ok())
+                .unwrap_or(0)
+        };
         let pass = match v.get("pass") {
             Some(Value::Null) | None => None,
             Some(p) => Some(Pass {
                 target: p.get("target")?.as_str()?.to_owned(),
                 all: list(p.get("all")?)?,
                 todo: list(p.get("todo")?)?,
+                skipped: count(p.get("skipped")),
                 walk: match p.get("walk") {
                     // A state saved before the walk could be resumed.
                     Some(Value::Null) | None => None,
@@ -556,6 +574,7 @@ impl IndexState {
             files,
             pass,
             rebuilt_for: opt("rebuilt_for"),
+            skipped: count(v.get("skipped")),
         })
     }
 }
@@ -869,6 +888,10 @@ pub struct SyncReport {
     pub done: bool,
     /// Sections embedded in this run.
     pub embedded: usize,
+    /// Notes this run left out because one note needs more embedder calls
+    /// than a whole run can make. They stay unindexed until the budget of
+    /// a run grows.
+    pub skipped: usize,
 }
 
 /// The storage requests a run keeps for the reads and the index calls
@@ -963,6 +986,7 @@ async fn step<S: Storage, E: Embedder, V: VectorIndex>(
             commit: state.commit.clone(),
             done: true,
             embedded: 0,
+            skipped: 0,
         });
     };
     let target = CommitId::new(pass.target.clone());
@@ -981,6 +1005,7 @@ async fn step<S: Storage, E: Embedder, V: VectorIndex>(
                 commit: state.commit.clone(),
                 done: false,
                 embedded: 0,
+                skipped: 0,
             });
         }
         state.pass = Some(pass.clone());
@@ -990,6 +1015,7 @@ async fn step<S: Storage, E: Embedder, V: VectorIndex>(
     let mut gone = Vec::new();
     let mut pending_sections: usize = 0;
     let mut pending_bytes: usize = 0;
+    let mut skipped_now: usize = 0;
     while let Some(path) = todo.first().cloned() {
         // Room for the embedder calls and the index calls of apply.
         let calls = embed_calls_bound(pending_sections, pending_bytes) + APPLY_CALLS;
@@ -997,13 +1023,14 @@ async fn step<S: Storage, E: Embedder, V: VectorIndex>(
             break;
         }
         looks += 1;
-        todo.remove(0);
         let file = store.read(&target, &path).await.map_err(storage)?;
         let Some(file) = file else {
+            todo.remove(0);
             gone.push(path);
             continue;
         };
         if sealed(&file.content) {
+            todo.remove(0);
             gone.push(path);
             continue;
         }
@@ -1012,11 +1039,33 @@ async fn step<S: Storage, E: Embedder, V: VectorIndex>(
             .get(&path)
             .is_some_and(|e| e.sha == file.sha.as_str())
         {
+            todo.remove(0);
             continue;
         }
         let sections = sections(&path, &file.content);
+        let added_bytes: usize = sections.iter().map(|s| s.text.len()).sum();
+        // The calls of this file count before it is admitted, not after.
+        let need = embed_calls_bound(
+            pending_sections + sections.len(),
+            pending_bytes + added_bytes,
+        ) + APPLY_CALLS;
+        if looks + need > max {
+            // In an empty run the file needs the head, its own read, its
+            // embedder calls and the index calls.
+            let alone = 2 + embed_calls_bound(sections.len(), added_bytes) + APPLY_CALLS;
+            if alone <= max {
+                // It fits a run of its own: the next run takes it.
+                break;
+            }
+            // It can never fit. Leave it out and count it, so the rest of
+            // the pass still moves and the status can say so.
+            todo.remove(0);
+            skipped_now += 1;
+            continue;
+        }
+        todo.remove(0);
         pending_sections += sections.len();
-        pending_bytes += sections.iter().map(|s| s.text.len()).sum::<usize>();
+        pending_bytes += added_bytes;
         ready.push(Ready {
             path,
             sha: file.sha.as_str().to_owned(),
@@ -1030,17 +1079,21 @@ async fn step<S: Storage, E: Embedder, V: VectorIndex>(
         gone.extend(state.files.keys().filter(|p| !all.contains(p)).cloned());
     }
     let embedded = apply(b, state, ready, &gone).await?;
+    let skipped_total = pass.skipped + skipped_now;
     if finished {
         state.commit = Some(pass.target.clone());
         state.pass = None;
+        state.skipped = skipped_total;
     } else if let Some(p) = state.pass.as_mut() {
         p.todo = todo;
+        p.skipped = skipped_total;
     }
     b.index.save_state(&state.to_text()).await?;
     Ok(SyncReport {
         commit: state.commit.clone(),
         done: finished,
         embedded,
+        skipped: skipped_now,
     })
 }
 
@@ -1060,6 +1113,7 @@ pub async fn sync<S: Storage, E: Embedder, V: VectorIndex>(
                 commit: state.commit,
                 done: true,
                 embedded: 0,
+                skipped: 0,
             });
         }
         state.pass = Some(Pass {
@@ -1067,6 +1121,7 @@ pub async fn sync<S: Storage, E: Embedder, V: VectorIndex>(
             all: Vec::new(),
             todo: Vec::new(),
             walk: Some(Walk::start()),
+            skipped: 0,
         });
     }
     step(store, b, &mut state, looks, max).await
@@ -1102,8 +1157,10 @@ pub async fn rebuild<S: Storage, E: Embedder, V: VectorIndex>(
             all: Vec::new(),
             todo: Vec::new(),
             walk: Some(Walk::start()),
+            skipped: 0,
         }),
         rebuilt_for: Some(token.to_owned()),
+        skipped: 0,
     };
     step(store, b, &mut state, 0, max).await
 }
@@ -1278,6 +1335,9 @@ pub struct Answer {
     pub stopped: Option<Stopped>,
     /// How far the sync pass in progress has come, when there is one.
     pub sync: Option<Progress>,
+    /// Notes the last finished sync left out because they are too large
+    /// for one run. A count. Zero when none.
+    pub skipped_files: usize,
 }
 
 impl Answer {
@@ -1296,6 +1356,9 @@ impl Answer {
         }
         if let Some(p) = &self.sync {
             v["sync"] = p.to_json();
+        }
+        if self.skipped_files > 0 {
+            v["skipped_files"] = json!(self.skipped_files);
         }
         v
     }
@@ -1441,6 +1504,7 @@ pub async fn search<S: Storage, E: Embedder, V: VectorIndex>(
     Ok(Answer {
         hits,
         sync,
+        skipped_files: state.skipped,
         indexed_commit: state.commit,
         head: head.as_str().to_owned(),
         behind_head: behind,
