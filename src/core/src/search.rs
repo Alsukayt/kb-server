@@ -239,7 +239,7 @@ pub enum SearchError {
     NotBuilt,
     /// The query is empty, too long, or holds a control character.
     Query,
-    /// The tree needs more storage requests than one run may make.
+    /// One run may make too few storage requests to list even one folder.
     TooLarge,
     /// The provider failed. A fixed text.
     Failed(&'static str),
@@ -272,7 +272,7 @@ impl fmt::Display for SearchError {
             ),
             Self::TooLarge => write!(
                 f,
-                "the notes need more storage requests than one index run may make; raise the plan or rebuild in parts"
+                "one index run may make too few storage requests to list a single folder; raise the plan"
             ),
             Self::Failed(what) => write!(f, "search failed: {what}; {FALLBACK}"),
             Self::Storage(e) => write!(f, "{e}"),
@@ -322,15 +322,83 @@ pub struct FileEntry {
     pub commit: String,
 }
 
-/// A sync pass in progress: a walk of one commit, done in parts.
+/// The listing of the tree of a pass, done in parts. It is the cursor
+/// that lets a tree of many folders be walked over several runs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Walk {
+    /// Folders not listed yet.
+    pub folders: Vec<String>,
+    /// Notes found so far, before the folders marked sensitive are cut.
+    pub notes: Vec<String>,
+    /// Folders found so far that hold a marker (sensitive or encrypted).
+    pub markers: BTreeSet<String>,
+    /// Notes a write through the server re-embedded while the walk went
+    /// on. They are at a newer commit than the pass, so the pass keeps
+    /// them in `all` and never reads them.
+    pub kept: Vec<String>,
+    /// Folders listed so far, for the progress report.
+    pub listed: usize,
+}
+
+impl Walk {
+    /// A walk that has listed nothing: only the root is waiting.
+    fn start() -> Self {
+        Self {
+            folders: vec![String::new()],
+            ..Self::default()
+        }
+    }
+}
+
+/// A sync pass in progress: a walk of one commit, done in parts. The
+/// commit is fixed when the pass starts and every part reads at it, so a
+/// head that moves meanwhile changes nothing until the next pass.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pass {
     /// The commit walked.
     pub target: String,
-    /// Every indexable note at it.
+    /// Every indexable note at it. Empty while the walk is not done.
     pub all: Vec<String>,
     /// The notes still to read.
     pub todo: Vec<String>,
+    /// The listing, while it is not done.
+    pub walk: Option<Walk>,
+}
+
+/// How far a sync pass has come. Counts only, never a path or a text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Progress {
+    /// The tree is still being listed.
+    Listing {
+        /// Folders listed so far.
+        folders_listed: usize,
+    },
+    /// The tree is known and its notes are being read.
+    Reading {
+        /// Notes read or kept so far.
+        files_done: usize,
+        /// Notes in the tree.
+        files_total: usize,
+    },
+}
+
+impl Progress {
+    /// The JSON form.
+    pub fn to_json(&self) -> Value {
+        match self {
+            Self::Listing { folders_listed } => {
+                json!({"state": "listing", "folders_listed": folders_listed})
+            }
+            Self::Reading {
+                files_done,
+                files_total,
+            } => json!({
+                "state": "reading",
+                "files_done": files_done,
+                "files_total": files_total,
+            }),
+        }
+    }
 }
 
 /// What the index holds. Paths and shas only, never note text.
@@ -347,6 +415,20 @@ pub struct IndexState {
 }
 
 impl IndexState {
+    /// How far the pass in progress has come, if there is one.
+    pub fn progress(&self) -> Option<Progress> {
+        let p = self.pass.as_ref()?;
+        Some(match &p.walk {
+            Some(w) => Progress::Listing {
+                folders_listed: w.listed,
+            },
+            None => Progress::Reading {
+                files_done: p.all.len().saturating_sub(p.todo.len()),
+                files_total: p.all.len(),
+            },
+        })
+    }
+
     /// The state as JSON text.
     pub fn to_text(&self) -> String {
         let files: Map<String, Value> = self
@@ -359,10 +441,18 @@ impl IndexState {
                 )
             })
             .collect();
-        let pass = self
-            .pass
-            .as_ref()
-            .map(|p| json!({"target": p.target, "all": p.all, "todo": p.todo}));
+        let pass = self.pass.as_ref().map(|p| {
+            let walk = p.walk.as_ref().map(|w| {
+                json!({
+                    "folders": w.folders,
+                    "notes": w.notes,
+                    "markers": w.markers,
+                    "kept": w.kept,
+                    "listed": w.listed,
+                })
+            });
+            json!({"target": p.target, "all": p.all, "todo": p.todo, "walk": walk})
+        });
         json!({
             "version": 1,
             "commit": self.commit,
@@ -403,6 +493,17 @@ impl IndexState {
                 target: p.get("target")?.as_str()?.to_owned(),
                 all: list(p.get("all")?)?,
                 todo: list(p.get("todo")?)?,
+                walk: match p.get("walk") {
+                    // A state saved before the walk could be resumed.
+                    Some(Value::Null) | None => None,
+                    Some(w) => Some(Walk {
+                        folders: list(w.get("folders")?)?,
+                        notes: list(w.get("notes")?)?,
+                        markers: list(w.get("markers")?)?.into_iter().collect(),
+                        kept: list(w.get("kept")?)?,
+                        listed: usize::try_from(w.get("listed")?.as_u64()?).ok()?,
+                    }),
+                },
             }),
         };
         Some(Self {
@@ -725,23 +826,43 @@ pub struct SyncReport {
     pub embedded: usize,
 }
 
-/// Lists the tree at `at`: every indexable note outside folders marked
-/// sensitive. Each listing is one storage request, counted in `looks`.
-async fn walk<S: Storage>(
+/// The storage requests a run keeps for the reads and the index calls
+/// after the listing: one note read and the calls of one apply. The
+/// listing stops this far below the budget, so a run that lists never
+/// leaves a pass that cannot move.
+const AFTER_WALK: usize = APPLY_CALLS + 1;
+
+/// Lists folders of the pass at `target`, one storage request each, until
+/// the folders are done or the budget is. The cursor is `walk`: what it
+/// holds survives the run. When the folders are done the notes under a
+/// marked folder are cut and the result is the pass's `all` and `todo`.
+/// Returns true when the listing is done.
+async fn walk_part<S: Storage>(
     store: &S,
-    at: &CommitId,
+    target: &CommitId,
+    walk: &mut Walk,
     looks: &mut usize,
     max: usize,
-) -> Result<Vec<String>, SearchError> {
-    let mut folders = vec![String::new()];
-    let mut markers = BTreeSet::new();
-    let mut notes = Vec::new();
-    while let Some(folder) = folders.pop() {
-        *looks += 1;
-        if *looks > max {
-            return Err(SearchError::TooLarge);
+) -> Result<bool, SearchError> {
+    let limit = max.saturating_sub(AFTER_WALK);
+    if cfg!(feature = "break_search_walk_markers") {
+        // Forget what earlier runs found: a note listed before its marker
+        // was seen is no longer cut.
+        walk.markers.clear();
+    }
+    if !walk.folders.is_empty() && *looks + 1 > limit {
+        // Not one listing fits: the budget is too small to move at all.
+        return Err(SearchError::TooLarge);
+    }
+    while let Some(folder) = walk.folders.last().cloned() {
+        if *looks + 1 > limit {
+            return Ok(false);
         }
-        for e in store.list(at, &folder).await.map_err(storage)? {
+        *looks += 1;
+        let entries = store.list(target, &folder).await.map_err(storage)?;
+        walk.folders.pop();
+        walk.listed += 1;
+        for e in entries {
             let path = if folder.is_empty() {
                 e.name.clone()
             } else {
@@ -750,23 +871,37 @@ async fn walk<S: Storage>(
             match e.kind {
                 EntryKind::Folder => {
                     if !e.name.starts_with('.') && !is_archive(&e.name) {
-                        folders.push(path);
+                        walk.folders.push(path);
                     }
                 }
                 EntryKind::File if e.name == seal::MARKER => {
-                    markers.insert(folder.clone());
+                    walk.markers.insert(folder.clone());
                 }
                 EntryKind::File => {
                     if path_indexable(&path) {
-                        notes.push(path);
+                        walk.notes.push(path);
                     }
                 }
             }
         }
     }
-    notes.retain(|p| !under_marker(&markers, p));
+    Ok(true)
+}
+
+/// What the walk found, as the pass's `all` and `todo`.
+fn walked(walk: Walk) -> (Vec<String>, Vec<String>) {
+    let mut notes = walk.notes;
+    notes.retain(|p| !under_marker(&walk.markers, p));
     notes.sort();
-    Ok(notes)
+    notes.dedup();
+    if !cfg!(feature = "break_search_walk_kept") {
+        notes.retain(|p| !walk.kept.contains(p));
+    }
+    let mut all = notes.clone();
+    all.extend(walk.kept);
+    all.sort();
+    all.dedup();
+    (all, notes)
 }
 
 /// Continues the pass in `state` within `max` storage requests, and saves
@@ -786,6 +921,25 @@ async fn step<S: Storage, E: Embedder, V: VectorIndex>(
         });
     };
     let target = CommitId::new(pass.target.clone());
+    let mut pass = pass;
+    if let Some(mut walk) = pass.walk.take() {
+        let done = walk_part(store, &target, &mut walk, &mut looks, max).await?;
+        if done {
+            let (all, todo) = walked(walk);
+            pass.all = all;
+            pass.todo = todo;
+        } else {
+            pass.walk = Some(walk);
+            state.pass = Some(pass);
+            b.index.save_state(&state.to_text()).await?;
+            return Ok(SyncReport {
+                commit: state.commit.clone(),
+                done: false,
+                embedded: 0,
+            });
+        }
+        state.pass = Some(pass.clone());
+    }
     let mut todo = pass.todo.clone();
     let mut ready = Vec::new();
     let mut gone = Vec::new();
@@ -851,7 +1005,7 @@ pub async fn sync<S: Storage, E: Embedder, V: VectorIndex>(
     max: usize,
 ) -> Result<SyncReport, SearchError> {
     let mut state = load(b.index).await?.unwrap_or_default();
-    let mut looks = 1;
+    let looks = 1;
     let head = store.head().await.map_err(storage)?;
     if state.pass.is_none() {
         if state.commit.as_deref() == Some(head.as_str()) {
@@ -861,11 +1015,11 @@ pub async fn sync<S: Storage, E: Embedder, V: VectorIndex>(
                 embedded: 0,
             });
         }
-        let all = walk(store, &head, &mut looks, max).await?;
         state.pass = Some(Pass {
             target: head.as_str().to_owned(),
-            todo: all.clone(),
-            all,
+            all: Vec::new(),
+            todo: Vec::new(),
+            walk: Some(Walk::start()),
         });
     }
     step(store, b, &mut state, looks, max).await
@@ -893,19 +1047,18 @@ pub async fn rebuild<S: Storage, E: Embedder, V: VectorIndex>(
     for chunk in ids.chunks(UPSERT_BATCH) {
         b.index.delete(chunk).await?;
     }
-    let mut looks = 0;
-    let all = walk(store, at, &mut looks, max).await?;
     let mut state = IndexState {
         commit: None,
         files: BTreeMap::new(),
         pass: Some(Pass {
             target: at.as_str().to_owned(),
-            todo: all.clone(),
-            all,
+            all: Vec::new(),
+            todo: Vec::new(),
+            walk: Some(Walk::start()),
         }),
         rebuilt_for: Some(token.to_owned()),
     };
-    step(store, b, &mut state, looks, max).await
+    step(store, b, &mut state, 0, max).await
 }
 
 /// Re-embeds `paths` as they are at `at`, after a write through the
@@ -969,6 +1122,14 @@ pub async fn reindex<S: Storage, E: Embedder, V: VectorIndex>(
         pass.todo.retain(|p| !touched.contains(p.as_str()));
         pass.all.retain(|p| !touched.contains(p.as_str()));
         pass.all.extend(ready.iter().map(|r| r.path.clone()));
+        // The listing is not done: the same holds for what it found, and
+        // the notes written meanwhile are kept apart so the pass never
+        // reads them at its older commit.
+        if let Some(w) = pass.walk.as_mut() {
+            w.notes.retain(|p| !touched.contains(p.as_str()));
+            w.kept.retain(|p| !touched.contains(p.as_str()));
+            w.kept.extend(ready.iter().map(|r| r.path.clone()));
+        }
     }
     let n = apply(b, &mut state, ready, &gone).await?;
     b.index.save_state(&state.to_text()).await?;
@@ -1068,6 +1229,8 @@ pub struct Answer {
     pub behind_head: bool,
     /// Why more hits may exist. `None` when the answer is complete.
     pub stopped: Option<Stopped>,
+    /// How far the sync pass in progress has come, when there is one.
+    pub sync: Option<Progress>,
 }
 
 impl Answer {
@@ -1083,6 +1246,9 @@ impl Answer {
         });
         if let Some(s) = self.stopped {
             v["stopped"] = json!(s.as_str());
+        }
+        if let Some(p) = &self.sync {
+            v["sync"] = p.to_json();
         }
         v
     }
@@ -1224,8 +1390,10 @@ pub async fn search<S: Storage, E: Embedder, V: VectorIndex>(
     }
     let behind = !cfg!(feature = "break_search_behind")
         && (state.commit.as_deref() != Some(head.as_str()) || state.pass.is_some());
+    let sync = state.progress();
     Ok(Answer {
         hits,
+        sync,
         indexed_commit: state.commit,
         head: head.as_str().to_owned(),
         behind_head: behind,

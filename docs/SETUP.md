@@ -637,24 +637,40 @@ and the kind of each section, never its text and never its heading.
 
 The index fills itself. The hourly trigger that sweeps the login store also
 compares the index with the branch head and embeds what changed, at most 30
-storage requests per run on the free plan. A large base takes a few hours
-the first time. Before the first run has saved its state, `kb_search`
+storage requests per run on the free plan. A large base takes several runs
+the first time (see below). Before the first run has saved its state, `kb_search`
 answers that the index is not built yet. While the first pass is running it
 answers from what is embedded so far, with `behind_head` true and no
 `indexed_commit`, so a result may be missing. Every write through the server re-embeds the
 sections it changed right after its commit. Until the next hourly run,
 `kb_search` says the index is behind the head.
 
-The free plan has one limit that matters. The sync lists the notes one
-folder per request, so a notes repository with 30 or more folders (the root
-counts, `archive/` and folders that start with a dot do not) cannot be
-walked in one run. The sync refuses it every hour, logs one line
-`CRON /search-sync` with status 500, and `kb_search` keeps saying that the
-index is not built yet. Keep the folders
-fewer, or move the account to the Workers Paid plan and set
-`KB_FIND_PLAN = "paid"` (see above), which allows 2,000 requests a run.
-Without a built index, `kb_search` refuses and `kb_related` compares shared
-words.
+On the free plan one run is small, so a large base gets its search by
+meaning after several hourly runs. The sync lists the notes one folder per
+request and reads one note per request. A run lists up to 23 folders or
+reads about 22 notes (each note of up to 32 sections), then saves where it
+stopped and the next run goes on from there. Folders count without
+`archive/` and folders that start with a dot; the root counts. Roughly:
+
+| Base | Runs | Time |
+| --- | --- | --- |
+| 20 folders, 200 notes | 11 | about 11 hours |
+| 40 folders, 400 notes | 21 | about a day |
+| 100 folders, 1,000 notes | 51 | about two days |
+
+The runs are the folders divided by 23, rounded up, plus the notes divided
+by 22, rounded up, at one run an hour. They are worked out from the request limit,
+not measured on a deployed Worker. While the first pass runs, `kb_search`
+answers from what is embedded so far and its answer holds a `sync` field
+with counts only: `folders_listed` while the tree is listed, then
+`files_done` and `files_total`. If the branch head moves meanwhile, the
+pass finishes at the commit it began at and the next run starts a new pass
+for the new head, so nothing is missed and a deleted note loses its vectors
+at the end of that next pass. After the first pass a run only syncs what
+changed. The Workers Paid plan with `KB_FIND_PLAN = "paid"` (see above)
+allows 2,000 requests a run and finishes a base of this size in one run.
+Until the first run has saved its state, `kb_search` refuses and
+`kb_related` compares shared words.
 
 To check that it works, connected as in step 10, ask the assistant to call
 `kb_search` with a short question. A finished index gives an
@@ -1394,7 +1410,7 @@ The server's answers are fixed texts. They never echo what you sent.
 | the organization rules cannot be read, so writes are refused | `rules/org.md` is a link or could not be read | Fix the file. Reads still work |
 | the passage was found 0 times (or more than once) | `kb_edit` needs exactly one match | Use a longer passage |
 | search by meaning is not configured on this server; ... | The deployed `wrangler.toml` has no `AI` and `VECTORIZE` bindings | Step 8, The search index. Or use `kb_find`, which needs nothing |
-| the search index is not built yet; the scheduled sync builds it; ... | The first hourly run has not saved its state, or the sync refuses the tree (30 or more folders on the free plan) | Wait for the next run at minute 17. Check the folder count (step 8, The search index) |
+| the search index is not built yet; the scheduled sync builds it; ... | The first hourly run has not saved its state | Wait for the next run at minute 17. A large base fills over several runs (step 8, The search index) |
 | search by meaning is unavailable: the free allowance of the embedding service or the vector index is used up or rate limited for now; ... | A free allowance of Workers AI or Vectorize ran out, or a rate limit was hit | Wait (Workers AI renews at 00:00 UTC), or use `kb_find` and `kb_outline`. Writes still land |
 | the target must be a note path you may write, outside archive/, logs/ and proposals folders | `kb_propose` was given a target that a write tool would refuse | Name a note in your own folder, `projects/` or the root |
 | stated must be a day as YYYY-MM-DD, not after today, and the server must know today | `kb_propose` got a bad or future day | Give the day the person said it, in the form YYYY-MM-DD |

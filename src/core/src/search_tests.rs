@@ -728,3 +728,455 @@ fn the_fake_index_holds_the_vectorize_limits() {
         assert!(i.delete(&ids).await.is_err(), "delete batch");
     });
 }
+
+// Resumable sync: a tree of many folders is walked and read over several
+// runs, each within its budget.
+
+/// A store that counts every request made through it.
+struct Counting<'a> {
+    inner: &'a MemoryStore,
+    calls: std::cell::Cell<usize>,
+}
+
+impl<'a> Counting<'a> {
+    fn new(inner: &'a MemoryStore) -> Self {
+        Self {
+            inner,
+            calls: std::cell::Cell::new(0),
+        }
+    }
+    fn tick(&self) {
+        self.calls.set(self.calls.get() + 1);
+    }
+}
+
+impl Storage for Counting<'_> {
+    async fn head(&self) -> Result<CommitId, crate::storage::StorageError> {
+        self.tick();
+        self.inner.head().await
+    }
+    async fn read(
+        &self,
+        at: &CommitId,
+        path: &str,
+    ) -> Result<Option<crate::storage::FileAtCommit>, crate::storage::StorageError> {
+        self.tick();
+        self.inner.read(at, path).await
+    }
+    async fn list(
+        &self,
+        at: &CommitId,
+        folder: &str,
+    ) -> Result<Vec<crate::storage::Entry>, crate::storage::StorageError> {
+        self.tick();
+        self.inner.list(at, folder).await
+    }
+    async fn commit(
+        &self,
+        parent: &CommitId,
+        changes: &[Change],
+        message: &str,
+    ) -> Result<CommitId, crate::storage::StorageError> {
+        self.inner.commit(parent, changes, message).await
+    }
+}
+
+/// `folders` folders, each with one note, named area00/n.md and so on.
+fn many_folders(folders: usize) -> Vec<(String, String)> {
+    (0..folders)
+        .map(|n| {
+            (
+                format!("area{n:02}/n.md"),
+                format!("# Area {n}\n\nbird{n}\n"),
+            )
+        })
+        .collect()
+}
+
+fn refs(files: &[(String, String)]) -> Vec<(&str, &str)> {
+    files
+        .iter()
+        .map(|(p, c)| (p.as_str(), c.as_str()))
+        .collect()
+}
+
+fn indexed_commit(i: &MemoryIndex) -> Option<String> {
+    IndexState::from_text(i.state.borrow().as_deref()?)?.commit
+}
+
+/// One run through a counting store. Returns the report and the requests.
+fn run(
+    s: &MemoryStore,
+    b: &Backend<'_, FakeEmbedder, MemoryIndex>,
+    max: usize,
+) -> (search::SyncReport, usize) {
+    let c = Counting::new(s);
+    let r = block_on(search::sync(&c, b, max)).expect("sync run");
+    (r, c.calls.get())
+}
+
+/// Runs until the index holds the head. Every run stays within `max`.
+/// Returns how many runs it took.
+fn run_to_head(s: &MemoryStore, b: &Backend<'_, FakeEmbedder, MemoryIndex>, max: usize) -> usize {
+    let head = block_on(s.head()).expect("head");
+    for n in 1..=60 {
+        let (r, calls) = run(s, b, max);
+        assert!(calls <= max, "run {n} made {calls} requests, budget {max}");
+        if r.commit.as_deref() == Some(head.as_str()) {
+            return n;
+        }
+    }
+    panic!("the index never reached the head");
+}
+
+#[test]
+fn a_base_of_many_folders_is_indexed_over_several_runs() {
+    let files = many_folders(40);
+    let mut all = refs(&files);
+    all.push(("README.md", "# Root\n\nrouter\n"));
+    let s = seeded(&all);
+    let (e, i) = (FakeEmbedder::default(), MemoryIndex::default());
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
+    let runs = run_to_head(&s, &b, 30);
+    assert!(runs > 1, "a tree of 41 folders cannot fit one run of 30");
+    assert_eq!(paths(&i).len(), 41);
+    let head = block_on(s.head()).expect("head");
+    assert_eq!(indexed_commit(&i).as_deref(), Some(head.as_str()));
+    // Later runs only look at the head.
+    let calls = e.calls.get();
+    let (r, n) = run(&s, &b, 30);
+    assert!(r.done);
+    assert_eq!(n, 1);
+    assert_eq!(e.calls.get(), calls);
+}
+
+#[test]
+fn a_run_that_stops_in_the_walk_keeps_the_index_behind_the_head() {
+    let files = many_folders(40);
+    let s = seeded(&refs(&files));
+    let (e, i) = (FakeEmbedder::default(), MemoryIndex::default());
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
+    let (first, _) = run(&s, &b, 30);
+    assert!(!first.done, "{first:?}");
+    assert_eq!(first.commit, None);
+    let v = block_on(dispatch_with(
+        &s,
+        &info(),
+        &caller(Scope::Read),
+        "kb_search",
+        &json!({"query": "bird3"}),
+        Some(&b),
+    ))
+    .expect("answer");
+    assert_eq!(v["behind_head"], json!(true), "{v}");
+}
+
+#[test]
+fn a_head_that_moves_mid_sync_loses_and_keeps_nothing() {
+    let files = many_folders(40);
+    let s = seeded(&refs(&files));
+    let (e, i) = (FakeEmbedder::default(), MemoryIndex::default());
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
+    let old = block_on(s.head()).expect("head");
+    let (first, _) = run(&s, &b, 30);
+    assert!(!first.done);
+    // The head moves: one note changes, one goes, one is new, in a folder
+    // the walk has not reached yet and in one it may have.
+    let new = block_on(async {
+        let c = [
+            Change::Put {
+                path: "area10/n.md".to_owned(),
+                content: "# Area 10\n\nchanged words\n".to_owned(),
+            },
+            Change::Put {
+                path: "area99/n.md".to_owned(),
+                content: "# Area 99\n\nnew words\n".to_owned(),
+            },
+            Change::Delete {
+                path: "area05/n.md".to_owned(),
+            },
+        ];
+        s.commit(&old, &c, "move the head").await.expect("commit")
+    });
+    // The pass in progress finishes for the commit it began at, so no
+    // file of that commit is missed.
+    let mut finished_old = false;
+    for _ in 0..30 {
+        let (r, calls) = run(&s, &b, 30);
+        assert!(calls <= 30);
+        if r.commit.as_deref() == Some(old.as_str()) {
+            finished_old = true;
+            assert_eq!(paths(&i).len(), 40, "the old commit is whole");
+            break;
+        }
+    }
+    assert!(finished_old, "the pass must end at the commit it began at");
+    // Then the next pass brings the index to the new head.
+    run_to_head(&s, &b, 30);
+    assert_eq!(indexed_commit(&i).as_deref(), Some(new.as_str()));
+    let got = paths(&i);
+    assert!(!got.contains(&"area05/n.md".to_owned()), "deleted file");
+    assert!(got.contains(&"area99/n.md".to_owned()), "new file");
+    assert_eq!(got.len(), 40);
+    let v = i.vectors.borrow();
+    let m = Meta::from_json(&v[&vector_id("area10/n.md", 0)].metadata).expect("meta");
+    assert_eq!(m.commit, new.as_str());
+    let orphan = i.vectors.borrow().len();
+    assert_eq!(orphan, 40, "one vector per note and no leftovers");
+}
+
+#[test]
+fn a_file_deleted_mid_sync_leaves_no_vector() {
+    let files: Vec<(String, String)> = (0..3)
+        .flat_map(|d| {
+            (0..8).map(move |n| {
+                (
+                    format!("dir{d}/n{n}.md"),
+                    format!("# D{d} N{n}\n\nword{d}{n}\n"),
+                )
+            })
+        })
+        .collect();
+    let s = seeded(&refs(&files));
+    let (e, i) = (FakeEmbedder::default(), MemoryIndex::default());
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
+    let old = block_on(s.head()).expect("head");
+    let (first, _) = run(&s, &b, 12);
+    assert!(!first.done);
+    let done_now = paths(&i);
+    let all: Vec<String> = files.iter().map(|(p, _)| p.clone()).collect();
+    let embedded = done_now.first().cloned().expect("one note is embedded");
+    let waiting = all
+        .iter()
+        .find(|p| !done_now.contains(p))
+        .cloned()
+        .expect("one note is waiting");
+    block_on(async {
+        let c = [
+            Change::Delete {
+                path: embedded.clone(),
+            },
+            Change::Delete {
+                path: waiting.clone(),
+            },
+        ];
+        s.commit(&old, &c, "delete two").await.expect("commit");
+    });
+    run_to_head(&s, &b, 12);
+    let got = paths(&i);
+    assert_eq!(got.len(), 22);
+    assert!(!got.contains(&embedded));
+    assert!(!got.contains(&waiting));
+    let state = IndexState::from_text(i.state.borrow().as_deref().expect("state")).expect("read");
+    assert!(!state.files.contains_key(&embedded));
+    assert!(!state.files.contains_key(&waiting));
+}
+
+#[test]
+fn sensitive_folders_are_skipped_across_batches() {
+    let mut files = many_folders(20);
+    let secret = [
+        ("zprivate/.sensitive", ""),
+        ("zprivate/a.md", "# A\n\nkestrel one\n"),
+        ("zprivate/deep/b.md", "# B\n\nkestrel two\n"),
+        ("zprivate/deep/deeper/c.md", "# C\n\nkestrel three\n"),
+    ];
+    for (p, c) in secret {
+        files.push((p.to_owned(), c.to_owned()));
+    }
+    // Folders listed before the marked one, so the marker is read in an
+    // earlier run than the notes below it.
+    files.push(("aaa/.keep".to_owned(), String::new()));
+    let s = seeded(&refs(&files));
+    let (e, i) = (FakeEmbedder::default(), MemoryIndex::default());
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
+    let runs = run_to_head(&s, &b, 10);
+    assert!(runs > 2, "the walk must span several runs: {runs}");
+    assert!(!e.seen.borrow().iter().any(|t| t.contains("kestrel")));
+    let got = paths(&i);
+    assert_eq!(got.len(), 20, "{got:?}");
+    assert!(got.iter().all(|p| !p.starts_with("zprivate/")));
+}
+
+#[test]
+fn an_encrypted_folder_is_skipped_across_batches() {
+    let files = many_folders(20);
+    let mut seed = refs(&files);
+    seed.push(("secret/.sensitive", ""));
+    let s = crate::memory_guard_suite_encrypted::store(&seed, "secret");
+    let ctx = crate::guard_suite::context();
+    block_on(async {
+        for p in ["secret/x.md", "secret/sub/y.md", "secret/sub/sub/z.md"] {
+            let req = crate::writes::WriteRequest {
+                path: p,
+                content: "# X\n\nlapwing encrypted words\n",
+                expect_sha: None,
+                allow_shrink: false,
+            };
+            crate::writes::write(&s, &ctx, req).await.expect("write");
+        }
+    });
+    let (e, i) = (FakeEmbedder::default(), MemoryIndex::default());
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
+    let head = block_on(s.head()).expect("head");
+    let mut runs = 0;
+    loop {
+        let r = block_on(search::sync(&s, &b, 10)).expect("sync run");
+        runs += 1;
+        if r.commit.as_deref() == Some(head.as_str()) {
+            break;
+        }
+        assert!(runs < 40, "never finished");
+    }
+    assert!(runs > 1);
+    assert!(!e.seen.borrow().iter().any(|t| t.contains("lapwing")));
+    let got = paths(&i);
+    assert_eq!(got.len(), 20, "{got:?}");
+    assert!(got.iter().all(|p| !p.starts_with("secret/")));
+}
+
+#[test]
+fn a_reindex_during_the_walk_is_not_overwritten() {
+    let files = many_folders(40);
+    let s = seeded(&refs(&files));
+    let (e, i) = (FakeEmbedder::default(), MemoryIndex::default());
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
+    let (first, _) = run(&s, &b, 30);
+    assert!(!first.done);
+    let at = commit_files(
+        &s,
+        &[
+            ("area39/n.md", "# Area 39\n\nnew words\n"),
+            ("zz/new.md", "# New\n\nfresh\n"),
+        ],
+    );
+    block_on(search::reindex(&s, &b, &at, &["area39/n.md", "zz/new.md"])).expect("reindex");
+    // Finish the pass at its own commit.
+    for _ in 0..30 {
+        let (r, _) = run(&s, &b, 30);
+        if r.done {
+            break;
+        }
+    }
+    let state = IndexState::from_text(i.state.borrow().as_deref().expect("state")).expect("read");
+    assert_eq!(state.files["area39/n.md"].commit, at.as_str());
+    assert!(state.files.contains_key("zz/new.md"));
+    let v = i.vectors.borrow();
+    let m = Meta::from_json(&v[&vector_id("area39/n.md", 0)].metadata).expect("meta");
+    assert_eq!(m.commit, at.as_str());
+}
+
+#[test]
+fn a_note_written_in_an_unlisted_folder_is_not_read_at_the_old_commit() {
+    let files = many_folders(40);
+    let s = seeded(&refs(&files));
+    let (e, i) = (FakeEmbedder::default(), MemoryIndex::default());
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
+    let (first, _) = run(&s, &b, 30);
+    assert!(!first.done);
+    // Folders are taken last first, so area00 is listed in a later run.
+    let at = commit_files(&s, &[("area00/n.md", "# Area 0\n\nnewer words\n")]);
+    block_on(search::reindex(&s, &b, &at, &["area00/n.md"])).expect("reindex");
+    for _ in 0..30 {
+        let (r, _) = run(&s, &b, 30);
+        if r.done {
+            break;
+        }
+    }
+    assert!(
+        !e.seen.borrow().iter().any(|t| t.contains("bird0")),
+        "the old text was embedded"
+    );
+    let state = IndexState::from_text(i.state.borrow().as_deref().expect("state")).expect("read");
+    assert_eq!(state.files["area00/n.md"].commit, at.as_str());
+    let v = i.vectors.borrow();
+    let m = Meta::from_json(&v[&vector_id("area00/n.md", 0)].metadata).expect("meta");
+    assert_eq!(m.commit, at.as_str());
+}
+
+#[test]
+fn a_state_from_before_the_walk_cursor_is_still_read() {
+    let text = json!({
+        "version": 1,
+        "commit": null,
+        "files": {},
+        "pass": {"target": "abc", "all": ["a.md"], "todo": ["a.md"]},
+        "rebuilt_for": null,
+    })
+    .to_string();
+    let st = IndexState::from_text(&text).expect("old form");
+    let again = IndexState::from_text(&st.to_text()).expect("round trip");
+    let pass = again.pass.expect("pass");
+    assert_eq!(pass.todo, vec!["a.md".to_owned()]);
+}
+
+#[test]
+fn a_search_says_how_far_the_sync_has_come() {
+    let files = many_folders(40);
+    let s = seeded(&refs(&files));
+    let (e, i) = (FakeEmbedder::default(), MemoryIndex::default());
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
+    // Mid walk the total is not known yet.
+    let (first, _) = run(&s, &b, 30);
+    assert!(!first.done);
+    let ask = |b: &Backend<'_, FakeEmbedder, MemoryIndex>| {
+        block_on(dispatch_with(
+            &s,
+            &info(),
+            &caller(Scope::Read),
+            "kb_search",
+            &json!({"query": "bird3"}),
+            Some(b),
+        ))
+        .expect("answer")
+    };
+    let v = ask(&b);
+    assert_eq!(v["sync"]["state"], json!("listing"), "{v}");
+    assert!(v["sync"]["folders_listed"].as_u64().unwrap_or(0) > 0, "{v}");
+    // Mid reading the total is known.
+    let mut seen_reading = false;
+    for _ in 0..30 {
+        let (r, _) = run(&s, &b, 30);
+        if r.done {
+            break;
+        }
+        let v = ask(&b);
+        if v["sync"]["state"] == json!("reading") {
+            seen_reading = true;
+            assert!(!v["sync"].to_string().contains("area"), "no path: {v}");
+            let (d, t) = (&v["sync"]["files_done"], &v["sync"]["files_total"]);
+            assert_eq!(t, &json!(40), "{v}");
+            assert!(d.as_u64().unwrap_or(99) < 40, "{v}");
+        }
+    }
+    assert!(seen_reading);
+    let v = ask(&b);
+    assert!(v.get("sync").is_none(), "{v}");
+}
