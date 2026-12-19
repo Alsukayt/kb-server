@@ -112,6 +112,10 @@ fn embed_calls_bound(sections: usize, bytes: usize) -> usize {
     if sections == 0 {
         return 0;
     }
+    if cfg!(feature = "break_search_embed_calls") {
+        // Forget the byte cap: count the calls by section count only.
+        return sections.div_ceil(EMBED_BATCH);
+    }
     sections.div_ceil(EMBED_BATCH) + 2 * bytes / EMBED_BATCH_BYTES
 }
 

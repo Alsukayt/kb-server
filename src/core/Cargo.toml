@@ -258,6 +258,8 @@ break_search_removed = ["guard-removal"]
 break_search_cap = ["guard-removal"]
 # Hotfix: one embed call is capped by bytes as well as by count.
 break_search_embed_bytes = ["guard-removal"]
+# Hotfix: a run reserves the embed calls of the files it reads by bytes too.
+break_search_embed_calls = ["guard-removal"]
 # Review of slice A.
 break_search_head_marker = ["guard-removal"]
 break_search_head_read = ["guard-removal"]

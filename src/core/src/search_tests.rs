@@ -1224,16 +1224,96 @@ fn search_caps_the_bytes_of_one_embed_call() {
 
 #[test]
 fn embed_chunks_cut_by_count_and_bytes_in_order() {
-    let big = "x".repeat(8 * 1024);
-    let texts: Vec<String> = (0..9).map(|_| big.clone()).collect();
+    let texts: Vec<String> = (0..9)
+        .map(|n| format!("{n}{}", "x".repeat(8 * 1024 - 1)))
+        .collect();
     let chunks = search::embed_chunks(&texts);
     let sizes: Vec<usize> = chunks.iter().map(|c| c.len()).collect();
     assert_eq!(sizes, vec![4, 4, 1]);
+    let flat: Vec<&String> = chunks.iter().flat_map(|c| c.iter()).collect();
+    assert_eq!(
+        flat,
+        texts.iter().collect::<Vec<_>>(),
+        "order or content changed"
+    );
     let small: Vec<String> = (0..70).map(|n| n.to_string()).collect();
-    let sizes: Vec<usize> = search::embed_chunks(&small)
-        .iter()
-        .map(|c| c.len())
-        .collect();
+    let chunks = search::embed_chunks(&small);
+    let sizes: Vec<usize> = chunks.iter().map(|c| c.len()).collect();
     assert_eq!(sizes, vec![32, 32, 6]);
+    let flat: Vec<&String> = chunks.iter().flat_map(|c| c.iter()).collect();
+    assert_eq!(
+        flat,
+        small.iter().collect::<Vec<_>>(),
+        "order or content changed"
+    );
     assert!(search::embed_chunks(&[]).is_empty());
+}
+
+/// A note of `n` sections of about `bytes` bytes each.
+fn sectioned(n: usize, bytes: usize) -> String {
+    let mut note = String::new();
+    for k in 0..n {
+        note.push_str(&format!("## Part {k}\n\n{}\n\n", "w".repeat(bytes)));
+    }
+    note
+}
+
+/// Runs sync until the index holds the head. Every run must keep its
+/// storage requests, its embed calls and the five index calls of an apply
+/// within `max`. Returns how many runs it took.
+fn run_counting_embeds(s: &MemoryStore, i: &MemoryIndex, max: usize) -> usize {
+    let head = block_on(s.head()).expect("head");
+    for n in 1..=60 {
+        let e = CallSizes::default();
+        let b = Backend {
+            embedder: &e,
+            index: i,
+        };
+        let c = Counting::new(s);
+        let r = block_on(search::sync(&c, &b, max)).expect("sync run");
+        let total = c.calls.get() + e.calls.borrow().len() + 5;
+        assert!(
+            total <= max,
+            "run {n}: {} storage + {} embed + 5 index calls, budget {max}",
+            c.calls.get(),
+            e.calls.borrow().len()
+        );
+        if r.commit.as_deref() == Some(head.as_str()) {
+            return n;
+        }
+    }
+    panic!("the index never reached the head");
+}
+
+#[test]
+fn a_big_note_after_a_small_one_never_passes_the_run_budget() {
+    // The big note is 100 sections of 8 KB: about 25 embed calls, more than
+    // a run of 30 can hold beside the rest. It must not push the run past
+    // its budget, and the sync must still reach the head.
+    let big = sectioned(100, 8000);
+    let s = seeded(&[("notes/a.md", "# A\n\nsmall\n"), ("notes/b.md", &big)]);
+    let i = MemoryIndex::default();
+    run_counting_embeds(&s, &i, 30);
+    assert!(
+        paths(&i).iter().any(|p| p == "notes/a.md"),
+        "{:?}",
+        paths(&i)
+    );
+}
+
+#[test]
+fn the_embed_calls_of_the_files_read_are_reserved() {
+    // Four notes of 12 sections of 7 KB: three embed calls each. A run of
+    // 15 holds one of them with its reads and its index calls, never four.
+    let note = sectioned(12, 7000);
+    let s = seeded(&[
+        ("notes/a.md", &note),
+        ("notes/b.md", &note),
+        ("notes/c.md", &note),
+        ("notes/d.md", &note),
+    ]);
+    let i = MemoryIndex::default();
+    let runs = run_counting_embeds(&s, &i, 15);
+    assert!(runs > 1, "four notes cannot fit one run of 15");
+    assert_eq!(paths(&i).len(), 4);
 }
