@@ -1180,3 +1180,41 @@ fn a_search_says_how_far_the_sync_has_come() {
     let v = ask(&b);
     assert!(v.get("sync").is_none(), "{v}");
 }
+
+/// Records the bytes and the count of every call.
+#[derive(Default)]
+struct CallSizes {
+    calls: std::cell::RefCell<Vec<(usize, usize)>>,
+}
+
+impl search::Embedder for CallSizes {
+    async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, SearchError> {
+        let bytes = texts.iter().map(String::len).sum();
+        self.calls.borrow_mut().push((texts.len(), bytes));
+        Ok(texts.iter().map(|t| search::fake::embed_one(t)).collect())
+    }
+}
+
+#[test]
+fn search_caps_the_bytes_of_one_embed_call() {
+    // Twelve sections of about 7 KB: far under the count cap of one call,
+    // far over 32 KB together.
+    let mut note = String::new();
+    for n in 0..12 {
+        note.push_str(&format!("## Part {n}\n\n{}\n\n", "word ".repeat(1400)));
+    }
+    let s = seeded(&[("notes/long.md", &note)]);
+    let (e, i) = (CallSizes::default(), MemoryIndex::default());
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
+    block_on(search::sync(&s, &b, 100)).expect("sync");
+    let calls = e.calls.borrow().clone();
+    let total: usize = calls.iter().map(|c| c.0).sum();
+    assert_eq!(total, 12, "{calls:?}");
+    assert!(calls.len() >= 3, "{calls:?}");
+    for (n, bytes) in &calls {
+        assert!(*bytes <= 32 * 1024, "one call of {n} texts held {bytes} bytes");
+    }
+}

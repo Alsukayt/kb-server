@@ -14,6 +14,7 @@ use kb_platform_cloudflare::search::{
     matches_from, query_options, upsert_body,
 };
 use serde_json::Value;
+use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use worker::send::SendWrapper;
@@ -82,6 +83,65 @@ impl Embedder for WorkersEmbedder {
             .map_err(|e| classify(&e.to_string()))?;
         embeddings_from(&answer, texts.len())
     }
+}
+
+/// Local only: runs [`WorkersEmbedder`] against a stand in for the Workers
+/// AI binding, a plain JavaScript object whose `run` writes down what it
+/// received, and answers with that record. The real `Ai::run` converts the
+/// input on the way, so this is the one place where the shape of the input
+/// that Workers AI sees can be tested without a Cloudflare login.
+pub async fn local_embed_check(req: Request) -> worker::Result<worker::Response> {
+    let local = matches!(
+        req.url()?.host_str(),
+        Some("127.0.0.1" | "localhost" | "[::1]")
+    );
+    if !local {
+        return worker::Response::error("Not found", 404);
+    }
+    // Workers refuse code from strings, so the stand in is built from
+    // closures.
+    let seen = std::rc::Rc::new(std::cell::RefCell::new("null".to_owned()));
+    let record = std::rc::Rc::clone(&seen);
+    let run = Closure::<dyn Fn(JsValue, JsValue) -> js_sys::Promise>::new(
+        move |model: JsValue, input: JsValue| {
+            let text = js_sys::Reflect::get(&input, &JsValue::from_str("text"))
+                .unwrap_or(JsValue::UNDEFINED);
+            let array = js_sys::Array::is_array(&text);
+            let count = if array {
+                js_sys::Array::from(&text).length()
+            } else {
+                0
+            };
+            let proto = js_sys::Object::get_prototype_of(&input);
+            let plain = input.is_object()
+                && proto == js_sys::Object::get_prototype_of(&js_sys::Object::new());
+            let own = input.is_object()
+                && js_sys::Object::from(input.clone())
+                    .has_own_property(&JsValue::from_str("text"));
+            *record.borrow_mut() = format!(
+                "{{\"model\":{:?},\"map\":{},\"plain\":{plain},\"own\":{own},\"array\":{array},\"count\":{count}}}",
+                model.as_string().unwrap_or_default(),
+                input.is_instance_of::<js_sys::Map>(),
+            );
+            let rows = vec!["[0.5,0.25]"; count as usize].join(",");
+            let answer = js_sys::JSON::parse(&format!("{{\"data\":[{rows}]}}"))
+                .unwrap_or(JsValue::NULL);
+            js_sys::Promise::resolve(&answer)
+        },
+    );
+    let fake = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(&fake, &JsValue::from_str("run"), run.as_ref());
+    let embedder = WorkersEmbedder(fake.clone().unchecked_into::<Ai>());
+    let texts = vec!["alpha".to_owned(), "beta".to_owned()];
+    let outcome = match embedder.embed(&texts).await {
+        Ok(v) => format!("ok:{}", v.len()),
+        Err(e) => format!("error:{e}"),
+    };
+    drop(run);
+    let seen = seen.borrow().clone();
+    let mut r = worker::Response::ok(format!("{{\"outcome\":{outcome:?},\"seen\":{seen}}}"))?;
+    r.headers_mut().set("Content-Type", "application/json")?;
+    Ok(r)
 }
 
 /// Vectorize, and the state object.

@@ -187,6 +187,7 @@ async fn handle(req: Request, env: &Env, s: &Settings) -> Result<Response> {
         Route::AdminConnections => login::admin(req, env, s, false).await,
         Route::AdminRevoke => login::admin(req, env, s, true).await,
         Route::LocalLoginStore => store::local_proxy(req, env).await,
+        Route::LocalEmbedCheck => search::local_embed_check(req).await,
         Route::MethodNotAllowed => Response::error("Method not allowed", 405),
         Route::NotFound if cfg!(feature = "break_unknown_path") => Response::ok("ok"),
         Route::NotFound => Response::error("Not found", 404),

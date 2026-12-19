@@ -1136,6 +1136,19 @@ item(19, "kb_related without the search bindings: by words, said so, within the 
   });
 });
 
+item(20, "Search input: Workers AI receives a plain object with a text array, not a Map", async (sub) => {
+  await sub("20.embed_input_is_a_plain_object", async () => {
+    const r = await fetch(`${BASE}/__local/embed-check`, { method: "POST" });
+    const body = await r.text();
+    check(r.status === 200, `status ${r.status}: ${body.slice(0, 300)}`);
+    const j = JSON.parse(body);
+    check(j.seen && j.seen.map === false, `the input reached Workers AI as a Map: ${JSON.stringify(j)}`);
+    check(j.seen.plain === true && j.seen.own === true && j.seen.array === true && j.seen.count === 2, JSON.stringify(j));
+    check(j.outcome === "ok:2", JSON.stringify(j));
+    return "the embedder hands Workers AI a plain Object with an own text array of two texts";
+  });
+});
+
 // ---------------------------------------------------------------- run
 
 const stop = await startSims(SEED);

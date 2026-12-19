@@ -28,6 +28,9 @@ pub enum Route {
     AdminRevoke,
     /// Local only: the login store for the native conformance run.
     LocalLoginStore,
+    /// Local only: runs the embedder against a stand in Workers AI binding
+    /// and reports what the binding received.
+    LocalEmbedCheck,
     /// A known path with another method.
     MethodNotAllowed,
     /// Anything else.
@@ -63,6 +66,7 @@ pub fn route(method: &str, path: &str, open: Open) -> Route {
         "/admin/connections" if open.revoke_command => ("POST", AdminConnections),
         "/admin/revoke" if open.revoke_command => ("POST", AdminRevoke),
         "/__local/login-store" if open.local_login_store => ("POST", LocalLoginStore),
+        "/__local/embed-check" if open.local_login_store => ("POST", LocalEmbedCheck),
         _ if cfg!(feature = "break_routes_404") => return Mcp,
         _ => return NotFound,
     };
@@ -111,6 +115,7 @@ mod tests {
         assert_eq!(route("POST", "/admin/revoke", shut), Route::NotFound);
         assert_eq!(route("POST", "/admin/connections", shut), Route::NotFound);
         assert_eq!(route("POST", "/__local/login-store", shut), Route::NotFound);
+        assert_eq!(route("POST", "/__local/embed-check", shut), Route::NotFound);
         let open = Open {
             registration: true,
             revoke_command: true,
