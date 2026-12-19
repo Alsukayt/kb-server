@@ -8,6 +8,15 @@ a notes repository. A release that does so ships a migration and says so here.
 
 No migration, no new secret and no new setting.
 
+### Added
+
+- `scripts/setup-codex.ps1` and `scripts/setup-codex.sh` set up Codex on another
+  machine: they add the server entry to the Codex config, copy the template
+  skill (and one extra skill folder if named), write a marked block in
+  `AGENTS.md` and run `codex mcp login`. They back up the files they change,
+  and a rerun changes nothing. `--dry-run` shows the changes. They handle no
+  token. The setup guides describe them.
+
 ### Changed
 
 - A write accepts a skill file at `skills/<name>/SKILL.md`, with `<name>`

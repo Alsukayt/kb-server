@@ -51,6 +51,7 @@ try {
         return $h
     }
     function Run-Setup([string[]]$extra) {
+        $ErrorActionPreference = 'Continue'
         $o = & powershell -NoProfile -ExecutionPolicy Bypass -File $script @extra 2>&1 | Out-String
         $script:code = $LASTEXITCODE
         $script:out = $o

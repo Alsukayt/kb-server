@@ -34,5 +34,6 @@ if ($skipGuards) {
 }
 Invoke-Step 'docs style' { & "$PSScriptRoot/docs-style.ps1" }
 Invoke-Step 'self test' { & "$PSScriptRoot/selftest.ps1" }
+Invoke-Step 'setup codex test' { & "$PSScriptRoot/test-setup-codex.ps1" }
 if ($global:KbStepFail -eq 0) { Write-Output "PASS total ($($global:KbStepTotal) steps)" }
 else { Write-Output "FAIL total ($($global:KbStepFail) of $($global:KbStepTotal) steps failed, see logs/check.log)"; exit 1 }

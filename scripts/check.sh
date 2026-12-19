@@ -41,4 +41,5 @@ else
 fi
 step "docs style" bash scripts/docs-style.sh
 step "self test" bash scripts/selftest.sh
+step "setup codex test" bash scripts/test-setup-codex.sh
 if [ "$fail" -eq 0 ]; then echo "PASS total ($total steps)"; else echo "FAIL total ($fail of $total steps failed, see $log)"; exit 1; fi
