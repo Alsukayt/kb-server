@@ -894,7 +894,9 @@ fn walked(walk: Walk) -> (Vec<String>, Vec<String>) {
     notes.retain(|p| !under_marker(&walk.markers, p));
     notes.sort();
     notes.dedup();
-    notes.retain(|p| !walk.kept.contains(p));
+    if !cfg!(feature = "break_search_walk_kept") {
+        notes.retain(|p| !walk.kept.contains(p));
+    }
     let mut all = notes.clone();
     all.extend(walk.kept);
     all.sort();

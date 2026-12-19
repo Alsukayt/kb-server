@@ -1088,6 +1088,37 @@ fn a_reindex_during_the_walk_is_not_overwritten() {
 }
 
 #[test]
+fn a_note_written_in_an_unlisted_folder_is_not_read_at_the_old_commit() {
+    let files = many_folders(40);
+    let s = seeded(&refs(&files));
+    let (e, i) = (FakeEmbedder::default(), MemoryIndex::default());
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
+    let (first, _) = run(&s, &b, 30);
+    assert!(!first.done);
+    // Folders are taken last first, so area00 is listed in a later run.
+    let at = commit_files(&s, &[("area00/n.md", "# Area 0\n\nnewer words\n")]);
+    block_on(search::reindex(&s, &b, &at, &["area00/n.md"])).expect("reindex");
+    for _ in 0..30 {
+        let (r, _) = run(&s, &b, 30);
+        if r.done {
+            break;
+        }
+    }
+    assert!(
+        !e.seen.borrow().iter().any(|t| t.contains("bird0")),
+        "the old text was embedded"
+    );
+    let state = IndexState::from_text(i.state.borrow().as_deref().expect("state")).expect("read");
+    assert_eq!(state.files["area00/n.md"].commit, at.as_str());
+    let v = i.vectors.borrow();
+    let m = Meta::from_json(&v[&vector_id("area00/n.md", 0)].metadata).expect("meta");
+    assert_eq!(m.commit, at.as_str());
+}
+
+#[test]
 fn a_state_from_before_the_walk_cursor_is_still_read() {
     let text = json!({
         "version": 1,
