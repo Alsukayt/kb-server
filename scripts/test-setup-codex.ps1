@@ -38,6 +38,8 @@ $realPath = $env:Path
 $realProfile = $env:USERPROFILE
 $realHome = $env:HOME
 $realCodexHome = $env:CODEX_HOME
+$realLocalAppData = $env:LOCALAPPDATA
+$realAppData = $env:APPDATA
 try {
     $env:Path = "$bin;$realPath"
     $env:CODEX_HOME = ''
@@ -48,6 +50,10 @@ try {
         New-Item -ItemType Directory -Path $h | Out-Null
         $env:USERPROFILE = $h
         $env:HOME = $h
+        # Keep every cache a child PowerShell writes (such as ModuleAnalysisCache) inside the temporary work folder, outside the home.
+        $env:LOCALAPPDATA = Join-Path $work 'appdata/Local'
+        $env:APPDATA = Join-Path $work 'appdata/Roaming'
+        New-Item -ItemType Directory -Force -Path $env:LOCALAPPDATA, $env:APPDATA | Out-Null
         return $h
     }
     function Run-Setup([string[]]$extra) {
@@ -363,6 +369,8 @@ finally {
     $env:USERPROFILE = $realProfile
     $env:HOME = $realHome
     $env:CODEX_HOME = $realCodexHome
+    $env:LOCALAPPDATA = $realLocalAppData
+    $env:APPDATA = $realAppData
     Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 }
 Write-Output "$($script:pass) passed, $($script:failn) failed"

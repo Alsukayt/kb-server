@@ -946,6 +946,16 @@ anything. Before it changes `config.toml` or `AGENTS.md` it copies the file
 to the same name with `.bak-` and the date, and says where. The command asks
 for no token and writes none.
 
+The command edits a file only when it understands its shape. If an entry for
+the name exists in a form it does not edit (for example `[mcp_servers]` with
+`<name> = { ... }`, dotted keys, a single quoted or spaced header, or a
+sub table), or the entry holds a multi line value, it stops with exit code 2
+and changes nothing, even with `-Replace`. Edit `config.toml` by hand then. If
+`AGENTS.md` holds a begin marker without its end marker, or the markers do not
+pair, it stops with exit code 1 and changes nothing. A file that mixes line
+endings is refused the same way. The name must start with a letter or a
+digit, and `http://` is accepted only for `localhost` and `127.0.0.1`.
+
 ## 11. Revoke a grant
 
 The allowed list is checked when a grant is issued, not on every request, so

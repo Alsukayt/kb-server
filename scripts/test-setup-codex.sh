@@ -274,7 +274,7 @@ check "config backup is byte identical" "$(same "$h/.codex/config.toml.bak-fixed
 check "AGENTS backup is byte identical" "$(same "$h/.codex/AGENTS.md.bak-fixed" "$work/bak.ag")"
 run --name kb --url 'https://second.example/mcp' --no-login --replace
 stampenv=''
-check "second backup in the same second keeps the first" "$(same "$h/.codex/config.toml.bak-fixed" "$work/bak.cfg" && [ "$(ls "$h/.codex" | grep -c '^config.toml.bak-')" = 2 ] && echo yes)"
+check "second backup in the same second keeps the first" "$(cmp -s "$h/.codex/config.toml.bak-fixed" "$work/bak.cfg" && [ "$(ls "$h/.codex" | grep -c '^config.toml.bak-')" = 2 ] && echo yes)"
 
 echo "$pass passed, $failn failed"
 [ "$failn" -eq 0 ]

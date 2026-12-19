@@ -16,6 +16,10 @@ No migration, no new secret and no new setting.
   `AGENTS.md` and run `codex mcp login`. They back up the files they change,
   and a rerun changes nothing. `--dry-run` shows the changes. They handle no
   token. The setup guides describe them.
+  They stop and change nothing when a file is in a shape they do not fully
+  understand: a begin marker without its end marker, a multi line value in
+  the entry to replace, an entry written in another TOML form, or mixed line
+  endings. They keep the file's line endings and replace the block in place.
 
 ### Changed
 
