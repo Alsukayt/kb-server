@@ -1873,7 +1873,7 @@ pub async fn write_accepts_skill_file<S: Storage>(store: S) {
         write_req("notes/SKILL.md", "# Skill\n", None),
     )
     .await;
-    refused_as(got, "InvalidPath(Uppercase)");
+    refused_as(got, "InvalidPath(SkillName)");
     assert_eq!(head(&s).await, before);
 }
 

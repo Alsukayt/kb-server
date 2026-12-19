@@ -15,6 +15,10 @@ No migration, no new secret and no new setting.
   `README.md`, so a skill could not be written through the server.
   `SKILL.md` stays refused anywhere else, and `Skill.md`, `SKILL.MD` and
   capitals in folder names stay refused.
+- The path rule refuses a last segment equal to `skill.md` in any case,
+  such as `skill.md` or `Skill.md`, except exactly `SKILL.md` at
+  `skills/<name>/`. `skill.md` and `SKILL.md` are one file on Windows and
+  macOS, as `readme.md` and `README.md` are.
 - docs/SETUP.md and docs/SETUP.ar.md have a section on connecting ChatGPT,
   and say that Codex signs in on each machine with `codex mcp login`.
 

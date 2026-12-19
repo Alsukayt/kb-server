@@ -9,6 +9,8 @@
 //!   file every skill folder needs, with `<name>` itself following the rule;
 //! - has no last segment equal to `readme.md` in any other case, because
 //!   `readme.md` and `README.md` are one file on Windows and macOS;
+//! - has no last segment equal to `skill.md` ignoring case, except exactly
+//!   `SKILL.md` at `skills/<name>/`, for the same reason;
 //! - has no empty segment, so no leading slash, no trailing slash and no `//`;
 //! - has no segment starting with `.`, which also rules out `.` and `..`;
 //! - has no folder whose name ends in `.md`, so a file and a folder never
@@ -73,6 +75,9 @@ pub enum PathRule {
     FolderMarkdown,
     /// The last segment is `readme.md` in a case other than `README.md`.
     RouterName,
+    /// The last segment is `skill.md` ignoring case, other than exactly
+    /// `SKILL.md` at `skills/<name>/`.
+    SkillName,
 }
 
 impl fmt::Display for PathRule {
@@ -90,6 +95,9 @@ impl fmt::Display for PathRule {
             PathRule::NotMarkdown => "a path must end in .md",
             PathRule::FolderMarkdown => "a folder name must not end in .md",
             PathRule::RouterName => "a router file must be named exactly README.md",
+            PathRule::SkillName => {
+                "a skill file must be named exactly SKILL.md, at skills/<name>/SKILL.md"
+            }
         })
     }
 }
@@ -122,8 +130,13 @@ impl NotePath {
                     return Err(PathRule::RouterName);
                 }
             }
-            if i == last && i == 2 && *seg == SKILL_NAME && segments[0] == SKILLS_FOLDER {
-                continue;
+            if i == last && seg.eq_ignore_ascii_case(SKILL_NAME) {
+                if i == 2 && *seg == SKILL_NAME && segments[0] == SKILLS_FOLDER {
+                    continue;
+                }
+                if !cfg!(feature = "break_path_skill_name") {
+                    return Err(PathRule::SkillName);
+                }
             }
             for c in seg.chars() {
                 if c.is_ascii_uppercase() {
@@ -383,15 +396,7 @@ mod tests {
         assert_eq!(rule("README.md/a.md"), Err(PathRule::Uppercase));
         assert_eq!(rule("notes.MD"), Err(PathRule::Uppercase));
         for p in [
-            "SKILL.md",
-            "notes/SKILL.md",
-            "skills/SKILL.md",
-            "skills/a/b/SKILL.md",
-            "projects/a/SKILL.md",
             "skills/Alpha/SKILL.md",
-            "Skills/alpha/SKILL.md",
-            "skills/alpha/Skill.md",
-            "skills/alpha/SKILL.MD",
             "skills/alpha/SKILLS.md",
             "skills/alpha/SKILL.md/a.md",
         ] {

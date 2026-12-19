@@ -16,6 +16,8 @@ kb-core break_path_markdown path_refuses_non_markdown
 kb-core break_path_folder_markdown path_refuses_folder_ending_in_md
 kb-core break_path_folder_markdown write_refuses_file_under_a_file
 kb-core break_path_router_name path_refuses_readme_in_other_case
+kb-core break_path_skill_name path_refuses_skill_name_in_other_case
+kb-core break_path_skill_name write_refuses_skill_name_in_other_case
 
 # Every write checks every path it touches.
 kb-core break_append_path append_checks_path
