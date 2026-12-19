@@ -31,8 +31,8 @@ line: it is the last thing read before a reply.
   that note holds similar words.
 - If no note fits, create one and add its router line in the same session.
 - Keep one place for a fact. Other notes point to it.
-- A fact in the wrong note is moved, not copied. Example: a shoe size in a
-  trip packing note moves to the clothes note.
+- A fact in the wrong note is moved, not copied. Example: a team's meeting day
+  in a project's open-threads.md moves to its overview.md.
 
 ## Writing style
 

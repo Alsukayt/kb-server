@@ -104,8 +104,8 @@ Read the file at the head first, and keep its sha for the write.
   kb_write and add its router line in the same session. Keep one place for
   a fact, and let other notes point to it. A misplaced fact is moved, not
   copied: write it where it belongs, then remove it from the wrong note.
-  Example: a person's everyday shoe size sits in a trip packing note. Move
-  it to the clothes note, and leave the packing note to point there.
+  Example: a team's meeting day sits in a project's open-threads.md. Move
+  it to that project's overview.md, and leave open-threads.md to point there.
 - Always give a reason of one line. It is kept in the commit message.
 - A correction replaces the false text. Do not append a correction under
   the error.
