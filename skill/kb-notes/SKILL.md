@@ -99,6 +99,13 @@ Read the file at the head first, and keep its sha for the write.
 - A new file: kb_write. Give it a topic name for each heading, never a
   session name or a date. Add its router line the same day: trigger phrases
   and a path, nothing else, no date, under 300 characters.
+- Where a fact goes: into the note of its subject, never into a note only
+  because that note holds similar words. If no note fits, create one with
+  kb_write and add its router line in the same session. Keep one place for
+  a fact, and let other notes point to it. A misplaced fact is moved, not
+  copied: write it where it belongs, then remove it from the wrong note.
+  Example: a person's everyday shoe size sits in a trip packing note. Move
+  it to the clothes note, and leave the packing note to point there.
 - Always give a reason of one line. It is kept in the commit message.
 - A correction replaces the false text. Do not append a correction under
   the error.
@@ -172,6 +179,14 @@ When the user asks to tidy the notes, or once a month when they agree:
    say so.
 5. Fix nothing by yourself. The owner decides which one is true. Then make
    the fix with the normal write tools.
+
+Use the same calls to look for a misplaced fact. kb_related returns the
+nearest sections of other notes. When all of the nearest sections of one
+section sit in one other note, flag that section to the owner as a likely
+misplaced fact: name both notes and say that the fact may belong there. It
+is a hint, not proof. The owner decides. Nothing moves by itself. A fact
+that the owner agrees is misplaced is moved, not copied, as the Write
+section says.
 
 When method is words, the pairs come from shared words only, so a
 disagreement in other words can be missed. When behind_head is true, a

@@ -25,6 +25,15 @@ line: it is the last thing read before a reply.
 - Answer in short points. No long paragraphs.
 - Reply in the language of the question.
 
+## Where a fact goes
+
+- Save a fact in the note of its subject, never in a note only because
+  that note holds similar words.
+- If no note fits, create one and add its router line in the same session.
+- Keep one place for a fact. Other notes point to it.
+- A fact in the wrong note is moved, not copied. Example: a shoe size in a
+  trip packing note moves to the clothes note.
+
 ## Writing style
 
 - Plain words and short sentences.

@@ -96,6 +96,13 @@ words. Once a month, after the writes above:
 5. It fixes nothing by itself. The owner decides, then the fix goes through
    the normal write tools.
 
+The same calls can show a misplaced fact. kb_related returns the nearest
+sections of other notes, never of the note you asked about. When all the
+nearest sections of one section sit in one other note, the assistant flags
+the section as a likely misplaced fact and names both notes. It is a hint
+only. The owner decides, and nothing moves by itself. A fact that the owner
+agrees is misplaced is moved to the note of its subject, not copied.
+
 Without the search index the pairs come from shared words, and the answer
 says so. Notes in folders marked sensitive are never compared.
 

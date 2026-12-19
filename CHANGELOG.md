@@ -4,6 +4,23 @@ All notable changes are listed here, newest first. The versions follow
 semantic versioning. Before 1.0.0 a minor version may change the structure of
 a notes repository. A release that does so ships a migration and says so here.
 
+## Unreleased
+
+Documentation and skill text only. No migration, no new secret and no new
+setting.
+
+### Changed
+
+- The skill in `skill/kb-notes` and the example `preferences.md` say where a
+  fact is saved: in the note of its subject, in one place, moved and not
+  copied when it was misplaced.
+- The monthly tidy in docs/TIDYING.md and in the skill tells the assistant to
+  flag a section whose nearest sections by `kb_related` all sit in one other
+  note, as a likely misplaced fact. The owner decides.
+- docs/SETUP.md and docs/SETUP.ar.md say that the server sends the section
+  `## Absolute rules` of `preferences.md` with every answer, and what is sent
+  without it.
+
 ## 0.3.1 (16 December 2026)
 
 No migration, no new secret and no new setting. The release build of 0.3.0

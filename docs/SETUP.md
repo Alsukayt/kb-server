@@ -858,6 +858,12 @@ short block of absolute rules: the section `## Absolute rules` of your
 on the last line of that section. If you have no such section, the first 300
 bytes of the first section stand in, so add the section.
 
+So the server reads the section `## Absolute rules` in your `preferences.md`
+and sends those lines with every answer, except the answers of `kb_router`
+(which sends the whole rules) and `kb_status` (which sends none). Without
+that section it sends only the first lines of the first level 2 section, up
+to 300 bytes. Keep the rules you must have followed in that section.
+
 `kb_propose` saves a fact for you to accept. It writes to
 `users/<your-folder>/proposals/YYYY-MM.md` and never to a note. It is not a
 read of your notes: the file is made by the first proposal. You accept or
