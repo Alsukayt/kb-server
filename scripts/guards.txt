@@ -251,6 +251,7 @@ kb-checks break_strip_bom bom_frontmatter_stale_updated_warns
 
 # slice 5: the Cloudflare platform adapter and the login.
 kb-platform-cloudflare break_settings_required settings_refuse_missing_login_settings
+kb-platform-cloudflare break_log_error_text error_class_drops_note_text
 kb-platform-cloudflare break_settings_base_url base_url_must_be_https_or_loopback
 kb-platform-cloudflare break_settings_local_switch local_switches_refused_off_loopback
 kb-platform-cloudflare break_settings_registration_default dynamic_registration_off_by_default

@@ -42,6 +42,39 @@ pub fn line(method: &str, target: &str, status: u16, millis: u64, subrequests: u
     )
 }
 
+/// Where a scheduled search sync failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    /// Reading notes or blobs from storage.
+    Read,
+    /// A Workers AI embedding call.
+    Embed,
+    /// A Vectorize upsert.
+    Upsert,
+    /// A Vectorize deleteByIds.
+    Delete,
+    /// Loading the index state.
+    StateLoad,
+    /// Saving the index state.
+    StateSave,
+}
+
+/// The class of an error: the error name, cut to ASCII letters and digits,
+/// and a code made only of the first run of three to six digits in the
+/// message, `0` when there is none. No other character of the message is
+/// ever kept: it may echo note text.
+pub fn error_class(name: &str, message: &str) -> String {
+    let _ = (name, message);
+    String::new()
+}
+
+/// The `fail=` field of a failed sync: stage, item count, byte count and
+/// error class, comma separated, no spaces.
+pub fn fail_field(stage: Stage, items: usize, bytes: usize, class: &str) -> String {
+    let _ = (stage, items, bytes, class);
+    String::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -67,5 +100,49 @@ mod tests {
         assert_eq!(path_only(&long).chars().count(), MAX_PATH_CHARS);
         assert_eq!(path_only("/a\nb"), "/a?b");
         assert_eq!(path_only("https://kb.example.test"), "/");
+    }
+
+    #[test]
+    fn error_class_keeps_name_and_digits_only() {
+        assert_eq!(
+            error_class("InferenceUpstreamError", "AiError: 5006: input too long"),
+            "InferenceUpstreamError-5006"
+        );
+        assert_eq!(error_class("Error", "no digits here"), "Error-0");
+        assert_eq!(error_class("", "VECTOR_UPSERT_ERROR (code = 40007)"), "Unknown-40007");
+        assert_eq!(error_class("Type Error!<x>", "12"), "TypeErrorx-0");
+    }
+
+    #[test]
+    fn error_class_drops_note_text() {
+        let note = "meeting with Dana about the secret budget 2027 plan";
+        let c = error_class("Error", &format!("bad input: {note} code 4006"));
+        assert_eq!(c, "Error-2027");
+        for w in ["meeting", "Dana", "secret", "budget", "plan", "bad", "input"] {
+            assert!(!c.contains(w), "{c}");
+        }
+        let long = "x".repeat(100);
+        assert!(error_class(&long, "").len() <= 32);
+    }
+
+    #[test]
+    fn fail_field_format() {
+        let c = error_class("Error", "5006");
+        assert_eq!(
+            fail_field(Stage::Embed, 32, 30120, &c),
+            "fail=embed,items=32,bytes=30120,class=Error-5006"
+        );
+        assert_eq!(
+            fail_field(Stage::StateSave, 1, 900, "Unknown-0"),
+            "fail=state_save,items=1,bytes=900,class=Unknown-0"
+        );
+        let names: Vec<String> = [Stage::Read, Stage::Upsert, Stage::Delete, Stage::StateLoad]
+            .iter()
+            .map(|s| fail_field(*s, 0, 0, "Unknown-0"))
+            .collect();
+        assert!(names[0].starts_with("fail=read,"));
+        assert!(names[1].starts_with("fail=upsert,"));
+        assert!(names[2].starts_with("fail=delete,"));
+        assert!(names[3].starts_with("fail=state_load,"));
     }
 }
