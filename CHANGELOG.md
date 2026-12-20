@@ -4,6 +4,18 @@ All notable changes are listed here, newest first. The versions follow
 semantic versioning. Before 1.0.0 a minor version may change the structure of
 a notes repository. A release that does so ships a migration and says so here.
 
+## Unreleased
+
+### Changed
+
+- A failed scheduled search sync now adds one field to its log line, for
+  example `CRON /search-sync 500 45904ms subrequests=165
+  fail=embed,items=32,bytes=30120,class=InferenceUpstreamError-5006`. It names
+  the stage (read, embed, upsert, delete, state_load, state_save), the item
+  and byte counts of the failed call, and the error class: the error name and
+  the first run of three to six digits of its message. No other text of the
+  message is kept, so note text never reaches the log.
+
 ## 0.4.0 (19 December 2026)
 
 No migration, no new secret and no new setting.

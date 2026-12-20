@@ -64,15 +64,34 @@ pub enum Stage {
 /// message, `0` when there is none. No other character of the message is
 /// ever kept: it may echo note text.
 pub fn error_class(name: &str, message: &str) -> String {
-    let _ = (name, message);
-    String::new()
+    let name: String = name
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .take(24)
+        .collect();
+    let name = if name.is_empty() { "Unknown".to_owned() } else { name };
+    if cfg!(feature = "break_log_error_text") {
+        return format!("{name}-{message}");
+    }
+    let code = message
+        .split(|c: char| !c.is_ascii_digit())
+        .find(|run| (3..=6).contains(&run.len()))
+        .unwrap_or("0");
+    format!("{name}-{code}")
 }
 
 /// The `fail=` field of a failed sync: stage, item count, byte count and
 /// error class, comma separated, no spaces.
 pub fn fail_field(stage: Stage, items: usize, bytes: usize, class: &str) -> String {
-    let _ = (stage, items, bytes, class);
-    String::new()
+    let stage = match stage {
+        Stage::Read => "read",
+        Stage::Embed => "embed",
+        Stage::Upsert => "upsert",
+        Stage::Delete => "delete",
+        Stage::StateLoad => "state_load",
+        Stage::StateSave => "state_save",
+    };
+    format!("fail={stage},items={items},bytes={bytes},class={class}")
 }
 
 #[cfg(test)]

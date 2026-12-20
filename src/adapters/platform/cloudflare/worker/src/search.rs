@@ -13,6 +13,7 @@ use kb_platform_cloudflare::search::{
     AI_BINDING, STATE_OBJECT, VECTORIZE_BINDING, classify, embed_input, embeddings_from,
     matches_from, query_options, upsert_body,
 };
+use kb_platform_cloudflare::logline::{Stage, error_class};
 use serde_json::Value;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
@@ -60,6 +61,19 @@ impl Search {
     }
 }
 
+fn js_name(e: &JsValue) -> String {
+    js_sys::Reflect::get(e, &JsValue::from_str("name"))
+        .ok()
+        .and_then(|m| m.as_string())
+        .unwrap_or_default()
+}
+
+/// Records a failed call for the sync log line: stage, counts and the
+/// error class (name and digits). The message itself is dropped.
+fn fail(stage: Stage, items: usize, bytes: usize, name: &str, message: &str) {
+    crate::record_sync_fail(stage, items, bytes, &error_class(name, message));
+}
+
 fn js_message(e: &JsValue) -> String {
     e.as_string()
         .or_else(|| {
@@ -76,12 +90,21 @@ pub struct WorkersEmbedder(Ai);
 impl Embedder for WorkersEmbedder {
     async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, SearchError> {
         count_subrequest();
-        let answer: Value = self
-            .0
-            .run(MODEL, embed_input(texts))
-            .await
-            .map_err(|e| classify(&e.to_string()))?;
-        embeddings_from(&answer, texts.len())
+        let bytes: usize = texts.iter().map(String::len).sum();
+        let answer: Value = match self.0.run(MODEL, embed_input(texts)).await {
+            Ok(a) => a,
+            Err(e) => {
+                let (name, message) = match &e {
+                    worker::Error::Internal(js) => (js_name(js), js_message(js)),
+                    other => ("RustError".to_owned(), other.to_string()),
+                };
+                fail(Stage::Embed, texts.len(), bytes, &name, &message);
+                return Err(classify(&e.to_string()));
+            }
+        };
+        embeddings_from(&answer, texts.len()).inspect_err(|_| {
+            fail(Stage::Embed, texts.len(), bytes, "Shape", "");
+        })
     }
 }
 
@@ -157,8 +180,20 @@ fn to_js(v: &Value) -> Result<JsValue, SearchError> {
 }
 
 impl VectorizeIndex {
-    async fn call(&self, method: &str, args: &[JsValue]) -> Result<Value, SearchError> {
+    async fn call(
+        &self,
+        method: &str,
+        args: &[JsValue],
+        stage: Stage,
+        items: usize,
+        bytes: usize,
+    ) -> Result<Value, SearchError> {
         count_subrequest();
+        let failed = |e: &JsValue| {
+            let m = js_message(e);
+            fail(stage, items, bytes, &js_name(e), &m);
+            classify(&m)
+        };
         let f = js_sys::Reflect::get(&self.js, &JsValue::from_str(method))
             .ok()
             .and_then(|f| f.dyn_into::<js_sys::Function>().ok())
@@ -168,13 +203,12 @@ impl VectorizeIndex {
             [a, b] => f.call2(&self.js, a, b),
             _ => f.call0(&self.js),
         }
-        .map_err(|e| classify(&js_message(&e)))?;
-        let promise: js_sys::Promise = promise
-            .dyn_into()
-            .map_err(|_| SearchError::Failed("the vector index answered no promise"))?;
-        let out = JsFuture::from(promise)
-            .await
-            .map_err(|e| classify(&js_message(&e)))?;
+        .map_err(|e| failed(&e))?;
+        let promise: js_sys::Promise = promise.dyn_into().map_err(|_| {
+            fail(stage, items, bytes, "NoPromise", "");
+            SearchError::Failed("the vector index answered no promise")
+        })?;
+        let out = JsFuture::from(promise).await.map_err(|e| failed(&e))?;
         let text = js_sys::JSON::stringify(&out)
             .ok()
             .and_then(|s| s.as_string())
@@ -189,6 +223,12 @@ impl VectorizeIndex {
     ) -> Result<Option<String>, SearchError> {
         const FAILED: SearchError = SearchError::Failed("the index state store failed");
         count_subrequest();
+        let stage = if method == Method::Get {
+            Stage::StateLoad
+        } else {
+            Stage::StateSave
+        };
+        let bytes = body.as_ref().map_or(0, String::len);
         let mut init = RequestInit::new();
         init.with_method(method);
         if let Some(b) = body {
@@ -203,38 +243,62 @@ impl VectorizeIndex {
         match resp.status_code() {
             200 => Ok(Some(resp.text().await.map_err(|_| FAILED)?)),
             404 => Ok(None),
-            _ => Err(FAILED),
+            status => {
+                // The status only: the body may hold a storage error text.
+                fail(stage, 1, bytes, "StateStore", &status.to_string());
+                Err(FAILED)
+            }
         }
     }
 }
 
 impl VectorIndex for VectorizeIndex {
     async fn upsert(&self, vectors: &[Vector]) -> Result<(), SearchError> {
-        self.call("upsert", &[to_js(&upsert_body(vectors))?])
+        let body = upsert_body(vectors).to_string();
+        let js = js_sys::JSON::parse(&body).map_err(|_| {
+            fail(Stage::Upsert, vectors.len(), body.len(), "BadJson", "");
+            SearchError::Failed("bad JSON")
+        })?;
+        self.call("upsert", &[js], Stage::Upsert, vectors.len(), body.len())
             .await
             .map(|_| ())
     }
 
     async fn delete(&self, ids: &[String]) -> Result<(), SearchError> {
+        let n = ids.len();
         let ids = Value::from(ids.to_vec());
-        self.call("deleteByIds", &[to_js(&ids)?]).await.map(|_| ())
+        let bytes = ids.to_string().len();
+        self.call("deleteByIds", &[to_js(&ids)?], Stage::Delete, n, bytes)
+            .await
+            .map(|_| ())
     }
 
     async fn query(&self, vector: &[f32], top_k: usize) -> Result<Vec<Match>, SearchError> {
         let v = Value::from(vector.iter().map(|x| f64::from(*x)).collect::<Vec<f64>>());
         let answer = self
-            .call("query", &[to_js(&v)?, to_js(&query_options(top_k))?])
+            .call(
+                "query",
+                &[to_js(&v)?, to_js(&query_options(top_k))?],
+                Stage::Read,
+                1,
+                0,
+            )
             .await?;
         matches_from(&answer)
     }
 
     async fn load_state(&self) -> Result<Option<String>, SearchError> {
-        self.state_request(Method::Get, None).await
+        self.state_request(Method::Get, None)
+            .await
+            .inspect_err(|_| fail(Stage::StateLoad, 1, 0, "StateStore", ""))
     }
 
     async fn save_state(&self, state: &str) -> Result<(), SearchError> {
         self.state_request(Method::Put, Some(state.to_owned()))
             .await
+            .inspect_err(|_| {
+                fail(Stage::StateSave, 1, state.len(), "StateStore", "");
+            })
             .map(|_| ())
     }
 }
