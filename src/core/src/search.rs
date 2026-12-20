@@ -215,14 +215,33 @@ pub const SYNC_LOOKS_PAID: usize = 2_000;
 /// Worker), and a call of 1000 ids was refused live. Invented.
 pub const DELETE_BATCH: usize = 100;
 
-/// How many section ids an embed of a file clears past its new count,
-/// when the state knows fewer. Ids a lost or older state forgot are swept
-/// this way by the next rebuild. Invented.
+/// How many section ids an embed of a file clears past its new count when
+/// the old count is unknown: a file a rebuild finds after its state was
+/// lost, or a file of a saved state that records no count. A file never
+/// indexed before has no ids to clear. Invented.
 pub const SWEEP_SECTIONS: usize = 64;
 
-/// Index calls one apply makes besides the embedder: delete the gone
-/// paths, save the state, upsert, delete the extra ids, save the state.
+/// Index calls one apply makes besides the embedder and the deletes: save
+/// the state, upsert, save the state, and the caller's final save, with
+/// one to spare.
 const APPLY_CALLS: usize = 5;
+
+/// The deleteByIds calls that clearing `ids` ids takes.
+pub(crate) fn delete_calls(ids: usize) -> usize {
+    if cfg!(feature = "break_search_delete_budget") {
+        return 0;
+    }
+    ids.div_ceil(DELETE_BATCH)
+}
+
+/// The most ids sent in one delete.
+fn delete_batch() -> usize {
+    if cfg!(feature = "break_search_delete_batch") {
+        UPSERT_BATCH
+    } else {
+        DELETE_BATCH
+    }
+}
 
 /// The keys of vector metadata, all of them. Nothing else is ever stored.
 pub const META_KEYS: [&str; 5] = ["path", "first_line", "last_line", "commit", "kind"];
@@ -548,6 +567,13 @@ pub struct IndexState {
     pub rebuilt_for: Option<String>,
     /// Notes the last finished pass left out, see [`Pass::skipped`].
     pub skipped: usize,
+    /// Vector ids still to delete: of removed files, of sections a file
+    /// no longer has, or of a rebuild. Kept until a delete succeeds, so a
+    /// failed or postponed delete is done by a later run.
+    pub stale: Vec<String>,
+    /// True while a rebuild runs whose old state was lost: a file it finds
+    /// may have ids no state recorded, swept up to [`SWEEP_SECTIONS`].
+    pub sweep: bool,
 }
 
 impl IndexState {
@@ -602,6 +628,8 @@ impl IndexState {
             "pass": pass,
             "rebuilt_for": self.rebuilt_for,
             "skipped": self.skipped,
+            "stale": self.stale,
+            "sweep": self.sweep,
         })
         .to_string()
     }
@@ -619,7 +647,12 @@ impl IndexState {
                 p.clone(),
                 FileEntry {
                     sha: e.get("sha")?.as_str()?.to_owned(),
-                    sections: usize::try_from(e.get("sections")?.as_u64()?).ok()?,
+                    // No count recorded: unknown, so a later embed of the
+                    // file sweeps up to SWEEP_SECTIONS.
+                    sections: match e.get("sections") {
+                        None | Some(Value::Null) => SWEEP_SECTIONS,
+                        Some(n) => usize::try_from(n.as_u64()?).ok()?,
+                    },
                     commit: e.get("commit")?.as_str()?.to_owned(),
                 },
             );
@@ -661,6 +694,11 @@ impl IndexState {
             pass,
             rebuilt_for: opt("rebuilt_for"),
             skipped: count(v.get("skipped")),
+            stale: match v.get("stale") {
+                Some(Value::Null) | None => Vec::new(),
+                Some(x) => list(x)?,
+            },
+            sweep: v.get("sweep").and_then(Value::as_bool).unwrap_or(false),
         })
     }
 }
@@ -862,62 +900,98 @@ pub(crate) async fn load<V: VectorIndex>(index: &V) -> Result<Option<IndexState>
     }
 }
 
+/// The section count the state knows for `path`, so ids `0..count` may
+/// exist. A file the state does not hold has none, except in a rebuild
+/// whose old state was lost, where the count is unknown and swept.
+fn old_sections(state: &IndexState, path: &str) -> usize {
+    match state.files.get(path) {
+        Some(e) => e.sections,
+        None if state.sweep || cfg!(feature = "break_search_delete_unwritten") => SWEEP_SECTIONS,
+        None => 0,
+    }
+}
+
+/// Deletes the pending ids of `state.stale`, at most `room` calls of at
+/// most [`DELETE_BATCH`] ids. An id leaves the list only once its delete
+/// succeeded; the rest wait for a later run.
+async fn purge<V: VectorIndex>(
+    index: &V,
+    state: &mut IndexState,
+    room: &mut usize,
+) -> Result<(), SearchError> {
+    while !state.stale.is_empty() && *room > 0 {
+        let n = state.stale.len().min(delete_batch());
+        index.delete(&state.stale[..n]).await?;
+        state.stale.drain(..n);
+        *room -= 1;
+    }
+    Ok(())
+}
+
 /// Embeds and stores `ready`, deletes the vectors of `gone` and the extra
 /// vectors of files that now have fewer sections, and updates the state.
+/// At most `room` delete calls are made; ids past them stay in
+/// `state.stale` for a later run.
 ///
-/// Order, so a failure part way never leaves a vector the state forgets:
-/// the vectors of `gone` go first; then the state is saved with, for each
-/// file to embed, the larger of its old and new section counts and no sha
-/// (so the next sync embeds it again); then the upsert, then the extra
-/// ids. The caller saves the final state.
+/// Order, so a failure part way never leaves a vector the state forgets
+/// and never claims a vector the index does not hold: the ids of `gone`
+/// join `state.stale`; the state is saved with, for each file to embed,
+/// the larger of its old and new section counts and no sha (so the next
+/// sync embeds it again); the pending ids are deleted; then the embed and
+/// the upsert; then the state is saved with the files indexed and their
+/// unused ids pending, and only then are those deleted. A delete that
+/// fails loses nothing: its ids stay pending and the failure is returned
+/// beside the count, for the caller to save its own progress first.
 async fn apply<E: Embedder, V: VectorIndex>(
     b: &Backend<'_, E, V>,
     state: &mut IndexState,
     ready: Vec<Ready>,
     gone: &[String],
-) -> Result<usize, SearchError> {
-    let mut gone_ids = Vec::new();
+    mut room: usize,
+) -> Result<(usize, Option<SearchError>), SearchError> {
     for p in gone {
-        if let Some(old) = state.files.get(p) {
-            gone_ids.extend((0..old.sections).map(|n| vector_id(p, n)));
+        if let Some(old) = state.files.remove(p) {
+            state
+                .stale
+                .extend((0..old.sections).map(|n| vector_id(p, n)));
         }
     }
-    let gone_first = !cfg!(feature = "break_search_gone_first");
-    if gone_first {
-        for chunk in gone_ids.chunks(UPSERT_BATCH) {
-            b.index.delete(chunk).await?;
-        }
-        for p in gone {
-            state.files.remove(p);
-        }
-    }
-    if !ready.is_empty() && !cfg!(feature = "break_search_state_first") {
-        for r in &ready {
-            let old = state.files.get(&r.path).map_or(0, |e| e.sections);
+    // An id about to be written again must not be deleted after it.
+    let fresh: BTreeSet<String> = ready
+        .iter()
+        .flat_map(|r| (0..r.sections.len()).map(|n| vector_id(&r.path, n)))
+        .collect();
+    state.stale.retain(|id| !fresh.contains(id));
+    let olds: Vec<usize> = ready.iter().map(|r| old_sections(state, &r.path)).collect();
+    if !cfg!(feature = "break_search_state_first") {
+        for (r, old) in ready.iter().zip(&olds) {
             state.files.insert(
                 r.path.clone(),
                 FileEntry {
                     sha: String::new(),
-                    sections: old.max(r.sections.len()),
+                    sections: (*old).max(r.sections.len()),
                     commit: r.commit.clone(),
                 },
             );
         }
+    }
+    let state_first = !cfg!(feature = "break_search_state_first");
+    if (state_first && !ready.is_empty()) || !gone.is_empty() {
         b.index.save_state(&state.to_text()).await?;
+    }
+    let mut failed = None;
+    if !cfg!(feature = "break_search_gone_first")
+        && let Err(e) = purge(b.index, state, &mut room).await
+    {
+        failed = Some(e);
     }
     let texts: Vec<String> = ready
         .iter()
         .flat_map(|r| r.sections.iter().map(|s| s.text.clone()))
         .collect();
     let values = embed_texts(b.embedder, &texts).await?;
-    let sweep = if cfg!(feature = "break_search_rebuild_sweep") {
-        0
-    } else {
-        SWEEP_SECTIONS
-    };
     let mut vectors = Vec::with_capacity(values.len());
     let mut it = values.into_iter();
-    let mut stale = Vec::new();
     for r in &ready {
         for (n, s) in r.sections.iter().enumerate() {
             let v = it
@@ -929,23 +1003,15 @@ async fn apply<E: Embedder, V: VectorIndex>(
                 metadata: metadata(&r.path, s, &r.commit),
             });
         }
-        let old = state.files.get(&r.path).map_or(0, |e| e.sections);
-        stale.extend((r.sections.len()..old.max(sweep)).map(|n| vector_id(&r.path, n)));
-    }
-    if !gone_first {
-        stale.extend(gone_ids);
     }
     for chunk in vectors.chunks(UPSERT_BATCH) {
         b.index.upsert(chunk).await?;
     }
-    for chunk in stale.chunks(UPSERT_BATCH) {
-        b.index.delete(chunk).await?;
-    }
-    for p in gone {
-        state.files.remove(p);
-    }
     let embedded = vectors.len();
-    for r in ready {
+    for (r, old) in ready.into_iter().zip(olds) {
+        state
+            .stale
+            .extend((r.sections.len()..old).map(|n| vector_id(&r.path, n)));
         state.files.insert(
             r.path,
             FileEntry {
@@ -955,9 +1021,20 @@ async fn apply<E: Embedder, V: VectorIndex>(
             },
         );
     }
-    Ok(embedded)
+    let keep = !cfg!(feature = "break_search_delete_progress");
+    if keep && embedded > 0 {
+        b.index.save_state(&state.to_text()).await?;
+    }
+    if failed.is_none()
+        && let Err(e) = purge(b.index, state, &mut room).await
+    {
+        failed = Some(e);
+    }
+    if !keep && let Some(e) = failed {
+        return Err(e);
+    }
+    Ok((embedded, failed))
 }
-
 /// What one sync or rebuild run did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SyncReport {
@@ -1094,10 +1171,15 @@ async fn step<S: Storage, E: Embedder, V: VectorIndex>(
     let mut gone = Vec::new();
     let mut pending_sections: usize = 0;
     let mut pending_bytes: usize = 0;
+    // Ids the files read so far will no longer use: their deletes are
+    // reserved like the embedder calls.
+    let mut pending_unused: usize = 0;
     let mut skipped_now: usize = 0;
     while let Some(path) = todo.first().cloned() {
         // Room for the embedder calls and the index calls of apply.
-        let calls = embed_calls_bound(pending_sections, pending_bytes) + APPLY_CALLS;
+        let calls = embed_calls_bound(pending_sections, pending_bytes)
+            + delete_calls(pending_unused)
+            + APPLY_CALLS;
         if looks + 1 + calls > max {
             break;
         }
@@ -1123,15 +1205,20 @@ async fn step<S: Storage, E: Embedder, V: VectorIndex>(
         }
         let sections = sections(&path, &file.content);
         let added_bytes: usize = sections.iter().map(|s| s.text.len()).sum();
+        let unused = old_sections(state, &path).saturating_sub(sections.len());
         // The calls of this file count before it is admitted, not after.
         let need = embed_calls_bound(
             pending_sections + sections.len(),
             pending_bytes + added_bytes,
-        ) + APPLY_CALLS;
+        ) + delete_calls(pending_unused + unused)
+            + APPLY_CALLS;
         if looks + need > max {
             // In an empty run the file needs the head, its own read, its
             // embedder calls and the index calls.
-            let alone = 2 + embed_calls_bound(sections.len(), added_bytes) + APPLY_CALLS;
+            let alone = 2
+                + embed_calls_bound(sections.len(), added_bytes)
+                + delete_calls(unused)
+                + APPLY_CALLS;
             if alone <= max {
                 // It fits a run of its own: the next run takes it.
                 break;
@@ -1145,6 +1232,7 @@ async fn step<S: Storage, E: Embedder, V: VectorIndex>(
         todo.remove(0);
         pending_sections += sections.len();
         pending_bytes += added_bytes;
+        pending_unused += unused;
         ready.push(Ready {
             path,
             sha: file.sha.as_str().to_owned(),
@@ -1157,17 +1245,28 @@ async fn step<S: Storage, E: Embedder, V: VectorIndex>(
         let all: BTreeSet<&String> = pass.all.iter().collect();
         gone.extend(state.files.keys().filter(|p| !all.contains(p)).cloned());
     }
-    let embedded = apply(b, state, ready, &gone).await?;
+    // What is left of the budget goes to deletes: at least those reserved
+    // for the files read, and any pending ones it can take.
+    let room = if cfg!(feature = "break_search_delete_budget") {
+        usize::MAX
+    } else {
+        max.saturating_sub(looks + embed_calls_bound(pending_sections, pending_bytes) + APPLY_CALLS)
+    };
+    let (embedded, failed) = apply(b, state, ready, &gone, room).await?;
     let skipped_total = pass.skipped + skipped_now;
     if finished {
         state.commit = Some(pass.target.clone());
         state.pass = None;
         state.skipped = skipped_total;
+        state.sweep = false;
     } else if let Some(p) = state.pass.as_mut() {
         p.todo = todo;
         p.skipped = skipped_total;
     }
     b.index.save_state(&state.to_text()).await?;
+    if let Some(e) = failed {
+        return Err(e);
+    }
     Ok(SyncReport {
         commit: state.commit.clone(),
         done: finished,
@@ -1188,6 +1287,14 @@ pub async fn sync<S: Storage, E: Embedder, V: VectorIndex>(
     let head = store.head().await.map_err(storage)?;
     if state.pass.is_none() {
         if state.commit.as_deref() == Some(head.as_str()) {
+            // Deletes an earlier run could not finish are done now: the
+            // head, the load and the save leave the rest for them.
+            if !state.stale.is_empty() {
+                let mut room = max.saturating_sub(looks + 2);
+                let r = purge(b.index, &mut state, &mut room).await;
+                b.index.save_state(&state.to_text()).await?;
+                r?;
+            }
             return Ok(SyncReport {
                 commit: state.commit,
                 done: true,
@@ -1216,18 +1323,20 @@ pub async fn rebuild<S: Storage, E: Embedder, V: VectorIndex>(
     token: &str,
     max: usize,
 ) -> Result<SyncReport, SearchError> {
-    let old = load(b.index).await?.unwrap_or_default();
+    let loaded = load(b.index).await?;
+    let had_state = loaded.is_some();
+    let old = loaded.unwrap_or_default();
     if old.rebuilt_for.as_deref() == Some(token) {
         return sync(store, b, max).await;
     }
-    let ids: Vec<String> = old
-        .files
-        .iter()
-        .flat_map(|(p, e)| (0..e.sections).map(move |n| vector_id(p, n)))
-        .collect();
-    for chunk in ids.chunks(UPSERT_BATCH) {
-        b.index.delete(chunk).await?;
-    }
+    // Every id the old state knows waits to be deleted, within the budget
+    // of the runs that follow.
+    let mut stale = old.stale.clone();
+    stale.extend(
+        old.files
+            .iter()
+            .flat_map(|(p, e)| (0..e.sections).map(move |n| vector_id(p, n))),
+    );
     let mut state = IndexState {
         commit: None,
         files: BTreeMap::new(),
@@ -1240,6 +1349,8 @@ pub async fn rebuild<S: Storage, E: Embedder, V: VectorIndex>(
         }),
         rebuilt_for: Some(token.to_owned()),
         skipped: 0,
+        stale,
+        sweep: !had_state && !cfg!(feature = "break_search_rebuild_sweep"),
     };
     step(store, b, &mut state, 0, max).await
 }
@@ -1314,8 +1425,12 @@ pub async fn reindex<S: Storage, E: Embedder, V: VectorIndex>(
             w.kept.extend(ready.iter().map(|r| r.path.clone()));
         }
     }
-    let n = apply(b, &mut state, ready, &gone).await?;
+    // A write touches few notes: their deletes are not capped here.
+    let (n, failed) = apply(b, &mut state, ready, &gone, usize::MAX).await?;
     b.index.save_state(&state.to_text()).await?;
+    if let Some(e) = failed {
+        return Err(e);
+    }
     Ok(n)
 }
 

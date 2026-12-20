@@ -894,3 +894,8 @@ kb-core break_search_embed_half_order sync_halves_keep_every_vector_with_its_own
 kb-core break_search_embed_one_retry a_half_refused_again_fails_the_sync
 kb-core break_search_embed_retry_bound the_embed_call_bound_covers_the_halving_retry
 kb-platform-cloudflare break_search_oversize a_size_refusal_is_oversize
+# 0.4.3: deletes only ids written, in batches, inside the run budget, after the upserts are saved.
+kb-core break_search_delete_unwritten a_first_build_deletes_nothing
+kb-core break_search_delete_batch deletes_are_batched_at_the_limit
+kb-core break_search_delete_budget the_run_budget_counts_delete_calls
+kb-core break_search_delete_progress a_delete_failure_keeps_the_upserts_and_retries_the_delete

@@ -726,7 +726,10 @@ fn the_fake_index_holds_the_vectorize_limits() {
             .map(|n| format!("v{n}"))
             .collect();
         assert!(i.delete(&ids).await.is_err(), "delete batch");
-        assert!(i.delete(&ids[1..]).await.is_ok(), "delete batch at the limit");
+        assert!(
+            i.delete(&ids[1..]).await.is_ok(),
+            "delete batch at the limit"
+        );
     });
 }
 
@@ -1554,9 +1557,9 @@ fn deletes_are_batched_at_the_limit() {
 #[test]
 fn the_run_budget_counts_delete_calls() {
     let s = seeded(&[
-        ("notes/a.md", &note_of(120)),
-        ("notes/b.md", &note_of(120)),
-        ("notes/c.md", &note_of(120)),
+        ("notes/a.md", &note_of(300)),
+        ("notes/b.md", &note_of(300)),
+        ("notes/c.md", &note_of(300)),
     ]);
     let (e, i) = (FakeEmbedder::default(), MemoryIndex::default());
     let b = Backend {
@@ -1572,7 +1575,7 @@ fn the_run_budget_counts_delete_calls() {
             ("notes/c.md", &note_of(1)),
         ],
     );
-    let max = 16;
+    let max = 14;
     for n in 1..=40 {
         let c = Counting::new(&s);
         let (e0, i0) = (e.calls.get(), i.calls.get());
@@ -1582,7 +1585,7 @@ fn the_run_budget_counts_delete_calls() {
         let spent = c.calls.get() + (e.calls.get() - e0) + (i.calls.get() - i0) - 1;
         assert!(spent <= max, "run {n} made {spent} calls, budget {max}");
         if r.commit.as_deref() == Some(head.as_str()) && orphans(&i).is_empty() {
-            assert_eq!(deleted_ids(&i).len(), 3 * 119);
+            assert_eq!(deleted_ids(&i).len(), 3 * 299);
             return;
         }
     }
@@ -1600,7 +1603,10 @@ fn a_delete_failure_keeps_the_upserts_and_retries_the_delete() {
     block_on(search::sync(&s, &b, 2_000)).expect("sync");
     let head = commit_files(
         &s,
-        &[("notes/a.md", &note_of(1)), ("notes/b.md", "## New\n\nheron\n")],
+        &[
+            ("notes/a.md", &note_of(1)),
+            ("notes/b.md", "## New\n\nheron\n"),
+        ],
     );
     i.fail_delete.set(true);
     assert!(block_on(search::sync(&s, &b, 2_000)).is_err());

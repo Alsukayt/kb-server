@@ -4,7 +4,29 @@ All notable changes are listed here, newest first. The versions follow
 semantic versioning. Before 1.0.0 a minor version may change the structure of
 a notes repository. A release that does so ships a migration and says so here.
 
-## 0.4.2 (20 December 2026)
+## Unreleased
+
+No migration, no new secret and no new setting. A saved index state loads
+as before.
+
+### Fixed
+
+- The search sync no longer deletes vector ids it never wrote. A first build
+  used to clear up to 64 ids past every file, about 7,000 ids for a base of
+  116 notes, and Vectorize refused that delete, so the run failed after its
+  upserts and every hourly run embedded the whole base again. A file now
+  clears only the ids from its new section count up to the count the state
+  recorded for it; a removed file clears all its ids; a new file clears
+  none. The sweep up to 64 ids is kept only for a file whose old count is
+  unknown: a rebuild after the state was lost, or a saved state without a
+  count.
+- Deletes go in calls of at most 100 ids. Vectorize documents no limit for
+  deleteByIds, so the value is chosen low. The calls count in the budget of
+  a run, so a run never passes it; ids past the budget wait in the state.
+- A delete that fails no longer loses the run's work. The state is saved
+  with the embedded files indexed before their unused ids are deleted.
+  Those ids stay in the state as pending and a later run deletes them, also
+  when the index is already at the head.
 
 No migration, no new secret and no new setting.
 
