@@ -71,14 +71,17 @@ pub const SNIPPET_BYTES: usize = 200;
 /// cut. Invented; bge-m3 reads far more, this bounds the cost.
 pub const MAX_EMBED_BYTES: usize = 8 * 1024;
 
-/// The most texts in one call to the embedder. Invented.
-pub const EMBED_BATCH: usize = 32;
+/// The most texts in one call to the embedder. Invented: the bge-m3
+/// page states no batch limit. Half of the 0.4.1 value, after Workers AI
+/// refused a sync call of 29 sections.
+pub const EMBED_BATCH: usize = 16;
 
-/// The most bytes of text in one call to the embedder. Invented. A call of
-/// 32 sections of the longest length would hold 256 KB, past the context
-/// window of the model, and Arabic text takes more tokens per byte than
-/// English.
-pub const EMBED_BATCH_BYTES: usize = 32 * 1024;
+/// The most bytes of text in one call to the embedder. The bge-m3 page
+/// gives a context window of 60,000 tokens and no other limit. Arabic in
+/// UTF-8 takes two bytes a letter; at a worst case of one token per two
+/// bytes, 16 KB is about 8,000 tokens, far inside the window. Half of the
+/// 0.4.1 value.
+pub const EMBED_BATCH_BYTES: usize = 16 * 1024;
 
 /// The texts cut into calls: at most [`EMBED_BATCH`] texts and at most
 /// [`EMBED_BATCH_BYTES`] bytes each, in order. A text over the byte cap by
@@ -116,7 +119,70 @@ pub(crate) fn embed_calls_bound(sections: usize, bytes: usize) -> usize {
         // Forget the byte cap: count the calls by section count only.
         return sections.div_ceil(EMBED_BATCH);
     }
-    sections.div_ceil(EMBED_BATCH) + 2 * bytes / EMBED_BATCH_BYTES
+    let retry = if cfg!(feature = "break_search_embed_retry_bound") {
+        0
+    } else {
+        // One call refused as too large is tried again in two halves.
+        2
+    };
+    sections.div_ceil(EMBED_BATCH) + 2 * bytes / EMBED_BATCH_BYTES + retry
+}
+
+/// Embeds every text, in calls cut by [`embed_chunks`]. The first call the
+/// provider refuses as too large is tried again once, in two halves; any
+/// further refusal fails, so the calls stay inside [`embed_calls_bound`].
+pub async fn embed_texts<E: Embedder>(
+    embedder: &E,
+    texts: &[String],
+) -> Result<Vec<Vec<f32>>, SearchError> {
+    let mut retry_left = !cfg!(feature = "break_search_embed_halve");
+    let mut values = Vec::with_capacity(texts.len());
+    for chunk in embed_chunks(texts) {
+        let got = match embedder.embed(chunk).await {
+            Err(SearchError::Oversize) if retry_left && chunk.len() > 1 => {
+                retry_left = cfg!(feature = "break_search_embed_one_retry");
+                let (a, b) = chunk.split_at(chunk.len() / 2);
+                let mut got = embed_half(embedder, a, retry_left).await?;
+                got.extend(embed_half(embedder, b, retry_left).await?);
+                got
+            }
+            other => other?,
+        };
+        if got.len() != chunk.len() {
+            return Err(SearchError::Failed("the embedder answered a wrong count"));
+        }
+        values.extend(got);
+    }
+    Ok(values)
+}
+
+/// One half of a refused call. Without the break feature it is never
+/// split again.
+async fn embed_half<E: Embedder>(
+    embedder: &E,
+    texts: &[String],
+    split_again: bool,
+) -> Result<Vec<Vec<f32>>, SearchError> {
+    if split_again {
+        return Box::pin(embed_texts_split(embedder, texts)).await;
+    }
+    embedder.embed(texts).await
+}
+
+/// Only under break_search_embed_one_retry: splits on and on.
+async fn embed_texts_split<E: Embedder>(
+    embedder: &E,
+    texts: &[String],
+) -> Result<Vec<Vec<f32>>, SearchError> {
+    match embedder.embed(texts).await {
+        Err(SearchError::Oversize) if texts.len() > 1 => {
+            let (a, b) = texts.split_at(texts.len() / 2);
+            let mut got = Box::pin(embed_texts_split(embedder, a)).await?;
+            got.extend(Box::pin(embed_texts_split(embedder, b)).await?);
+            Ok(got)
+        }
+        other => other,
+    }
 }
 
 /// The most vectors in one upsert. Vectorize takes 1000 from a Worker.
@@ -830,14 +896,7 @@ async fn apply<E: Embedder, V: VectorIndex>(
         .iter()
         .flat_map(|r| r.sections.iter().map(|s| s.text.clone()))
         .collect();
-    let mut values = Vec::with_capacity(texts.len());
-    for chunk in embed_chunks(&texts) {
-        let got = b.embedder.embed(chunk).await?;
-        if got.len() != chunk.len() {
-            return Err(SearchError::Failed("the embedder answered a wrong count"));
-        }
-        values.extend(got);
-    }
+    let values = embed_texts(b.embedder, &texts).await?;
     let sweep = if cfg!(feature = "break_search_rebuild_sweep") {
         0
     } else {

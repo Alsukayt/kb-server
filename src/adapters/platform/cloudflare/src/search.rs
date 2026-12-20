@@ -160,8 +160,21 @@ pub fn classify(message: &str) -> SearchError {
         "too many requests",
         "quota",
     ];
+    // Words of a call past a size limit, so the core can retry in halves.
+    // Invented from common provider wording; the bge-m3 page gives none.
+    let oversize = [
+        "too long",
+        "too large",
+        "too big",
+        "too many tokens",
+        "context length",
+        "3006",
+        "413",
+    ];
     if used_up.iter().any(|w| m.contains(w)) {
         SearchError::Exhausted
+    } else if oversize.iter().any(|w| m.contains(w)) && !cfg!(feature = "break_search_oversize") {
+        SearchError::Oversize
     } else {
         SearchError::Failed("the search provider failed")
     }
@@ -298,7 +311,10 @@ mod tests {
         ] {
             assert_eq!(classify(m), SearchError::Oversize, "{m}");
         }
-        assert_eq!(classify("4006: daily free allocation"), SearchError::Exhausted);
+        assert_eq!(
+            classify("4006: daily free allocation"),
+            SearchError::Exhausted
+        );
         assert!(matches!(classify("internal"), SearchError::Failed(_)));
     }
 }

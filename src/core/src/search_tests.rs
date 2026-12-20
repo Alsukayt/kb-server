@@ -174,12 +174,12 @@ fn sync_runs_in_parts_within_its_budget() {
         embedder: &e,
         index: &i,
     };
-    let first = block_on(search::sync(&s, &b, 10)).expect("sync");
+    let first = block_on(search::sync(&s, &b, 12)).expect("sync");
     assert!(!first.done);
     assert_eq!(first.commit, None);
     let mut runs = 1;
     loop {
-        let r = block_on(search::sync(&s, &b, 10)).expect("sync");
+        let r = block_on(search::sync(&s, &b, 12)).expect("sync");
         runs += 1;
         if r.done {
             break;
@@ -192,7 +192,7 @@ fn sync_runs_in_parts_within_its_budget() {
     assert_eq!(st.commit.as_deref(), Some(head.as_str()));
     // Nothing changed: no new embedding.
     let calls = e.calls.get();
-    let r = block_on(search::sync(&s, &b, 10)).expect("sync");
+    let r = block_on(search::sync(&s, &b, 12)).expect("sync");
     assert!(r.done);
     assert_eq!(e.calls.get(), calls);
 }
@@ -953,7 +953,7 @@ fn a_file_deleted_mid_sync_leaves_no_vector() {
         index: &i,
     };
     let old = block_on(s.head()).expect("head");
-    let (first, _) = run(&s, &b, 12);
+    let (first, _) = run(&s, &b, 14);
     assert!(!first.done);
     let done_now = paths(&i);
     let all: Vec<String> = files.iter().map(|(p, _)| p.clone()).collect();
@@ -974,7 +974,7 @@ fn a_file_deleted_mid_sync_leaves_no_vector() {
         ];
         s.commit(&old, &c, "delete two").await.expect("commit");
     });
-    run_to_head(&s, &b, 12);
+    run_to_head(&s, &b, 14);
     let got = paths(&i);
     assert_eq!(got.len(), 22);
     assert!(!got.contains(&embedded));
@@ -1303,8 +1303,9 @@ fn a_big_note_after_a_small_one_never_passes_the_run_budget() {
 
 #[test]
 fn the_embed_calls_of_the_files_read_are_reserved() {
-    // Four notes of 12 sections of 7 KB: three embed calls each. A run of
-    // 15 holds one of them with its reads and its index calls, never four.
+    // Four notes of 12 sections of 7 KB: six embed calls each, and room
+    // for one halving retry. A run of 21 holds one of them with its reads
+    // and its index calls, never four.
     let note = sectioned(12, 7000);
     let s = seeded(&[
         ("notes/a.md", &note),
@@ -1313,8 +1314,8 @@ fn the_embed_calls_of_the_files_read_are_reserved() {
         ("notes/d.md", &note),
     ]);
     let i = MemoryIndex::default();
-    let runs = run_counting_embeds(&s, &i, 15);
-    assert!(runs > 1, "four notes cannot fit one run of 15");
+    let runs = run_counting_embeds(&s, &i, 21);
+    assert!(runs > 1, "four notes cannot fit one run of 21");
     assert_eq!(paths(&i).len(), 4);
 }
 
@@ -1419,7 +1420,8 @@ fn the_embed_call_bound_covers_the_halving_retry() {
 /// for dense Arabic text, at a worst case of one token per two bytes.
 #[test]
 fn embed_batch_caps_stay_inside_the_token_window() {
-    assert!(search::EMBED_BATCH <= 16);
-    assert!(search::EMBED_BATCH_BYTES <= 16 * 1024);
-    assert!(search::EMBED_BATCH_BYTES / 2 < 60_000 / 3);
+    let (count, bytes) = std::hint::black_box((search::EMBED_BATCH, search::EMBED_BATCH_BYTES));
+    assert!(count <= 16, "{count}");
+    assert!(bytes <= 16 * 1024, "{bytes}");
+    assert!(bytes / 2 < 60_000 / 3, "{bytes}");
 }

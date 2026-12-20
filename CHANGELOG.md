@@ -4,6 +4,31 @@ All notable changes are listed here, newest first. The versions follow
 semantic versioning. Before 1.0.0 a minor version may change the structure of
 a notes repository. A release that does so ships a migration and says so here.
 
+## Unreleased
+
+No migration, no new secret and no new setting.
+
+### Fixed
+
+- The scheduled search sync failed at its first embedding call on a real
+  notes base, logged as `class=RustError-0`. That label was wrong: worker
+  0.8.7 turns a JavaScript Error into a variant the 0.4.1 code did not read,
+  so a refusal by Workers AI itself was labelled RustError and lost its name
+  and code. The Worker now calls the Workers AI binding as a JavaScript
+  object, as it already did for Vectorize. A refusal keeps its error name and
+  marked code in the log field, and the answer is read through JSON, with
+  rows that arrive as typed arrays turned into plain lists.
+- A call that Workers AI refuses as too large (too long, too large, too many
+  tokens, context length, codes 3006 or 413) is tried again once, in two
+  halves. A second refusal fails the run. The calls reserved for each run
+  include that retry, so a run still stays inside its request budget.
+
+### Changed
+
+- One embedding call now holds at most 16 sections and 16 KB of text, half
+  the earlier caps. The bge-m3 page states a context window of 60,000 tokens
+  and no batch limit; 16 KB of Arabic is about 8,000 tokens at worst.
+
 ## 0.4.1 (20 December 2026)
 
 No migration, no new secret and no new setting.

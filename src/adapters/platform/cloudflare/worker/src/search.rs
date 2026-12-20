@@ -3,8 +3,11 @@
 //! in a Durable Object instance of its own. Every decision is in
 //! kb_platform_cloudflare::search.
 //!
-//! workers-rs 0.8 has a Workers AI binding but no Vectorize binding, so
-//! the Vectorize calls go through the JavaScript object directly.
+//! Both bindings are called as JavaScript objects directly. workers-rs 0.8
+//! has no Vectorize binding, and its `Ai::run` turns a JavaScript Error
+//! into a variant the 0.4.1 log labelled RustError, and reads the answer
+//! with serde-wasm-bindgen. Here a refusal keeps its JS name and code, and
+//! the answer goes through JSON.
 
 use crate::count_subrequest;
 use crate::store::BINDING;
@@ -19,7 +22,7 @@ use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use worker::send::SendWrapper;
-use worker::{Ai, Env, Method, Request, RequestInit, Stub};
+use worker::{Env, Method, Request, RequestInit, Stub};
 
 /// The search bindings of this Worker, when both are bound.
 pub struct Search {
@@ -30,8 +33,11 @@ pub struct Search {
 impl Search {
     /// Both bindings, or `None` when either is missing.
     pub fn from_env(env: &Env) -> Option<Self> {
-        let ai = env.ai(AI_BINDING).ok()?;
         let raw: &JsValue = env.as_ref();
+        let ai = js_sys::Reflect::get(raw, &JsValue::from_str(AI_BINDING)).ok()?;
+        if ai.is_undefined() || ai.is_null() {
+            return None;
+        }
         let vectorize = js_sys::Reflect::get(raw, &JsValue::from_str(VECTORIZE_BINDING)).ok()?;
         if vectorize.is_undefined() || vectorize.is_null() {
             return None;
@@ -71,7 +77,14 @@ fn js_name(e: &JsValue) -> String {
 /// Records a failed call for the sync log line: stage, counts and the
 /// error class (a listed name and a marked code). The message is dropped.
 fn fail(stage: Stage, items: usize, bytes: usize, name: &str, message: &str) {
-    crate::record_sync_fail(stage, items, bytes, &error_class(name, message));
+    let class = error_class(name, message);
+    LAST_CLASS.with(|c| c.borrow_mut().clone_from(&class));
+    crate::record_sync_fail(stage, items, bytes, &class);
+}
+
+thread_local! {
+    /// The class of the last failed call, for the local check only.
+    static LAST_CLASS: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
 }
 
 fn js_message(e: &JsValue) -> String {
@@ -84,36 +97,82 @@ fn js_message(e: &JsValue) -> String {
         .unwrap_or_default()
 }
 
-/// Workers AI.
-pub struct WorkersEmbedder(Ai);
+/// Workers AI: the binding as a JavaScript object.
+pub struct WorkersEmbedder(JsValue);
+
+/// Rows of `data` that arrive as typed arrays become plain arrays, so
+/// JSON.stringify writes them as lists of numbers.
+fn plain_rows(answer: &JsValue) {
+    let data =
+        js_sys::Reflect::get(answer, &JsValue::from_str("data")).unwrap_or(JsValue::UNDEFINED);
+    // The answer's own array, changed in place. js_sys::Array::from would
+    // be Array.from, a copy.
+    let Ok(rows) = data.dyn_into::<js_sys::Array>() else {
+        return;
+    };
+    for n in 0..rows.length() {
+        let row = rows.get(n);
+        if js_sys::ArrayBuffer::is_view(&row) {
+            // A Float64Array made from any typed array copies its values.
+            let plain = js_sys::Array::new();
+            for x in js_sys::Float64Array::new(&row).to_vec() {
+                plain.push(&JsValue::from_f64(x));
+            }
+            rows.set(n, plain.into());
+        }
+    }
+}
 
 impl Embedder for WorkersEmbedder {
     async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, SearchError> {
         count_subrequest();
+        let items = texts.len();
         let bytes: usize = texts.iter().map(String::len).sum();
-        let answer: Value = match self.0.run(MODEL, embed_input(texts)).await {
-            Ok(a) => a,
-            Err(e) => {
-                let (name, message) = match &e {
-                    worker::Error::Internal(js) => (js_name(js), js_message(js)),
-                    // A label only: the text of a Rust error is never read.
-                    _ => ("RustError".to_owned(), String::new()),
-                };
-                fail(Stage::Embed, texts.len(), bytes, &name, &message);
-                return Err(classify(&e.to_string()));
-            }
+        let failed = |e: &JsValue| {
+            let m = js_message(e);
+            fail(Stage::Embed, items, bytes, &js_name(e), &m);
+            classify(&m)
         };
-        embeddings_from(&answer, texts.len()).inspect_err(|_| {
-            fail(Stage::Embed, texts.len(), bytes, "Shape", "");
+        let body = serde_json::to_string(&embed_input(texts)).map_err(|_| {
+            fail(Stage::Embed, items, bytes, "BadJson", "");
+            SearchError::Failed("bad JSON")
+        })?;
+        let input = js_sys::JSON::parse(&body).map_err(|_| {
+            fail(Stage::Embed, items, bytes, "BadJson", "");
+            SearchError::Failed("bad JSON")
+        })?;
+        let run = js_sys::Reflect::get(&self.0, &JsValue::from_str("run"))
+            .ok()
+            .and_then(|f| f.dyn_into::<js_sys::Function>().ok())
+            .ok_or(SearchError::NotConfigured)?;
+        let promise = run
+            .call2(&self.0, &JsValue::from_str(MODEL), &input)
+            .map_err(|e| failed(&e))?;
+        let promise: js_sys::Promise = promise.dyn_into().map_err(|_| {
+            fail(Stage::Embed, items, bytes, "NoPromise", "");
+            SearchError::Failed("the embedding service answered no promise")
+        })?;
+        let out = JsFuture::from(promise).await.map_err(|e| failed(&e))?;
+        plain_rows(&out);
+        let text = js_sys::JSON::stringify(&out)
+            .ok()
+            .and_then(|s| s.as_string())
+            .unwrap_or_else(|| "null".to_owned());
+        let answer: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        embeddings_from(&answer, items).inspect_err(|_| {
+            fail(Stage::Embed, items, bytes, "Shape", "");
         })
     }
 }
 
 /// Local only: runs [`WorkersEmbedder`] against a stand in for the Workers
 /// AI binding, a plain JavaScript object whose `run` writes down what it
-/// received, and answers with that record. The real `Ai::run` converts the
-/// input on the way, so this is the one place where the shape of the input
-/// that Workers AI sees can be tested without a Cloudflare login.
+/// received, and answers with that record: the one place where the shape
+/// of the input that Workers AI sees can be tested without a Cloudflare
+/// login. With `?mode=batch` the stand in refuses a call of more than five
+/// texts with a JavaScript Error named AiError, answers in the bge-m3 shape
+/// with some rows as Float32Array, and ten texts go through the core's
+/// [`embed_texts`], as the sync sends them.
 pub async fn local_embed_check(req: Request) -> worker::Result<worker::Response> {
     let local = matches!(
         req.url()?.host_str(),
@@ -121,6 +180,9 @@ pub async fn local_embed_check(req: Request) -> worker::Result<worker::Response>
     );
     if !local {
         return worker::Response::error("Not found", 404);
+    }
+    if req.url()?.query() == Some("mode=batch") {
+        return local_batch_check().await;
     }
     // Workers refuse code from strings, so the stand in is built from
     // closures.
@@ -157,7 +219,7 @@ pub async fn local_embed_check(req: Request) -> worker::Result<worker::Response>
     );
     let fake = js_sys::Object::new();
     let _ = js_sys::Reflect::set(&fake, &JsValue::from_str("run"), run.as_ref());
-    let embedder = WorkersEmbedder(fake.clone().unchecked_into::<Ai>());
+    let embedder = WorkersEmbedder(fake.clone().into());
     let texts = vec!["alpha".to_owned(), "beta".to_owned()];
     let outcome = match embedder.embed(&texts).await {
         Ok(v) => format!("ok:{}", v.len()),
@@ -166,6 +228,68 @@ pub async fn local_embed_check(req: Request) -> worker::Result<worker::Response>
     drop(run);
     let seen = seen.borrow().clone();
     let mut r = worker::Response::ok(format!("{{\"outcome\":{outcome:?},\"seen\":{seen}}}"))?;
+    r.headers_mut().set("Content-Type", "application/json")?;
+    Ok(r)
+}
+
+/// An answer in the bge-m3 shape for `count` texts, even rows as
+/// Float32Array.
+fn fake_answer(count: u32) -> JsValue {
+    let rows = js_sys::Array::new();
+    for n in 0..count {
+        if n % 2 == 0 {
+            rows.push(&js_sys::Float32Array::from(&[0.5f32, 0.25][..]));
+        } else {
+            rows.push(&js_sys::JSON::parse("[0.5,0.25]").unwrap_or(JsValue::NULL));
+        }
+    }
+    let answer: JsValue = js_sys::Object::new().into();
+    let shape = js_sys::JSON::parse(&format!("[{count},2]")).unwrap_or(JsValue::NULL);
+    let _ = js_sys::Reflect::set(&answer, &JsValue::from_str("shape"), &shape);
+    let _ = js_sys::Reflect::set(&answer, &JsValue::from_str("data"), &rows);
+    answer
+}
+
+async fn local_batch_check() -> worker::Result<worker::Response> {
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0u32));
+    let counter = std::rc::Rc::clone(&calls);
+    let run = Closure::<dyn Fn(JsValue, JsValue) -> js_sys::Promise>::new(
+        move |_model: JsValue, input: JsValue| {
+            counter.set(counter.get() + 1);
+            let text = js_sys::Reflect::get(&input, &JsValue::from_str("text"))
+                .unwrap_or(JsValue::UNDEFINED);
+            let count = js_sys::Array::from(&text).length();
+            if count > 5 {
+                // Invented wording in the form of a Workers AI refusal.
+                let e = js_sys::Error::new("AiError: 3006: Input is too long");
+                e.set_name("AiError");
+                return js_sys::Promise::reject(&e);
+            }
+            let answer = fake_answer(count);
+            js_sys::Promise::resolve(&answer)
+        },
+    );
+    let fake = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(&fake, &JsValue::from_str("run"), run.as_ref());
+    let embedder = WorkersEmbedder(fake.into());
+    let texts: Vec<String> = (0..10).map(|n| format!("text {n}")).collect();
+    LAST_CLASS.with(|c| c.borrow_mut().clear());
+    let (outcome, rows_ok) = match kb_core::search::embed_texts(&embedder, &texts).await {
+        Ok(v) => (
+            format!("ok:{}", v.len()),
+            v.iter().all(|r| r.as_slice() == [0.5f32, 0.25]),
+        ),
+        Err(e) => (format!("error:{e}"), false),
+    };
+    drop(run);
+    let class = LAST_CLASS.with(|c| c.borrow().clone());
+    let body = serde_json::json!({
+        "outcome": outcome,
+        "calls": calls.get(),
+        "class": class,
+        "rows_ok": rows_ok,
+    });
+    let mut r = worker::Response::ok(body.to_string())?;
     r.headers_mut().set("Content-Type", "application/json")?;
     Ok(r)
 }
