@@ -33,9 +33,9 @@ pub const BUILD: &str = env!("KB_BUILD_MARKER");
 
 thread_local! {
     static SUBREQUESTS: Cell<u32> = const { Cell::new(0) };
-    /// The `fail=` field of the first failed search sync call of this run.
-    /// Stage, counts and error class only, never a message.
-    static SYNC_FAIL: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    /// The first failed call of the running search sync. Records only while
+    /// scheduled runs sync_index. Stage, counts and error class only.
+    static SYNC_FAIL: std::cell::RefCell<logline::SyncFail> = std::cell::RefCell::new(logline::SyncFail::default());
 }
 
 /// Counts one outbound request: a fetch or a call to the Durable Object.
@@ -44,14 +44,10 @@ pub(crate) fn count_subrequest() {
 }
 
 /// Records where a search sync call failed, once per run: the first
-/// failure is the cause, later ones follow from it.
+/// failure is the cause, later ones follow from it. Ignored outside the
+/// scheduled sync, so a request path failure never sets the field.
 pub(crate) fn record_sync_fail(stage: logline::Stage, items: usize, bytes: usize, class: &str) {
-    SYNC_FAIL.with(|f| {
-        let mut f = f.borrow_mut();
-        if f.is_none() {
-            *f = Some(logline::fail_field(stage, items, bytes, class));
-        }
-    });
+    SYNC_FAIL.with(|f| f.borrow_mut().record(stage, items, bytes, class));
 }
 
 fn subrequests() -> u32 {
@@ -123,9 +119,11 @@ async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
     // of subrequests, so the five cron triggers of the Free plan are not
     // spent on it.
     SUBREQUESTS.with(|c| c.set(0));
-    SYNC_FAIL.with(|f| f.borrow_mut().take());
+    SYNC_FAIL.with(|f| f.borrow_mut().begin());
     let started = Date::now().as_millis();
-    let status = match sync_index(&env).await {
+    let synced = sync_index(&env).await;
+    let fail = SYNC_FAIL.with(|f| f.borrow_mut().finish());
+    let status = match synced {
         Ok(()) => 200,
         Err(Skip::NotConfigured) => 204,
         Err(Skip::Failed) => 500,
@@ -133,7 +131,7 @@ async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
     let took = Date::now().as_millis().saturating_sub(started);
     let mut line = logline::line("CRON", "/search-sync", status, took, subrequests());
     if status == 500
-        && let Some(f) = SYNC_FAIL.with(|f| f.borrow_mut().take())
+        && let Some(f) = fail
     {
         line.push(' ');
         line.push_str(&f);
@@ -172,8 +170,8 @@ async fn sync_index(env: &Env) -> std::result::Result<(), Skip> {
     };
     result.map(|_| ()).map_err(|e| {
         if let kb_core::search::SearchError::Storage(e) = e {
-            // Debug text may hold a path; error_class keeps digits only.
-            let class = logline::error_class("Storage", &format!("{e:?}"));
+            // A fixed label and status only: the error text may hold a path.
+            let class = logline::storage_class(&e);
             record_sync_fail(logline::Stage::Read, 0, 0, &class);
         }
         Skip::Failed

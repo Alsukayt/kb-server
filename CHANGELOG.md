@@ -10,11 +10,17 @@ a notes repository. A release that does so ships a migration and says so here.
 
 - A failed scheduled search sync now adds one field to its log line, for
   example `CRON /search-sync 500 45904ms subrequests=165
-  fail=embed,items=32,bytes=30120,class=InferenceUpstreamError-5006`. It names
+  fail=embed,items=32,bytes=30120,class=InferenceUpstreamError-3006`. It names
   the stage (read, embed, upsert, delete, state_load, state_save), the item
-  and byte counts of the failed call, and the error class: the error name and
-  the first run of three to six digits of its message. No other text of the
-  message is kept, so note text never reaches the log.
+  and byte counts of the failed call, and the error class. The class is the
+  error name from a fixed list (any other name is `Other`) and a code: a
+  Workers AI code only right after `AiError: ` or `AiGatewayError: ` and only
+  when it is on the Workers AI error list, or a Vectorize code only right
+  after `code = ` or `code: ` with four or five digits starting with 4 or 5.
+  Otherwise the code is 0. Digits elsewhere in a message are never taken. A
+  storage error logs `class=Storage-<status>,store=<label>`, a fixed label
+  per error kind, never its text. Only failures inside the scheduled sync
+  set the field, never a search request.
 
 ## 0.4.0 (19 December 2026)
 

@@ -9,11 +9,11 @@
 use crate::count_subrequest;
 use crate::store::BINDING;
 use kb_core::search::{Backend, Embedder, MODEL, Match, SearchError, Vector, VectorIndex};
+use kb_platform_cloudflare::logline::{Stage, error_class};
 use kb_platform_cloudflare::search::{
     AI_BINDING, STATE_OBJECT, VECTORIZE_BINDING, classify, embed_input, embeddings_from,
     matches_from, query_options, upsert_body,
 };
-use kb_platform_cloudflare::logline::{Stage, error_class};
 use serde_json::Value;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
@@ -69,7 +69,7 @@ fn js_name(e: &JsValue) -> String {
 }
 
 /// Records a failed call for the sync log line: stage, counts and the
-/// error class (name and digits). The message itself is dropped.
+/// error class (a listed name and a marked code). The message is dropped.
 fn fail(stage: Stage, items: usize, bytes: usize, name: &str, message: &str) {
     crate::record_sync_fail(stage, items, bytes, &error_class(name, message));
 }
@@ -96,7 +96,8 @@ impl Embedder for WorkersEmbedder {
             Err(e) => {
                 let (name, message) = match &e {
                     worker::Error::Internal(js) => (js_name(js), js_message(js)),
-                    other => ("RustError".to_owned(), other.to_string()),
+                    // A label only: the text of a Rust error is never read.
+                    _ => ("RustError".to_owned(), String::new()),
                 };
                 fail(Stage::Embed, texts.len(), bytes, &name, &message);
                 return Err(classify(&e.to_string()));

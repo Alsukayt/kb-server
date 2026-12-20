@@ -59,51 +59,140 @@ pub enum Stage {
     StateSave,
 }
 
-/// The class of an error: the error name, cut to ASCII letters and digits,
-/// and a code made only of the first run of three to six digits in the
-/// message, `0` when there is none. No other character of the message is
-/// ever kept: it may echo note text.
+/// Error names kept in a log line. Any other name is logged as `Other`:
+/// `error.name` is free text that a thrower may set.
+const NAMES: [&str; 14] = [
+    "Error",
+    "TypeError",
+    "RangeError",
+    "SyntaxError",
+    "AbortError",
+    "TimeoutError",
+    "InferenceUpstreamError",
+    "AiError",
+    "Shape",
+    "NoPromise",
+    "BadJson",
+    "StateStore",
+    "Storage",
+    "RustError",
+];
+
+/// Workers AI internal error codes, exactly the list on
+/// <https://developers.cloudflare.com/workers-ai/platform/errors/>.
+const AI_CODES: [&str; 18] = [
+    "5007", "5004", "3039", "3003", "5018", "5016", "3023", "3041", "5035", "5019", "5005", "3042",
+    "5028", "3006", "3007", "3008", "3036", "3040",
+];
+
+/// The digits that directly follow `marker` at a word boundary and end at
+/// a non digit, for every place the marker appears.
+fn after_marker<'a>(message: &'a str, marker: &str) -> impl Iterator<Item = (&'a str, &'a str)> {
+    message.match_indices(marker).filter_map(move |(i, _)| {
+        let before = message[..i].chars().next_back();
+        if before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return None;
+        }
+        let rest = &message[i + marker.len()..];
+        let end = rest
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(rest.len());
+        Some((&rest[..end], &rest[end..]))
+    })
+}
+
+/// A code taken only after a fixed marker and only when it is in a fixed
+/// range. Digits anywhere else in the message are never taken: the
+/// message may echo note text.
+fn marked_code(message: &str) -> &str {
+    for marker in ["AiError: ", "AiGatewayError: "] {
+        for (code, rest) in after_marker(message, marker) {
+            if rest.starts_with(':') && AI_CODES.contains(&code) {
+                return code;
+            }
+        }
+    }
+    // Vectorize documents no code list; its messages carry "code = NNNNN".
+    for marker in ["code = ", "code: "] {
+        for (code, _) in after_marker(message, marker) {
+            if (4..=5).contains(&code.len()) && (code.starts_with('4') || code.starts_with('5')) {
+                return code;
+            }
+        }
+    }
+    "0"
+}
+
+/// The class of an error: the error name from a fixed list (`Other` for
+/// any other), and a code taken only after a fixed marker and in a fixed
+/// range ([`marked_code`]), `0` otherwise. No other character of the name
+/// or the message is ever kept.
 pub fn error_class(name: &str, message: &str) -> String {
-    let name: String = name
-        .chars()
-        .filter(char::is_ascii_alphanumeric)
-        .take(24)
-        .collect();
-    let name = if name.is_empty() { "Unknown".to_owned() } else { name };
     if cfg!(feature = "break_log_error_text") {
         return format!("{name}-{message}");
     }
-    let code = message
-        .split(|c: char| !c.is_ascii_digit())
-        .find(|run| (3..=6).contains(&run.len()))
-        .unwrap_or("0");
+    let name = NAMES
+        .iter()
+        .find(|n| **n == name)
+        .copied()
+        .unwrap_or("Other");
+    let code = if cfg!(feature = "break_log_unmarked_digits") {
+        message
+            .split(|c: char| !c.is_ascii_digit())
+            .find(|run| (3..=6).contains(&run.len()))
+            .unwrap_or("0")
+    } else {
+        marked_code(message)
+    };
     format!("{name}-{code}")
 }
 
-/// The class of a storage error. Stub, replaced in the next commit.
+/// The class of a storage error: `Storage`, the HTTP status when the
+/// variant carries one, and a fixed label per variant. Never Debug or
+/// Display text, which may hold a path.
 pub fn storage_class(e: &kb_core::storage::StorageError) -> String {
-    error_class("Storage", &format!("{e:?}"))
+    use kb_core::storage::StorageError as E;
+    if cfg!(feature = "break_log_error_text") {
+        return format!("Storage-{e:?}");
+    }
+    let (label, status) = match e {
+        E::BranchMoved => ("branch_moved", None),
+        E::NotFound => ("not_found", None),
+        E::PathIsFolder => ("path_is_folder", None),
+        E::ParentIsFile => ("parent_is_file", None),
+        E::NotAFile => ("not_a_file", None),
+        E::Adapter { status, .. } => ("adapter", *status),
+        E::OverBudget => ("over_budget", None),
+        E::Encryption(_) => ("encryption", None),
+    };
+    format!("Storage-{},store={label}", status.unwrap_or(0))
 }
 
-/// The failure of one sync run. Stub, replaced in the next commit.
+/// The failure of one scheduled sync run. Records only between
+/// [`SyncFail::begin`] and [`SyncFail::finish`], so a failure on a request
+/// path (a search query and its embedding) never sets the sync field.
 #[derive(Debug, Default)]
 pub struct SyncFail {
+    active: bool,
     field: Option<String>,
 }
 
 impl SyncFail {
     /// Starts a sync run.
     pub fn begin(&mut self) {
+        self.active = true;
         self.field = None;
     }
-    /// Records a failed call.
+    /// Records a failed call, the first one of the run only: later
+    /// failures follow from it. Ignored outside a sync run.
     pub fn record(&mut self, stage: Stage, items: usize, bytes: usize, class: &str) {
-        if self.field.is_none() {
+        if (self.active || cfg!(feature = "break_log_sync_scope")) && self.field.is_none() {
             self.field = Some(fail_field(stage, items, bytes, class));
         }
     }
     /// Ends the sync run and returns its field.
     pub fn finish(&mut self) -> Option<String> {
+        self.active = false;
         self.field.take()
     }
 }
@@ -160,8 +249,14 @@ mod tests {
             "Error-3040"
         );
         assert_eq!(error_class("Error", "no digits here"), "Error-0");
-        assert_eq!(error_class("", "VECTOR_UPSERT_ERROR (code = 40007)"), "Other-40007");
-        assert_eq!(error_class("Error", "failed, code: 50001 retry"), "Error-50001");
+        assert_eq!(
+            error_class("", "VECTOR_UPSERT_ERROR (code = 40007)"),
+            "Other-40007"
+        );
+        assert_eq!(
+            error_class("Error", "failed, code: 50001 retry"),
+            "Error-50001"
+        );
         assert_eq!(error_class("TypeError", "12"), "TypeError-0");
     }
 
@@ -170,7 +265,9 @@ mod tests {
         let note = "meeting with Dana about the secret budget 2027 plan";
         let c = error_class("Error", &format!("bad input: {note} code 4006"));
         assert_eq!(c, "Error-0");
-        for w in ["meeting", "Dana", "secret", "budget", "plan", "bad", "input", "2027"] {
+        for w in [
+            "meeting", "Dana", "secret", "budget", "plan", "bad", "input", "2027",
+        ] {
             assert!(!c.contains(w), "{c}");
         }
         let long = "x".repeat(100);
@@ -208,9 +305,20 @@ mod tests {
         assert_eq!(error_class("Dana2027", ""), "Other-0");
         assert_eq!(error_class("MyCustomError", ""), "Other-0");
         for n in [
-            "Error", "TypeError", "RangeError", "SyntaxError", "AbortError", "TimeoutError",
-            "InferenceUpstreamError", "AiError", "Shape", "NoPromise", "BadJson",
-            "StateStore", "Storage", "RustError",
+            "Error",
+            "TypeError",
+            "RangeError",
+            "SyntaxError",
+            "AbortError",
+            "TimeoutError",
+            "InferenceUpstreamError",
+            "AiError",
+            "Shape",
+            "NoPromise",
+            "BadJson",
+            "StateStore",
+            "Storage",
+            "RustError",
         ] {
             assert_eq!(error_class(n, ""), format!("{n}-0"));
         }
@@ -224,12 +332,21 @@ mod tests {
             status: Some(502),
         });
         assert_eq!(c, "Storage-502,store=adapter");
-        assert_eq!(storage_class(&StorageError::NotFound), "Storage-0,store=not_found");
         assert_eq!(
-            storage_class(&StorageError::Adapter { what: "x 12345", status: None }),
+            storage_class(&StorageError::NotFound),
+            "Storage-0,store=not_found"
+        );
+        assert_eq!(
+            storage_class(&StorageError::Adapter {
+                what: "x 12345",
+                status: None
+            }),
             "Storage-0,store=adapter"
         );
-        assert_eq!(storage_class(&StorageError::OverBudget), "Storage-0,store=over_budget");
+        assert_eq!(
+            storage_class(&StorageError::OverBudget),
+            "Storage-0,store=over_budget"
+        );
     }
 
     #[test]
@@ -243,7 +360,10 @@ mod tests {
         f.begin();
         f.record(Stage::Upsert, 2, 20, "Error-0");
         f.record(Stage::Delete, 3, 30, "Error-0");
-        assert_eq!(f.finish().as_deref(), Some("fail=upsert,items=2,bytes=20,class=Error-0"));
+        assert_eq!(
+            f.finish().as_deref(),
+            Some("fail=upsert,items=2,bytes=20,class=Error-0")
+        );
         f.record(Stage::Embed, 1, 10, "Error-0");
         assert_eq!(f.finish(), None);
     }
