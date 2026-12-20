@@ -4,7 +4,7 @@ All notable changes are listed here, newest first. The versions follow
 semantic versioning. Before 1.0.0 a minor version may change the structure of
 a notes repository. A release that does so ships a migration and says so here.
 
-## Unreleased
+## 0.4.3 (20 December 2026)
 
 No migration, no new secret and no new setting. A saved index state loads
 as before.
@@ -29,6 +29,8 @@ as before.
   when the index is already at the head.
 - A run that embeds over 1000 sections reserves one upsert call per 1000
   vectors, so pending deletes can no longer push it past its budget.
+
+## 0.4.2 (20 December 2026)
 
 No migration, no new secret and no new setting.
 
