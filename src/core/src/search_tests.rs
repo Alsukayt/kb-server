@@ -722,10 +722,11 @@ fn the_fake_index_holds_the_vectorize_limits() {
             .map(|n| vector(&format!("v{n}"), json!({})))
             .collect();
         assert!(i.upsert(&many).await.is_err(), "upsert batch");
-        let ids: Vec<String> = (0..=search::UPSERT_BATCH)
+        let ids: Vec<String> = (0..=search::DELETE_BATCH)
             .map(|n| format!("v{n}"))
             .collect();
         assert!(i.delete(&ids).await.is_err(), "delete batch");
+        assert!(i.delete(&ids[1..]).await.is_ok(), "delete batch at the limit");
     });
 }
 
@@ -1455,4 +1456,181 @@ fn embed_batch_caps_stay_inside_the_token_window() {
     assert!(count <= 16, "{count}");
     assert!(bytes <= 16 * 1024, "{bytes}");
     assert!(bytes / 2 < 60_000 / 3, "{bytes}");
+}
+
+// Deletes of vector ids: only ids that were written, in batches Vectorize
+// takes, counted in the run budget, and never at the cost of the progress
+// the upserts made.
+
+/// A note of exactly `n` sections.
+fn note_of(n: usize) -> String {
+    (0..n).map(|k| format!("## S{k}\n\nword{k}\n\n")).collect()
+}
+
+/// Every id deleted so far, in order.
+fn deleted_ids(i: &MemoryIndex) -> Vec<String> {
+    i.deleted.borrow().iter().flatten().cloned().collect()
+}
+
+#[test]
+fn a_first_build_deletes_nothing() {
+    let s = seeded(&[
+        ("notes/a.md", &note_of(3)),
+        ("notes/b.md", &note_of(1)),
+        ("projects/c.md", &note_of(5)),
+    ]);
+    let (e, i) = (FakeEmbedder::default(), MemoryIndex::default());
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
+    block_on(search::sync(&s, &b, 2_000)).expect("sync");
+    assert_eq!(i.vectors.borrow().len(), 9);
+    assert!(deleted_ids(&i).is_empty(), "{:?}", deleted_ids(&i).len());
+}
+
+#[test]
+fn a_shrunk_file_deletes_exactly_its_unused_ids() {
+    let s = seeded(&[("notes/a.md", &note_of(4)), ("notes/b.md", &note_of(2))]);
+    let (e, i) = (FakeEmbedder::default(), MemoryIndex::default());
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
+    block_on(search::sync(&s, &b, 2_000)).expect("sync");
+    i.deleted.borrow_mut().clear();
+    commit_files(&s, &[("notes/a.md", &note_of(1))]);
+    block_on(search::sync(&s, &b, 2_000)).expect("sync");
+    let mut got = deleted_ids(&i);
+    got.sort();
+    let mut want: Vec<String> = (1..4).map(|n| vector_id("notes/a.md", n)).collect();
+    want.sort();
+    assert_eq!(got, want);
+    assert!(orphans(&i).is_empty(), "{:?}", orphans(&i));
+}
+
+#[test]
+fn a_removed_file_deletes_all_its_ids() {
+    let s = seeded(&[("notes/a.md", &note_of(3)), ("notes/b.md", &note_of(2))]);
+    let (e, i) = (FakeEmbedder::default(), MemoryIndex::default());
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
+    block_on(search::sync(&s, &b, 2_000)).expect("sync");
+    i.deleted.borrow_mut().clear();
+    block_on(async {
+        let h = s.head().await.expect("head");
+        let d = Change::Delete {
+            path: "notes/a.md".to_owned(),
+        };
+        s.commit(&h, &[d], "delete").await.expect("delete");
+    });
+    block_on(search::sync(&s, &b, 2_000)).expect("sync");
+    let mut got = deleted_ids(&i);
+    got.sort();
+    let mut want: Vec<String> = (0..3).map(|n| vector_id("notes/a.md", n)).collect();
+    want.sort();
+    assert_eq!(got, want);
+    assert_eq!(paths(&i), vec!["notes/b.md".to_owned()]);
+}
+
+#[test]
+fn deletes_are_batched_at_the_limit() {
+    let s = seeded(&[("notes/a.md", &note_of(250))]);
+    let (e, i) = (FakeEmbedder::default(), MemoryIndex::default());
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
+    block_on(search::sync(&s, &b, 2_000)).expect("sync");
+    commit_files(&s, &[("notes/a.md", &note_of(1))]);
+    block_on(search::sync(&s, &b, 2_000)).expect("sync");
+    let calls: Vec<usize> = i.deleted.borrow().iter().map(Vec::len).collect();
+    assert_eq!(calls, vec![100, 100, 49], "{calls:?}");
+    assert!(orphans(&i).is_empty(), "{:?}", orphans(&i).len());
+}
+
+#[test]
+fn the_run_budget_counts_delete_calls() {
+    let s = seeded(&[
+        ("notes/a.md", &note_of(120)),
+        ("notes/b.md", &note_of(120)),
+        ("notes/c.md", &note_of(120)),
+    ]);
+    let (e, i) = (FakeEmbedder::default(), MemoryIndex::default());
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
+    block_on(search::sync(&s, &b, 2_000)).expect("sync");
+    let head = commit_files(
+        &s,
+        &[
+            ("notes/a.md", &note_of(1)),
+            ("notes/b.md", &note_of(1)),
+            ("notes/c.md", &note_of(1)),
+        ],
+    );
+    let max = 16;
+    for n in 1..=40 {
+        let c = Counting::new(&s);
+        let (e0, i0) = (e.calls.get(), i.calls.get());
+        let r = block_on(search::sync(&c, &b, max)).expect("sync run");
+        // The load of the state is the one call a run makes before its
+        // budget starts.
+        let spent = c.calls.get() + (e.calls.get() - e0) + (i.calls.get() - i0) - 1;
+        assert!(spent <= max, "run {n} made {spent} calls, budget {max}");
+        if r.commit.as_deref() == Some(head.as_str()) && orphans(&i).is_empty() {
+            assert_eq!(deleted_ids(&i).len(), 3 * 119);
+            return;
+        }
+    }
+    panic!("the deletes never finished");
+}
+
+#[test]
+fn a_delete_failure_keeps_the_upserts_and_retries_the_delete() {
+    let s = seeded(&[("notes/a.md", &note_of(3)), ("notes/b.md", &note_of(1))]);
+    let (e, i) = (FakeEmbedder::default(), MemoryIndex::default());
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
+    block_on(search::sync(&s, &b, 2_000)).expect("sync");
+    let head = commit_files(
+        &s,
+        &[("notes/a.md", &note_of(1)), ("notes/b.md", "## New\n\nheron\n")],
+    );
+    i.fail_delete.set(true);
+    assert!(block_on(search::sync(&s, &b, 2_000)).is_err());
+    i.fail_delete.set(false);
+    // The upserts of that run are kept: both files are indexed at the new
+    // commit, so the next run embeds nothing again.
+    let state = IndexState::from_text(i.state.borrow().as_deref().expect("state")).expect("read");
+    assert_eq!(state.commit.as_deref(), Some(head.as_str()));
+    assert!(state.pass.is_none());
+    for p in ["notes/a.md", "notes/b.md"] {
+        let f = &state.files[p];
+        assert!(!f.sha.is_empty(), "{p}");
+        assert_eq!(f.sections, 1, "{p}");
+    }
+    let seen = e.calls.get();
+    block_on(search::sync(&s, &b, 2_000)).expect("sync");
+    assert_eq!(e.calls.get(), seen, "the next run embedded again");
+    // The failed delete is done by the next run.
+    let mut got = deleted_ids(&i);
+    got.sort();
+    let mut want: Vec<String> = (1..3).map(|n| vector_id("notes/a.md", n)).collect();
+    want.sort();
+    assert_eq!(got, want);
+    assert!(orphans(&i).is_empty(), "{:?}", orphans(&i));
+}
+
+#[test]
+fn a_state_saved_without_section_counts_still_loads() {
+    let old = r#"{"version":1,"commit":"c1","files":{"notes/a.md":{"sha":"s1","commit":"c1"},"notes/b.md":{"sha":"s2","sections":2,"commit":"c1"}},"pass":null,"rebuilt_for":null,"skipped":0}"#;
+    let st = IndexState::from_text(old).expect("an older state loads");
+    assert_eq!(st.files["notes/b.md"].sections, 2);
+    assert!(st.files.contains_key("notes/a.md"));
 }

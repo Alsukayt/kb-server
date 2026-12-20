@@ -210,6 +210,11 @@ pub const SYNC_LOOKS_FREE: usize = 30;
 /// The same on the Workers Paid plan. Invented.
 pub const SYNC_LOOKS_PAID: usize = 2_000;
 
+/// The most ids in one Vectorize deleteByIds call. The Vectorize limits
+/// page documents no maximum for deleteByIds (only 1000 per upsert from a
+/// Worker), and a call of 1000 ids was refused live. Invented.
+pub const DELETE_BATCH: usize = 100;
+
 /// How many section ids an embed of a file clears past its new count,
 /// when the state knows fewer. Ids a lost or older state forgot are swept
 /// this way by the next rebuild. Invented.
@@ -1704,8 +1709,10 @@ pub mod fake {
         }
     }
 
-    /// The most ids per upsert or delete, as Vectorize from a Worker.
+    /// The most vectors per upsert, as Vectorize from a Worker.
     pub const MAX_BATCH: usize = super::UPSERT_BATCH;
+    /// The most ids per delete, see [`super::DELETE_BATCH`].
+    pub const MAX_DELETE: usize = super::DELETE_BATCH;
     /// The most nearest vectors one query may ask for with metadata.
     pub const MAX_TOP_K: usize = 50;
     /// The most bytes of one vector's metadata.
@@ -1725,10 +1732,23 @@ pub mod fake {
         pub exhausted: Cell<bool>,
         /// When set, every save of the state fails.
         pub fail_save: Cell<bool>,
+        /// When set, every delete fails.
+        pub fail_delete: Cell<bool>,
+        /// The ids of every delete that succeeded, one list per call.
+        pub deleted: RefCell<Vec<Vec<String>>>,
+        /// Every call made: upsert, delete, query, load and save.
+        pub calls: Cell<usize>,
+    }
+
+    impl MemoryIndex {
+        fn tick(&self) {
+            self.calls.set(self.calls.get() + 1);
+        }
     }
 
     impl VectorIndex for MemoryIndex {
         async fn upsert(&self, vectors: &[Vector]) -> Result<(), SearchError> {
+            self.tick();
             if vectors.len() > MAX_BATCH {
                 return Err(SearchError::Failed("too many vectors in one upsert"));
             }
@@ -1747,9 +1767,14 @@ pub mod fake {
             Ok(())
         }
         async fn delete(&self, ids: &[String]) -> Result<(), SearchError> {
-            if ids.len() > MAX_BATCH {
+            self.tick();
+            if ids.len() > MAX_DELETE {
                 return Err(SearchError::Failed("too many ids in one delete"));
             }
+            if self.fail_delete.get() {
+                return Err(SearchError::Failed("the fake delete failed"));
+            }
+            self.deleted.borrow_mut().push(ids.to_vec());
             let mut m = self.vectors.borrow_mut();
             for id in ids {
                 m.remove(id);
@@ -1757,6 +1782,7 @@ pub mod fake {
             Ok(())
         }
         async fn query(&self, vector: &[f32], top_k: usize) -> Result<Vec<Match>, SearchError> {
+            self.tick();
             if top_k > MAX_TOP_K {
                 return Err(SearchError::Failed("topK past the limit with metadata"));
             }
@@ -1778,9 +1804,11 @@ pub mod fake {
             Ok(out)
         }
         async fn load_state(&self) -> Result<Option<String>, SearchError> {
+            self.tick();
             Ok(self.state.borrow().clone())
         }
         async fn save_state(&self, state: &str) -> Result<(), SearchError> {
+            self.tick();
             if self.fail_save.get() {
                 return Err(SearchError::Failed("the fake state store failed"));
             }
