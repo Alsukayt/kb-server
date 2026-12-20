@@ -1593,6 +1593,61 @@ fn the_run_budget_counts_delete_calls() {
 }
 
 #[test]
+fn the_run_budget_counts_every_upsert_call() {
+    // A run that embeds 3100 sections sends four upserts while ids of a
+    // removed note are pending. The embedder may take every call its bound
+    // allows, so its calls count at that bound: the run still stays within
+    // its budget, however tight, and the pass still ends.
+    let mut fitted = 0;
+    for max in (190..=320).step_by(5) {
+        let s = seeded(&[("notes/a.md", &note_of(8_000)), ("notes/b.md", &note_of(1))]);
+        let (e, i) = (FakeEmbedder::default(), MemoryIndex::default());
+        let b = Backend {
+            embedder: &e,
+            index: &i,
+        };
+        block_on(search::sync(&s, &b, 2_000)).expect("sync");
+        let head = block_on(async {
+            let h = s.head().await.expect("head");
+            let c = vec![
+                Change::Delete {
+                    path: "notes/a.md".to_owned(),
+                },
+                Change::Put {
+                    path: "notes/b.md".to_owned(),
+                    content: note_of(3_100),
+                },
+            ];
+            s.commit(&h, &c, "change").await.expect("commit")
+        });
+        let mut done = false;
+        let mut embedded = 0;
+        for n in 1..=60 {
+            let c = Counting::new(&s);
+            let (s0, i0) = (e.seen.borrow().len(), i.calls.get());
+            let r = block_on(search::sync(&c, &b, max)).expect("sync run");
+            let seen = e.seen.borrow();
+            let texts = &seen[s0..];
+            let bytes: usize = texts.iter().map(String::len).sum();
+            let embeds = search::embed_calls_bound(texts.len(), bytes);
+            let spent = c.calls.get() + embeds + (i.calls.get() - i0) - 1;
+            assert!(spent <= max, "max {max}: run {n} made {spent} calls");
+            embedded += r.embedded;
+            if r.commit.as_deref() == Some(head.as_str()) && orphans(&i).is_empty() {
+                done = true;
+                break;
+            }
+        }
+        assert!(done, "max {max}: the pass never ended");
+        if embedded == 3_100 {
+            fitted += 1;
+        }
+    }
+    // Some budgets are large enough for the note to be indexed.
+    assert!(fitted > 0, "no budget indexed the note");
+}
+
+#[test]
 fn a_delete_failure_keeps_the_upserts_and_retries_the_delete() {
     let s = seeded(&[("notes/a.md", &note_of(3)), ("notes/b.md", &note_of(1))]);
     let (e, i) = (FakeEmbedder::default(), MemoryIndex::default());
