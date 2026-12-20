@@ -234,6 +234,15 @@ pub(crate) fn delete_calls(ids: usize) -> usize {
     ids.div_ceil(DELETE_BATCH)
 }
 
+/// The upsert calls past the one [`APPLY_CALLS`] counts that writing
+/// `vectors` vectors takes.
+pub(crate) fn extra_upserts(vectors: usize) -> usize {
+    if cfg!(feature = "break_search_upsert_budget") {
+        return 0;
+    }
+    vectors.div_ceil(UPSERT_BATCH).saturating_sub(1)
+}
+
 /// The most ids sent in one delete.
 fn delete_batch() -> usize {
     if cfg!(feature = "break_search_delete_batch") {
@@ -1178,6 +1187,7 @@ async fn step<S: Storage, E: Embedder, V: VectorIndex>(
     while let Some(path) = todo.first().cloned() {
         // Room for the embedder calls and the index calls of apply.
         let calls = embed_calls_bound(pending_sections, pending_bytes)
+            + extra_upserts(pending_sections)
             + delete_calls(pending_unused)
             + APPLY_CALLS;
         if looks + 1 + calls > max {
@@ -1210,13 +1220,15 @@ async fn step<S: Storage, E: Embedder, V: VectorIndex>(
         let need = embed_calls_bound(
             pending_sections + sections.len(),
             pending_bytes + added_bytes,
-        ) + delete_calls(pending_unused + unused)
+        ) + extra_upserts(pending_sections + sections.len())
+            + delete_calls(pending_unused + unused)
             + APPLY_CALLS;
         if looks + need > max {
             // In an empty run the file needs the head, its own read, its
             // embedder calls and the index calls.
             let alone = 2
                 + embed_calls_bound(sections.len(), added_bytes)
+                + extra_upserts(sections.len())
                 + delete_calls(unused)
                 + APPLY_CALLS;
             if alone <= max {
@@ -1250,7 +1262,12 @@ async fn step<S: Storage, E: Embedder, V: VectorIndex>(
     let room = if cfg!(feature = "break_search_delete_budget") {
         usize::MAX
     } else {
-        max.saturating_sub(looks + embed_calls_bound(pending_sections, pending_bytes) + APPLY_CALLS)
+        max.saturating_sub(
+            looks
+                + embed_calls_bound(pending_sections, pending_bytes)
+                + extra_upserts(pending_sections)
+                + APPLY_CALLS,
+        )
     };
     let (embedded, failed) = apply(b, state, ready, &gone, room).await?;
     let skipped_total = pass.skipped + skipped_now;

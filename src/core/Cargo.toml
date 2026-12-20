@@ -268,6 +268,7 @@ break_search_delete_unwritten = ["guard-removal"]
 break_search_delete_batch = ["guard-removal"]
 break_search_delete_budget = ["guard-removal"]
 break_search_delete_progress = ["guard-removal"]
+break_search_upsert_budget = ["guard-removal"]
 # Review of slice A.
 break_search_head_marker = ["guard-removal"]
 break_search_head_read = ["guard-removal"]

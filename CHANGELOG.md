@@ -27,6 +27,8 @@ as before.
   with the embedded files indexed before their unused ids are deleted.
   Those ids stay in the state as pending and a later run deletes them, also
   when the index is already at the head.
+- A run that embeds over 1000 sections reserves one upsert call per 1000
+  vectors, so pending deletes can no longer push it past its budget.
 
 No migration, no new secret and no new setting.
 
