@@ -1229,7 +1229,7 @@ fn embed_chunks_cut_by_count_and_bytes_in_order() {
         .collect();
     let chunks = search::embed_chunks(&texts);
     let sizes: Vec<usize> = chunks.iter().map(|c| c.len()).collect();
-    assert_eq!(sizes, vec![4, 4, 1]);
+    assert_eq!(sizes, vec![2, 2, 2, 2, 1]);
     let flat: Vec<&String> = chunks.iter().flat_map(|c| c.iter()).collect();
     assert_eq!(
         flat,
@@ -1239,7 +1239,7 @@ fn embed_chunks_cut_by_count_and_bytes_in_order() {
     let small: Vec<String> = (0..70).map(|n| n.to_string()).collect();
     let chunks = search::embed_chunks(&small);
     let sizes: Vec<usize> = chunks.iter().map(|c| c.len()).collect();
-    assert_eq!(sizes, vec![32, 32, 6]);
+    assert_eq!(sizes, vec![16, 16, 16, 16, 6]);
     let flat: Vec<&String> = chunks.iter().flat_map(|c| c.iter()).collect();
     assert_eq!(
         flat,
@@ -1358,4 +1358,68 @@ fn a_base_with_no_large_note_reports_none_skipped() {
     run_to_head(&s, &b, 30);
     let v = find(&s, &b, "bird").to_json();
     assert!(v.get("skipped_files").is_none(), "{v}");
+}
+
+/// `n` notes of one short section each.
+fn one_section_notes(n: usize) -> MemoryStore {
+    let files: Vec<(String, String)> = (0..n)
+        .map(|k| (format!("notes/n{k:02}.md"), format!("# N{k}\n\nword{k}\n")))
+        .collect();
+    let f: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(p, c)| (p.as_str(), c.as_str()))
+        .collect();
+    seeded(&f)
+}
+
+/// Workers AI refused a batch of 29 Arabic sections in the 0.4.1 sync. A
+/// call refused as too large is tried again once, in two halves.
+#[test]
+fn sync_halves_a_batch_the_embedder_refuses_as_too_large() {
+    let s = one_section_notes(search::EMBED_BATCH);
+    let (e, i) = (FakeEmbedder::default(), MemoryIndex::default());
+    e.max_batch.set(search::EMBED_BATCH / 2);
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
+    let r = block_on(search::sync(&s, &b, 1000)).expect("sync");
+    assert!(r.done);
+    assert_eq!(paths(&i).len(), search::EMBED_BATCH);
+    assert_eq!(e.seen.borrow().len(), search::EMBED_BATCH);
+    assert_eq!(e.calls.get(), 3, "one refused call and its two halves");
+}
+
+/// Only one retry: a half refused again fails the run, it does not split
+/// on and on.
+#[test]
+fn a_half_refused_again_fails_the_sync() {
+    let s = one_section_notes(search::EMBED_BATCH);
+    let (e, i) = (FakeEmbedder::default(), MemoryIndex::default());
+    e.max_batch.set(search::EMBED_BATCH / 4);
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
+    let r = block_on(search::sync(&s, &b, 1000));
+    assert!(matches!(r, Err(SearchError::Oversize)), "{r:?}");
+    assert_eq!(e.calls.get(), 2);
+}
+
+/// The calls reserved for a run cover the halving retry: the refused call
+/// and its two halves.
+#[test]
+fn the_embed_call_bound_covers_the_halving_retry() {
+    assert!(search::embed_calls_bound(1, 10) >= 3);
+    assert!(search::embed_calls_bound(search::EMBED_BATCH, 100) >= 3);
+    assert_eq!(search::embed_calls_bound(0, 0), 0);
+}
+
+/// The batch caps stay well inside the model's 60,000 token window even
+/// for dense Arabic text, at a worst case of one token per two bytes.
+#[test]
+fn embed_batch_caps_stay_inside_the_token_window() {
+    assert!(search::EMBED_BATCH <= 16);
+    assert!(search::EMBED_BATCH_BYTES <= 16 * 1024);
+    assert!(search::EMBED_BATCH_BYTES / 2 < 60_000 / 3);
 }

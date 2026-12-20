@@ -108,7 +108,7 @@ pub(crate) fn embed_chunks(texts: &[String]) -> Vec<&[String]> {
 
 /// An upper bound of the embedder calls for sections of this count and
 /// size together.
-fn embed_calls_bound(sections: usize, bytes: usize) -> usize {
+pub(crate) fn embed_calls_bound(sections: usize, bytes: usize) -> usize {
     if sections == 0 {
         return 0;
     }
@@ -286,6 +286,9 @@ pub enum SearchError {
     Query,
     /// One run may make too few storage requests to list even one folder.
     TooLarge,
+    /// The provider refused one call as too large: too many texts, bytes
+    /// or tokens. The sync retries such a call once in two halves.
+    Oversize,
     /// The provider failed. A fixed text.
     Failed(&'static str),
     /// The storage failed.
@@ -318,6 +321,10 @@ impl fmt::Display for SearchError {
             Self::TooLarge => write!(
                 f,
                 "one index run may make too few storage requests to list a single folder; raise the plan"
+            ),
+            Self::Oversize => write!(
+                f,
+                "search failed: the embedding service refused a call as too large; {FALLBACK}"
             ),
             Self::Failed(what) => write!(f, "search failed: {what}; {FALLBACK}"),
             Self::Storage(e) => write!(f, "{e}"),
@@ -1590,6 +1597,9 @@ pub mod fake {
         pub exhausted: Cell<bool>,
         /// Calls made.
         pub calls: Cell<usize>,
+        /// When not zero, a call of more texts than this fails as
+        /// oversize, as Workers AI refuses a call past its limits.
+        pub max_batch: Cell<usize>,
     }
 
     /// The fake embedding of one text.
@@ -1617,6 +1627,10 @@ pub mod fake {
             self.calls.set(self.calls.get() + 1);
             if self.exhausted.get() {
                 return Err(SearchError::Exhausted);
+            }
+            let max = self.max_batch.get();
+            if max > 0 && texts.len() > max {
+                return Err(SearchError::Oversize);
             }
             self.seen.borrow_mut().extend(texts.iter().cloned());
             Ok(texts.iter().map(|t| embed_one(t)).collect())

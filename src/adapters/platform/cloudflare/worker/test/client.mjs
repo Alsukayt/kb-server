@@ -1147,6 +1147,20 @@ item(20, "Search input: Workers AI receives a plain object with a text array, no
     check(j.outcome === "ok:2", JSON.stringify(j));
     return "the embedder hands Workers AI a plain Object with an own text array of two texts";
   });
+  await sub("20.batch_refused_as_too_large_is_halved", async () => {
+    // The stand in refuses a call of more than five texts with a JS Error
+    // named AiError, and answers in the bge-m3 shape, some rows as
+    // Float32Array. Ten texts: one refused call, then two halves.
+    const r = await fetch(`${BASE}/__local/embed-check?mode=batch`, { method: "POST" });
+    const body = await r.text();
+    check(r.status === 200, `status ${r.status}: ${body.slice(0, 300)}`);
+    const j = JSON.parse(body);
+    check(j.outcome === "ok:10", JSON.stringify(j));
+    check(j.calls === 3, JSON.stringify(j));
+    check(j.class === "AiError-3006", `the refusal lost its JS name or code: ${JSON.stringify(j)}`);
+    check(j.rows_ok === true, `typed array rows did not arrive as numbers: ${JSON.stringify(j)}`);
+    return "a refused batch keeps its AiError name and code, is halved once, and every text gets a vector";
+  });
 });
 
 // ---------------------------------------------------------------- run

@@ -284,4 +284,21 @@ mod tests {
         assert!(sync_looks(FindPlan::Free) + 10 <= 50);
         assert!(sync_looks(FindPlan::Paid) > sync_looks(FindPlan::Free));
     }
+
+    /// A call refused as too large is told apart, so the core can retry
+    /// it in halves. Used up still wins, and other faults stay failures.
+    #[test]
+    fn a_size_refusal_is_oversize() {
+        for m in [
+            "AiError: 3006: Input is too long",
+            "Request is too large",
+            "too many tokens in the input",
+            "exceeds the maximum context length",
+            "413 Payload Too Large",
+        ] {
+            assert_eq!(classify(m), SearchError::Oversize, "{m}");
+        }
+        assert_eq!(classify("4006: daily free allocation"), SearchError::Exhausted);
+        assert!(matches!(classify("internal"), SearchError::Failed(_)));
+    }
 }
