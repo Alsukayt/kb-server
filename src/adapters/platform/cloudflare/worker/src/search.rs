@@ -232,15 +232,28 @@ pub async fn local_embed_check(req: Request) -> worker::Result<worker::Response>
     Ok(r)
 }
 
-/// An answer in the bge-m3 shape for `count` texts, even rows as
-/// Float32Array.
-fn fake_answer(count: u32) -> JsValue {
+/// The row the stand in answers for a text of the form `text N`: the
+/// number `N + 1` and 0.25, so every text has a row of its own.
+fn row_of(text: &str) -> f32 {
+    let n: u32 = text
+        .rsplit(' ')
+        .next()
+        .and_then(|d| d.parse().ok())
+        .unwrap_or(0);
+    f32::from(u16::try_from(n + 1).unwrap_or(u16::MAX))
+}
+
+/// An answer in the bge-m3 shape for the texts, even rows as Float32Array.
+/// Each row is derived from its own text, so rows swapped in order show.
+fn fake_answer(texts: &js_sys::Array) -> JsValue {
+    let count = texts.length();
     let rows = js_sys::Array::new();
     for n in 0..count {
+        let first = row_of(&texts.get(n).as_string().unwrap_or_default());
         if n % 2 == 0 {
-            rows.push(&js_sys::Float32Array::from(&[0.5f32, 0.25][..]));
+            rows.push(&js_sys::Float32Array::from(&[first, 0.25][..]));
         } else {
-            rows.push(&js_sys::JSON::parse("[0.5,0.25]").unwrap_or(JsValue::NULL));
+            rows.push(&js_sys::JSON::parse(&format!("[{first},0.25]")).unwrap_or(JsValue::NULL));
         }
     }
     let answer: JsValue = js_sys::Object::new().into();
@@ -258,14 +271,15 @@ async fn local_batch_check() -> worker::Result<worker::Response> {
             counter.set(counter.get() + 1);
             let text = js_sys::Reflect::get(&input, &JsValue::from_str("text"))
                 .unwrap_or(JsValue::UNDEFINED);
-            let count = js_sys::Array::from(&text).length();
+            let texts = js_sys::Array::from(&text);
+            let count = texts.length();
             if count > 5 {
                 // Invented wording in the form of a Workers AI refusal.
                 let e = js_sys::Error::new("AiError: 3006: Input is too long");
                 e.set_name("AiError");
                 return js_sys::Promise::reject(&e);
             }
-            let answer = fake_answer(count);
+            let answer = fake_answer(&texts);
             js_sys::Promise::resolve(&answer)
         },
     );
@@ -274,13 +288,16 @@ async fn local_batch_check() -> worker::Result<worker::Response> {
     let embedder = WorkersEmbedder(fake.into());
     let texts: Vec<String> = (0..10).map(|n| format!("text {n}")).collect();
     LAST_CLASS.with(|c| c.borrow_mut().clear());
-    let (outcome, rows_ok) = match kb_core::search::embed_texts(&embedder, &texts).await {
-        Ok(v) => (
-            format!("ok:{}", v.len()),
-            v.iter().all(|r| r.as_slice() == [0.5f32, 0.25]),
-        ),
-        Err(e) => (format!("error:{e}"), false),
+    let (outcome, rows) = match kb_core::search::embed_texts(&embedder, &texts).await {
+        Ok(v) => (format!("ok:{}", v.len()), v),
+        Err(e) => (format!("error:{e}"), Vec::new()),
     };
+    // Row n must be the row of text n, in order.
+    let rows_ok = rows.len() == texts.len()
+        && rows
+            .iter()
+            .zip(&texts)
+            .all(|(r, t)| r.as_slice() == [row_of(t), 0.25f32]);
     drop(run);
     let class = LAST_CLASS.with(|c| c.borrow().clone());
     let body = serde_json::json!({
@@ -288,6 +305,7 @@ async fn local_batch_check() -> worker::Result<worker::Response> {
         "calls": calls.get(),
         "class": class,
         "rows_ok": rows_ok,
+        "rows": rows,
     });
     let mut r = worker::Response::ok(body.to_string())?;
     r.headers_mut().set("Content-Type", "application/json")?;

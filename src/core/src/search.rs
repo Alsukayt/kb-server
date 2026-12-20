@@ -143,7 +143,15 @@ pub async fn embed_texts<E: Embedder>(
                 retry_left = cfg!(feature = "break_search_embed_one_retry");
                 let (a, b) = chunk.split_at(chunk.len() / 2);
                 let mut got = embed_half(embedder, a, retry_left).await?;
-                got.extend(embed_half(embedder, b, retry_left).await?);
+                let second = embed_half(embedder, b, retry_left).await?;
+                if cfg!(feature = "break_search_embed_half_order") {
+                    // Joins the halves as b then a.
+                    let mut swapped = second;
+                    swapped.extend(got);
+                    got = swapped;
+                } else {
+                    got.extend(second);
+                }
                 got
             }
             other => other?,

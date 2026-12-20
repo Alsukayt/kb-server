@@ -261,6 +261,7 @@ break_search_embed_bytes = ["guard-removal"]
 # Hotfix: a run reserves the embed calls of the files it reads by bytes too.
 break_search_embed_calls = ["guard-removal"]
 break_search_embed_halve = ["guard-removal"]
+break_search_embed_half_order = ["guard-removal"]
 break_search_embed_one_retry = ["guard-removal"]
 break_search_embed_retry_bound = ["guard-removal"]
 # Review of slice A.

@@ -6,7 +6,7 @@ use crate::caller::{Caller, Scope};
 use crate::find::FindPlan;
 use crate::guard_suite::block_on;
 use crate::memory::MemoryStore;
-use crate::search::fake::{FakeEmbedder, MemoryIndex};
+use crate::search::fake::{FakeEmbedder, MemoryIndex, embed_one};
 use crate::search::{
     self, Backend, Include, IndexState, MAX_EMBED_BYTES, Meta, SearchError, sections, vector_id,
 };
@@ -1389,6 +1389,37 @@ fn sync_halves_a_batch_the_embedder_refuses_as_too_large() {
     assert_eq!(paths(&i).len(), search::EMBED_BATCH);
     assert_eq!(e.seen.borrow().len(), search::EMBED_BATCH);
     assert_eq!(e.calls.get(), 3, "one refused call and its two halves");
+}
+
+/// The halves are joined in order: every stored vector is the fake's
+/// vector for the text of its own note, not that of another note.
+#[test]
+fn sync_halves_keep_every_vector_with_its_own_text() {
+    let s = one_section_notes(search::EMBED_BATCH);
+    let (e, i) = (FakeEmbedder::default(), MemoryIndex::default());
+    e.max_batch.set(search::EMBED_BATCH / 2);
+    let b = Backend {
+        embedder: &e,
+        index: &i,
+    };
+    let r = block_on(search::sync(&s, &b, 1000)).expect("sync");
+    assert!(r.done);
+    let seen = e.seen.borrow();
+    let stored = i.vectors.borrow();
+    assert_eq!(stored.len(), search::EMBED_BATCH);
+    for v in stored.values() {
+        let m = Meta::from_json(&v.metadata).expect("metadata");
+        let k: usize = m.path[7..m.path.len() - 3]
+            .trim_start_matches('n')
+            .parse()
+            .expect("number");
+        let word = format!("word{k}");
+        let text = seen
+            .iter()
+            .find(|t| t.split_whitespace().any(|w| w == word))
+            .unwrap_or_else(|| panic!("no text with {word}"));
+        assert_eq!(v.values, embed_one(text), "vector of {}", m.path);
+    }
 }
 
 /// Only one retry: a half refused again fails the run, it does not split
